@@ -1,0 +1,14 @@
+[package]
+name = "agentboard-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "agentboard-gui"
+path = "src/main.rs"
+
+[dependencies]
+agentboard-core = { path = "../agentboard-core" }
+eframe.workspace = true
+serde_json.workspace = true

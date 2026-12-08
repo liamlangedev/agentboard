@@ -1,0 +1,326 @@
+//! Domain types. Task status (the "business" state) and run status (the
+//! technical process state) are deliberately separate types.
+
+use crate::error::{AbError, AbResult};
+use serde::{Deserialize, Serialize};
+
+macro_rules! str_enum {
+    ($name:ident { $($var:ident = $s:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name { $($var),+ }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$var),+];
+            pub fn as_str(self) -> &'static str { match self { $($name::$var => $s),+ } }
+            pub fn parse(s: &str) -> AbResult<Self> {
+                match s { $($s => Ok($name::$var),)+ _ => Err(AbError::Invalid(format!(
+                    "unknown {} '{}' (allowed: {})", stringify!($name), s,
+                    [$($s),+].join(", ")))) }
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_str()) }
+        }
+    };
+}
+
+str_enum!(TaskStatus {
+    Backlog = "backlog",
+    Ready = "ready",
+    InProgress = "in_progress",
+    Review = "review",
+    Done = "done",
+    Blocked = "blocked",
+});
+
+str_enum!(TaskType {
+    Code = "code",
+    Research = "research",
+    Hardware = "hardware",
+    Ml = "ml",
+    General = "general",
+});
+
+str_enum!(RunStatus {
+    Starting = "starting",
+    Running = "running",
+    WaitingForUser = "waiting_for_user",
+    Exited = "exited",
+    Failed = "failed",
+    Interrupted = "interrupted",
+    Unknown = "unknown",
+});
+
+str_enum!(ReportType {
+    Progress = "progress",
+    Question = "question",
+    Final = "final",
+});
+
+str_enum!(TestResult {
+    Passed = "passed",
+    Failed = "failed",
+    NotRun = "not_run",
+    Unknown = "unknown",
+});
+
+str_enum!(DecisionStatus {
+    Open = "open",
+    Decided = "decided",
+    Superseded = "superseded",
+});
+
+impl TaskStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskStatus::Backlog => "Backlog",
+            TaskStatus::Ready => "Ready",
+            TaskStatus::InProgress => "In progress",
+            TaskStatus::Review => "Review",
+            TaskStatus::Done => "Done",
+            TaskStatus::Blocked => "Blocked",
+        }
+    }
+    /// Kanban columns (blocked is shown as a flag on a card, see `Task::column`).
+    pub const COLUMNS: [TaskStatus; 5] = [
+        TaskStatus::Backlog,
+        TaskStatus::Ready,
+        TaskStatus::InProgress,
+        TaskStatus::Review,
+        TaskStatus::Done,
+    ];
+}
+
+impl RunStatus {
+    /// A run in one of these states may still have a live process. A new run for
+    /// the same task is refused until the user resolves it.
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            RunStatus::Starting | RunStatus::Running | RunStatus::WaitingForUser | RunStatus::Unknown
+        )
+    }
+    pub const ACTIVE_SQL: &'static str = "('starting','running','waiting_for_user','unknown')";
+}
+
+/// Standard transitions allowed without a forced override.
+/// Transitions into `review` and `done` have extra preconditions (see board.rs).
+pub fn is_standard_transition(from: TaskStatus, to: TaskStatus) -> bool {
+    use TaskStatus::*;
+    matches!(
+        (from, to),
+        (Backlog, Ready)
+            | (Ready, InProgress)
+            | (InProgress, Review)
+            | (InProgress, Blocked)
+            | (Blocked, Ready)
+            | (Blocked, InProgress)
+            | (Review, InProgress)
+            | (Review, Done)
+    )
+}
+
+/// Who performed an action. Recorded in the event log for every mutation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Actor {
+    /// "user", "hermes", "runner", "agent", or another declared tool name.
+    pub kind: String,
+    /// "cli", "gui", "runner".
+    pub via: String,
+}
+
+impl Actor {
+    pub fn user(via: &str) -> Actor {
+        Actor { kind: "user".into(), via: via.into() }
+    }
+    pub fn runner() -> Actor {
+        Actor { kind: "runner".into(), via: "runner".into() }
+    }
+    pub fn is_user(&self) -> bool {
+        self.kind == "user"
+    }
+    pub fn label(&self) -> String {
+        format!("{}@{}", self.kind, self.via)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub goal: String,
+    pub architecture: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Repository {
+    pub id: String,
+    pub project_id: String,
+    pub path: String,
+    pub label: String,
+    pub default_base: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkFolder {
+    pub id: i64,
+    pub project_id: String,
+    pub path: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Decision {
+    pub id: String,
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub status: DecisionStatus,
+    pub outcome: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub task_type: TaskType,
+    pub description: String,
+    pub goal: String,
+    pub inputs: String,
+    pub constraints: String,
+    pub acceptance_criteria: String,
+    pub required_evidence: String,
+    pub interface_contract: String,
+    pub status: TaskStatus,
+    pub blocked_reason: String,
+    pub repository_id: Option<String>,
+    /// Explicit working directory for tasks without a repository.
+    pub workdir: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Last reliable status change (recorded transition).
+    pub status_changed_at: String,
+    pub version: i64,
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub task_id: String,
+    pub project_id: String,
+    pub status: RunStatus,
+    pub status_note: String,
+    pub caged: bool,
+    pub permissions: serde_json::Value,
+    pub tmux_session: String,
+    pub workdir: String,
+    pub repository_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub branch: Option<String>,
+    pub base_ref: Option<String>,
+    pub base_commit: Option<String>,
+    pub model: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub exit_code: Option<i64>,
+    pub runner_pid: Option<i64>,
+    pub runner_starttime: Option<i64>,
+    pub pi_pid: Option<i64>,
+    pub pi_starttime: Option<i64>,
+    pub boot_id: Option<String>,
+    /// Last explicit signal from the Pi extension: working | idle | ui_prompt | unknown.
+    pub activity: String,
+    pub activity_at: Option<String>,
+    /// Timestamp of the last recorded event for this run (not an estimate).
+    pub last_event_at: Option<String>,
+    pub events_offset: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestEntry {
+    pub command_or_description: String,
+    pub result: TestResult,
+    #[serde(default)]
+    pub evidence_reference: Option<String>,
+}
+
+/// A validated agent (or user-submitted) report. Untrusted statement, not proof.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReportBody {
+    pub report_type: ReportType,
+    pub summary: String,
+    #[serde(default)]
+    pub changes: Vec<String>,
+    #[serde(default)]
+    pub open_items: Vec<String>,
+    #[serde(default)]
+    pub decisions_needed: Vec<String>,
+    #[serde(default)]
+    pub tests: Vec<TestEntry>,
+    #[serde(default)]
+    pub risks: Vec<String>,
+    #[serde(default = "default_arch")]
+    pub architecture_impact: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+}
+
+fn default_arch() -> String {
+    "unknown".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub id: String,
+    pub run_id: Option<String>,
+    pub task_id: String,
+    /// "agent" (from a run's output dir) or "user" (submitted via CLI/GUI).
+    pub source: String,
+    pub source_file: Option<String>,
+    pub received_at: String,
+    pub valid: bool,
+    pub rejection_reason: Option<String>,
+    pub body: Option<ReportBody>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Event {
+    pub id: i64,
+    pub ts: String,
+    pub actor: String,
+    pub project_id: Option<String>,
+    pub task_id: Option<String>,
+    pub run_id: Option<String>,
+    pub kind: String,
+    pub message: String,
+    pub data: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StartRequest {
+    pub id: String,
+    pub task_id: String,
+    pub requested_by: String,
+    pub requested_at: String,
+    pub options: serde_json::Value,
+    pub status: String,
+    pub decided_at: Option<String>,
+    pub decided_by: Option<String>,
+    pub run_id: Option<String>,
+    pub note: String,
+}

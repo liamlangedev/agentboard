@@ -1,0 +1,273 @@
+//! Ingest of structured reports and lifecycle events from a run's output
+//! directory. Everything in that directory is written by the (possibly caged)
+//! agent and is therefore untrusted:
+//!
+//! - files are opened with O_NOFOLLOW and their real path is verified, so a
+//!   symlink cannot make the host read other files;
+//! - sizes are capped;
+//! - content is validated against the report schema; invalid reports are stored
+//!   as rejected with a visible reason instead of being dropped silently;
+//! - nothing in a report is ever executed.
+
+use crate::board::{log_event, Board};
+use crate::db::with_tx;
+use crate::error::{AbError, AbResult};
+use crate::ids::{new_id, IdKind};
+use crate::model::*;
+use crate::util::now;
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+pub const MAX_REPORT_BYTES: u64 = 256 * 1024;
+pub const MAX_EVENTS_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ITEMS: usize = 100;
+const MAX_ITEM_CHARS: usize = 4000;
+const MAX_SUMMARY_CHARS: usize = 8000;
+const MAX_REPORTS_PER_RUN: usize = 500;
+
+pub fn validate_body(b: &ReportBody) -> AbResult<()> {
+    if b.summary.trim().is_empty() {
+        return Err(AbError::Invalid("summary must not be empty".into()));
+    }
+    if b.summary.chars().count() > MAX_SUMMARY_CHARS {
+        return Err(AbError::Invalid(format!("summary longer than {MAX_SUMMARY_CHARS} characters")));
+    }
+    for (name, list) in [
+        ("changes", &b.changes),
+        ("open_items", &b.open_items),
+        ("decisions_needed", &b.decisions_needed),
+        ("risks", &b.risks),
+    ] {
+        if list.len() > MAX_ITEMS {
+            return Err(AbError::Invalid(format!("{name}: more than {MAX_ITEMS} entries")));
+        }
+        if list.iter().any(|s| s.chars().count() > MAX_ITEM_CHARS) {
+            return Err(AbError::Invalid(format!("{name}: entry longer than {MAX_ITEM_CHARS} characters")));
+        }
+    }
+    if b.tests.len() > MAX_ITEMS {
+        return Err(AbError::Invalid(format!("tests: more than {MAX_ITEMS} entries")));
+    }
+    for t in &b.tests {
+        if t.command_or_description.trim().is_empty() || t.command_or_description.chars().count() > MAX_ITEM_CHARS {
+            return Err(AbError::Invalid("tests: command_or_description empty or too long".into()));
+        }
+    }
+    if !matches!(b.architecture_impact.as_str(), "none" | "proposed" | "unknown") {
+        return Err(AbError::Invalid(format!("architecture_impact '{}' not one of none|proposed|unknown", b.architecture_impact)));
+    }
+    Ok(())
+}
+
+/// Parse + validate an agent report file's JSON for a given run/task.
+pub fn parse_agent_report(raw: &[u8], run: &Run) -> Result<ReportBody, String> {
+    let v: Value = serde_json::from_slice(raw).map_err(|e| format!("not valid JSON: {e}"))?;
+    let obj = v.as_object().ok_or("report is not a JSON object")?;
+    match obj.get("schema").and_then(|s| s.as_str()) {
+        Some("agentboard.report.v1") => {}
+        other => return Err(format!("unsupported schema {:?}", other)),
+    }
+    if obj.get("run_id").and_then(|s| s.as_str()) != Some(run.id.as_str()) {
+        return Err(format!("run_id does not match this run ({})", run.id));
+    }
+    if obj.get("task_id").and_then(|s| s.as_str()) != Some(run.task_id.as_str()) {
+        return Err(format!("task_id does not match this run's task ({})", run.task_id));
+    }
+    let body: ReportBody = serde_json::from_value(v.clone()).map_err(|e| format!("schema mismatch: {e}"))?;
+    validate_body(&body).map_err(|e| e.to_string())?;
+    Ok(body)
+}
+
+/// Open a file inside `expected_dir` without following symlinks, and verify
+/// the opened file really lives there and is a regular file.
+fn open_confined(path: &Path, expected_dir: &Path) -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| format!("cannot open (symlink or unreadable): {e}"))?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    use std::os::fd::AsRawFd;
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).map_err(|e| e.to_string())?;
+    let dir = std::fs::canonicalize(expected_dir).map_err(|e| e.to_string())?;
+    if real.parent() != Some(dir.as_path()) {
+        return Err(format!("file resolves outside the run output directory ({})", real.display()));
+    }
+    Ok(f)
+}
+
+fn is_real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).map(|m| m.file_type().is_dir()).unwrap_or(false)
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct IngestResult {
+    pub new_reports: usize,
+    pub rejected_reports: usize,
+    pub new_events: usize,
+    pub warnings: Vec<String>,
+}
+
+impl Board {
+    pub fn run_out_dir(&self, run_id: &str) -> PathBuf {
+        self.cfg.run_dir(run_id).join("output")
+    }
+
+    /// Ingest new reports and lifecycle events for a run. Idempotent.
+    pub fn ingest_run_output(&self, run: &Run) -> AbResult<IngestResult> {
+        let mut res = IngestResult::default();
+        let out = self.run_out_dir(&run.id);
+        if !is_real_dir(&out) {
+            return Ok(res);
+        }
+        // ---- reports
+        let rep_dir = out.join("reports");
+        if std::fs::symlink_metadata(&rep_dir).is_ok() && !is_real_dir(&rep_dir) {
+            res.warnings.push("reports/ is not a real directory; ignored".into());
+        } else if is_real_dir(&rep_dir) {
+            let known: std::collections::HashSet<String> = {
+                let mut st = self.conn.prepare("SELECT source_file FROM reports WHERE run_id=? AND source_file IS NOT NULL")?;
+                let v = st.query_map([&run.id], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+                v
+            };
+            let mut names: Vec<String> = std::fs::read_dir(&rep_dir)?
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.ends_with(".json") && !n.starts_with('.'))
+                .filter(|n| n.len() <= 128 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'))
+                .collect();
+            names.sort();
+            if names.len() > MAX_REPORTS_PER_RUN {
+                res.warnings.push(format!("more than {MAX_REPORTS_PER_RUN} report files; extra files ignored"));
+                names.truncate(MAX_REPORTS_PER_RUN);
+            }
+            for name in names {
+                if known.contains(&name) {
+                    continue;
+                }
+                let path = rep_dir.join(&name);
+                let parsed: Result<ReportBody, String> = (|| {
+                    let f = open_confined(&path, &rep_dir)?;
+                    let len = f.metadata().map_err(|e| e.to_string())?.len();
+                    if len > MAX_REPORT_BYTES {
+                        return Err(format!("file too large ({len} bytes > {MAX_REPORT_BYTES})"));
+                    }
+                    let mut buf = Vec::new();
+                    f.take(MAX_REPORT_BYTES + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                    parse_agent_report(&buf, run)
+                })();
+                let id = new_id(IdKind::Report);
+                let (valid, reason, rtype, body) = match &parsed {
+                    Ok(b) => (1, None, Some(b.report_type.as_str()), Some(serde_json::to_string(b)?)),
+                    Err(e) => (0, Some(e.clone()), None, None),
+                };
+                let inserted = with_tx(&self.conn, |c| {
+                    let n = c.execute(
+                        "INSERT OR IGNORE INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body) VALUES (?,?,?,'agent',?,?,?,?,?,?)",
+                        params![id, run.id, run.task_id, name, now(), valid, reason, rtype, body],
+                    )?;
+                    if n == 1 {
+                        let (kind, msg) = match &parsed {
+                            Ok(b) => ("report.received", format!("{}: {}", b.report_type, crate::util::clip(&b.summary, 200))),
+                            Err(e) => ("report.rejected", format!("{name}: {e}")),
+                        };
+                        log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), kind, &msg, json!({"report_id": id, "file": name}))?;
+                        c.execute("UPDATE runs SET last_event_at=? WHERE id=?", params![now(), run.id])?;
+                    }
+                    Ok(n == 1)
+                })?;
+                if inserted {
+                    if valid == 1 { res.new_reports += 1 } else { res.rejected_reports += 1 }
+                }
+            }
+        }
+        // ---- lifecycle events (append-only JSONL, tracked by byte offset)
+        let ev_path = out.join("events.jsonl");
+        if std::fs::symlink_metadata(&ev_path).is_ok() {
+            match open_confined(&ev_path, &out) {
+                Err(e) => res.warnings.push(format!("events.jsonl ignored: {e}")),
+                Ok(mut f) => {
+                    let len = f.metadata()?.len();
+                    let start = run.events_offset.max(0) as u64;
+                    if len > MAX_EVENTS_BYTES {
+                        res.warnings.push("events.jsonl exceeds size cap; activity signals may be stale".into());
+                    }
+                    if len < start {
+                        res.warnings.push("events.jsonl shrank (rewritten by agent?); activity signals ignored".into());
+                    } else if len > start {
+                        let to_read = (len - start).min(MAX_EVENTS_BYTES);
+                        f.seek(SeekFrom::Start(start))?;
+                        let mut buf = vec![0u8; to_read as usize];
+                        f.read_exact(&mut buf)?;
+                        // Only consume complete lines.
+                        let consumed = buf.iter().rposition(|b| *b == b'\n').map(|p| p + 1).unwrap_or(0);
+                        let mut activity: Option<(String, String)> = None;
+                        let mut events = vec![];
+                        for line in buf[..consumed].split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                            let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+                            let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string();
+                            if !kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') || kind.is_empty() || kind.len() > 40 {
+                                continue;
+                            }
+                            if v.get("run_id").and_then(|r| r.as_str()) != Some(run.id.as_str()) {
+                                continue;
+                            }
+                            let ts = now(); // host receive time; agent timestamps are informational
+                            let a = match kind.as_str() {
+                                "agent_start" | "ui_prompt_end" => Some("working"),
+                                "agent_settled" => Some("idle"),
+                                "ui_prompt_start" => Some("ui_prompt"),
+                                "session_shutdown" => Some("shutdown"),
+                                "session_start" => Some("idle"),
+                                _ => None,
+                            };
+                            if let Some(a) = a {
+                                activity = Some((a.to_string(), ts.clone()));
+                            }
+                            let mut data = v.clone();
+                            if let Some(o) = data.as_object_mut() {
+                                o.retain(|k, _| matches!(k.as_str(), "ts" | "kind" | "reason" | "aborted" | "prompt_kind" | "report_type" | "file"));
+                            }
+                            events.push((kind, data));
+                        }
+                        let new_off = start as i64 + consumed as i64;
+                        let n_ev = events.len();
+                        with_tx(&self.conn, |c| {
+                            for (kind, data) in &events {
+                                log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), &format!("pi.{kind}"), "", data.clone())?;
+                            }
+                            c.execute("UPDATE runs SET events_offset=? WHERE id=?", params![new_off, run.id])?;
+                            if n_ev > 0 {
+                                c.execute("UPDATE runs SET last_event_at=? WHERE id=?", params![now(), run.id])?;
+                            }
+                            if let Some((a, ts)) = &activity {
+                                c.execute("UPDATE runs SET activity=?, activity_at=? WHERE id=?", params![a, ts, run.id])?;
+                                // waiting_for_user only from the explicit signals (idle at prompt / UI prompt).
+                                let new_status = match a.as_str() {
+                                    "idle" | "ui_prompt" => Some("waiting_for_user"),
+                                    "working" => Some("running"),
+                                    _ => None,
+                                };
+                                if let Some(s) = new_status {
+                                    c.execute(
+                                        "UPDATE runs SET status=? WHERE id=? AND status IN ('running','waiting_for_user')",
+                                        params![s, run.id],
+                                    )?;
+                                }
+                            }
+                            Ok(())
+                        })?;
+                        res.new_events = n_ev;
+                    }
+                }
+            }
+        }
+        Ok(res)
+    }
+}

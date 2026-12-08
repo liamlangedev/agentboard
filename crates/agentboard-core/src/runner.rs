@@ -1,0 +1,190 @@
+//! The runner: executes inside the tmux session of a run (`agentboard runner <run-id>`).
+//!
+//! It starts Pi interactively (caged unless the run was explicitly started
+//! uncaged), keeps the terminal attached to Pi, records its process identity and
+//! its end, and ingests reports/lifecycle events from the run's output
+//! directory while Pi runs. It never retries and never starts Pi twice.
+
+use crate::board::{log_event, Board};
+use crate::cage::{self, CagePlan};
+use crate::db::with_tx;
+use crate::error::{AbError, AbResult};
+use crate::model::*;
+use crate::procinfo;
+use crate::util::now;
+use rusqlite::params;
+use serde_json::json;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn banner(run: &Run, plan: &CagePlan, task: &Task) {
+    println!("\x1b[1m── AgentBoard run {} ── task {} ──\x1b[0m", run.id, run.task_id);
+    println!("task:      {}", crate::util::one_line(&task.title));
+    if plan.caged {
+        println!("cage:      ACTIVE (bubblewrap)   network: {}", if plan.network { "yes" } else { "no" });
+    } else {
+        println!("cage:      \x1b[1;31mNONE — UNCAGED RUN (explicitly chosen by the user)\x1b[0m");
+    }
+    println!("workspace: {}", plan.workdir);
+    if let Some(b) = &run.branch {
+        println!("branch:    {}  (base {})", b, run.base_commit.clone().unwrap_or_default());
+    }
+    println!("detach with Ctrl-b d; the run keeps going. Closing the window does not stop Pi.");
+    println!();
+}
+
+pub fn run_runner(run_id: &str) -> i32 {
+    match runner_inner(run_id) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("\x1b[1;31mrunner error: {e}\x1b[0m");
+            // Best effort: record failure if the run is still "starting".
+            if let Ok(b) = Board::open_default() {
+                let _ = with_tx(&b.conn, |c| {
+                    c.execute(
+                        "UPDATE runs SET status='failed', status_note=?, ended_at=? WHERE id=? AND status IN ('starting')",
+                        params![format!("runner error: {e}"), now(), run_id],
+                    )?;
+                    Ok(())
+                });
+            }
+            1
+        }
+    }
+}
+
+fn runner_inner(run_id: &str) -> AbResult<i32> {
+    let board = Board::open_default()?;
+    let run = board.get_run(run_id)?;
+    if run.status != RunStatus::Starting {
+        return Err(AbError::Conflict(format!("run {run_id} is {}, not starting; refusing to start Pi a second time", run.status)));
+    }
+    let task = board.get_task(&run.task_id)?;
+    let plan: CagePlan = serde_json::from_value(run.permissions.clone()).map_err(|e| AbError::Other(format!("stored permissions unreadable: {e}")))?;
+    if plan.caged != run.caged {
+        return Err(AbError::Invalid("stored cage plan does not match the run's caged flag".into()));
+    }
+    // Register process identity; CAS so a second runner for the same run cannot proceed.
+    let me = std::process::id() as i64;
+    let my_start = procinfo::starttime(me);
+    let boot = procinfo::boot_id();
+    let claimed = with_tx(&board.conn, |c| {
+        let n = c.execute(
+            "UPDATE runs SET runner_pid=?, runner_starttime=?, boot_id=?, status_note='runner started' WHERE id=? AND status='starting' AND runner_pid IS NULL",
+            params![me, my_start, boot, run_id],
+        )?;
+        if n == 1 {
+            log_event(c, "runner", Some(&run.project_id), Some(&run.task_id), Some(run_id), "run.runner_started", "", json!({"runner_pid": me}))?;
+        }
+        Ok(n == 1)
+    })?;
+    if !claimed {
+        return Err(AbError::Conflict(format!("run {run_id} already has a runner")));
+    }
+    banner(&run, &plan, &task);
+
+    let (pi_argv, pi_env) = board.pi_command(&run, &plan)?;
+    let mut cmd: Command;
+    if plan.caged {
+        // Fail-closed: re-run the isolation probe right before Pi starts.
+        let args = board.cage_args(&run, &plan)?;
+        let probe = cage::preflight(&board.cfg, &args, &plan);
+        if !probe.ok {
+            return Err(AbError::Environment(format!("cage preflight failed; Pi was NOT started: {}", probe.output)));
+        }
+        println!("cage preflight: ok");
+        cmd = Command::new(&board.cfg.cage.bwrap);
+        cmd.args(&args).args(&pi_argv);
+    } else {
+        cmd = Command::new(&pi_argv[0]);
+        cmd.args(&pi_argv[1..]);
+        cmd.current_dir(&plan.workdir);
+        for (k, v) in &pi_env {
+            cmd.env(k, v);
+        }
+    }
+    // The runner ignores Ctrl-C (Pi handles keys itself); Pi must get default dispositions.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let term_flag = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
+        let _ = signal_hook::flag::register(sig, Arc::clone(&term_flag));
+    }
+    let mut child = cmd.spawn().map_err(|e| AbError::Environment(format!("cannot start Pi: {e}")))?;
+    let child_pid = child.id() as i64;
+    let child_start = procinfo::starttime(child_pid);
+    with_tx(&board.conn, |c| {
+        c.execute(
+            "UPDATE runs SET status='running', status_note='', pi_pid=?, pi_starttime=?, started_at=? WHERE id=? AND status='starting'",
+            params![child_pid, child_start, now(), run_id],
+        )?;
+        log_event(c, "runner", Some(&run.project_id), Some(&run.task_id), Some(run_id), "run.started", "Pi process started", json!({"pid": child_pid, "caged": plan.caged}))
+    })?;
+
+    let mut forwarded = false;
+    let mut last_ingest = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {}
+            Err(e) => return Err(AbError::Other(format!("wait failed: {e}"))),
+        }
+        if term_flag.load(Ordering::Relaxed) && !forwarded {
+            forwarded = true;
+            unsafe { libc::kill(child_pid as i32, libc::SIGTERM) };
+        }
+        if last_ingest.elapsed() >= Duration::from_millis(1000) {
+            last_ingest = Instant::now();
+            if let Ok(r) = board.get_run(run_id) {
+                let _ = board.ingest_run_output(&r);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    // Final ingest, then record the end.
+    if let Ok(r) = board.get_run(run_id) {
+        let _ = board.ingest_run_output(&r);
+    }
+    let (new_status, note) = match (status.code(), status.signal()) {
+        (Some(0), _) => (RunStatus::Exited, "Pi exited with code 0 (process success only; says nothing about task completion)".to_string()),
+        (Some(c), _) => (RunStatus::Failed, format!("Pi exited with code {c}")),
+        (None, Some(s)) if forwarded => (RunStatus::Interrupted, format!("stopped by signal {s} (stop requested)")),
+        (None, Some(s)) => (RunStatus::Failed, format!("Pi was killed by signal {s}")),
+        _ => (RunStatus::Unknown, "unknown exit state".into()),
+    };
+    let has_final = board
+        .list_reports_for_run(run_id)?
+        .iter()
+        .any(|r| r.valid && r.body.as_ref().map(|b| b.report_type == ReportType::Final).unwrap_or(false));
+    with_tx(&board.conn, |c| {
+        c.execute("UPDATE runs SET exit_code=?, ended_at=COALESCE(ended_at, ?) WHERE id=?", params![status.code(), now(), run_id])?;
+        let n = c.execute(
+            "UPDATE runs SET status=?, status_note=? WHERE id=? AND status IN ('starting','running','waiting_for_user','unknown')",
+            params![new_status.as_str(), note, run_id],
+        )?;
+        log_event(
+            c, "runner", Some(&run.project_id), Some(&run.task_id), Some(run_id), "run.ended",
+            &format!("{new_status}: {note}"),
+            json!({"status": new_status.as_str(), "exit_code": status.code(), "final_report": has_final, "status_applied": n > 0}),
+        )
+    })?;
+    println!();
+    println!("\x1b[1m── run ended: {new_status} ──\x1b[0m {note}");
+    if has_final {
+        println!("final report: received (the task still needs your review)");
+    } else {
+        println!("\x1b[1;33mfinal report: MISSING\x1b[0m — the task is not considered finished.");
+    }
+    println!("This tmux window stays open so you can read the output. Close it with Ctrl-b & or from the board.");
+    Ok(0)
+}

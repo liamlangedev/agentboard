@@ -1,0 +1,26 @@
+//! AgentBoard core: the single implementation of board rules, shared by the
+//! GUI, the CLI and the tmux runner.
+
+pub mod board;
+pub mod cage;
+pub mod config;
+pub mod db;
+pub mod doctor;
+pub mod error;
+pub mod export;
+pub mod git;
+pub mod ids;
+pub mod model;
+pub mod overview;
+pub mod procinfo;
+pub mod reports;
+pub mod review;
+pub mod runner;
+pub mod runs;
+pub mod terminal;
+pub mod tmux;
+pub mod util;
+
+pub use board::Board;
+pub use config::Config;
+pub use error::{AbError, AbResult};

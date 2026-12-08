@@ -1,0 +1,283 @@
+//! Plain-text rendering for humans. All untrusted text goes through `one_line`
+//! / `sanitize_display` so terminal escape sequences cannot be injected.
+
+use agentboard_core::doctor::Check;
+use agentboard_core::model::*;
+use agentboard_core::overview::ReportState;
+use agentboard_core::runs::StartPreview;
+use agentboard_core::review::ReviewInfo;
+use agentboard_core::util::{ago, clip, one_line, sanitize_display};
+use agentboard_core::Board;
+
+pub fn checks(v: &[Check]) -> String {
+    let mut s = String::new();
+    for c in v {
+        let mark = match c.status {
+            "ok" => "ok  ",
+            "warn" => "WARN",
+            _ => "FAIL",
+        };
+        s.push_str(&format!("[{mark}] {:<28} {}\n", c.name, one_line(&c.detail)));
+    }
+    s
+}
+
+pub fn projects(b: &Board, ps: &[Project]) -> String {
+    if ps.is_empty() {
+        return "no projects yet (agentboard project create <name>)\n".into();
+    }
+    let mut s = String::new();
+    for p in ps {
+        let tasks = b.list_tasks(&p.id, None).unwrap_or_default();
+        let open = b.list_decisions(&p.id, Some(DecisionStatus::Open)).map(|d| d.len()).unwrap_or(0);
+        let active = b.list_runs(Some(&p.id), true).map(|r| r.len()).unwrap_or(0);
+        s.push_str(&format!("{}  {}  ({} tasks, {} active runs, {} open decisions)\n", p.id, one_line(&p.name), tasks.len(), active, open));
+    }
+    s
+}
+
+pub fn project(p: &Project, repos: &[Repository], folders: &[WorkFolder], decisions: &[Decision]) -> String {
+    let mut s = format!("{} [{}] version {}\n", one_line(&p.name), p.id, p.version);
+    if !p.description.is_empty() {
+        s.push_str(&format!("{}\n", sanitize_display(&p.description)));
+    }
+    s.push_str(&format!("\nGoal:\n{}\n\nArchitecture:\n{}\n", sanitize_display(&p.goal), sanitize_display(&p.architecture)));
+    s.push_str("\nRepositories:\n");
+    for r in repos {
+        s.push_str(&format!("  {}  {}  {}\n", r.id, r.label, r.path));
+    }
+    s.push_str("Folders:\n");
+    for f in folders {
+        s.push_str(&format!("  {}\n", f.path));
+    }
+    s.push_str(&decisions_block(decisions));
+    s
+}
+
+fn decisions_block(d: &[Decision]) -> String {
+    let mut s = String::from("\nDecisions:\n");
+    if d.is_empty() {
+        s.push_str("  (none)\n");
+    }
+    for x in d {
+        s.push_str(&format!("  [{}] {} {}{}\n", x.status, x.id, one_line(&x.title), if x.outcome.is_empty() { String::new() } else { format!(" -> {}", clip(&one_line(&x.outcome), 120)) }));
+    }
+    s
+}
+
+pub fn decisions(d: &[Decision]) -> String {
+    decisions_block(d)
+}
+
+pub fn tasks(v: &[Task], total: usize, offset: usize) -> String {
+    let mut s = String::new();
+    for t in v {
+        s.push_str(&format!("{}  {:<12} {:<8} {}{}\n", t.id, t.status.as_str(), t.task_type.as_str(), clip(&one_line(&t.title), 70), if t.status == TaskStatus::Blocked { format!("  [blocked: {}]", clip(&one_line(&t.blocked_reason), 50)) } else { String::new() }));
+    }
+    s.push_str(&format!("({} of {} shown, offset {})\n", v.len(), total, offset));
+    s
+}
+
+pub fn task_detail(t: &Task, rs: ReportState, runs: &[Run], reports: &[Report], issues: &[String], integration: Option<&str>, decisions: &[Decision]) -> String {
+    let mut s = format!("{} [{}]\n", one_line(&t.title), t.id);
+    s.push_str(&format!("type: {}   status: {}   (last status change {}, version {})\n", t.task_type, t.status, ago(&t.status_changed_at), t.version));
+    if t.status == TaskStatus::Blocked {
+        s.push_str(&format!("blocked: {}\n", one_line(&t.blocked_reason)));
+    }
+    if !t.dependencies.is_empty() {
+        s.push_str(&format!("depends on: {}\n", t.dependencies.join(", ")));
+    }
+    for (k, v) in [("Description", &t.description), ("Goal", &t.goal), ("Inputs", &t.inputs), ("Constraints", &t.constraints), ("Interface contract", &t.interface_contract), ("Acceptance criteria", &t.acceptance_criteria), ("Required evidence", &t.required_evidence)] {
+        if !v.trim().is_empty() {
+            s.push_str(&format!("\n{k}:\n{}\n", sanitize_display(v.trim())));
+        }
+    }
+    s.push_str(&format!("\nReport state: {}\n", rs.label()));
+    s.push_str("Runs:\n");
+    if runs.is_empty() {
+        s.push_str("  (none)\n");
+    }
+    for r in runs {
+        s.push_str(&format!("  {} {:<17} {}{} {}\n", r.id, r.status.as_str(), if r.caged { "caged" } else { "UNCAGED" }, r.branch.as_ref().map(|b| format!(" branch {b}")).unwrap_or_default(), if r.status_note.is_empty() { String::new() } else { format!("— {}", one_line(&r.status_note)) }));
+    }
+    s.push_str(&format!("Reports: {} (use `agentboard report show <id>`)\n", reports.len()));
+    for r in reports.iter().rev().take(5) {
+        match &r.body {
+            Some(b) if r.valid => s.push_str(&format!("  {} {} {}: {}\n", r.id, b.report_type, ago(&r.received_at), clip(&one_line(&b.summary), 100))),
+            _ => s.push_str(&format!("  {} REJECTED: {}\n", r.id, clip(&one_line(r.rejection_reason.as_deref().unwrap_or("")), 100))),
+        }
+    }
+    if let Some(i) = integration {
+        s.push_str(&format!("\n{i}\n"));
+    }
+    if !issues.is_empty() {
+        s.push_str("\nOpen evidence issues:\n");
+        for i in issues {
+            s.push_str(&format!("  - {i}\n"));
+        }
+    }
+    if !decisions.is_empty() {
+        s.push_str(&decisions_block(decisions));
+    }
+    s
+}
+
+pub fn reports(v: &[Report], full: bool) -> String {
+    let mut s = String::new();
+    if v.is_empty() {
+        return "no reports\n".into();
+    }
+    for r in v {
+        match (&r.body, r.valid) {
+            (Some(b), true) => {
+                s.push_str(&format!("{} [{}] {} from {}{} — agent statement, not proof\n  {}\n", r.id, b.report_type, ago(&r.received_at), r.source, r.run_id.as_ref().map(|x| format!(" run {x}")).unwrap_or_default(), if full { sanitize_display(&b.summary) } else { clip(&one_line(&b.summary), 140) }));
+                let lists = [("changes", &b.changes), ("open items", &b.open_items), ("decisions needed", &b.decisions_needed), ("risks", &b.risks)];
+                for (k, l) in lists {
+                    if !l.is_empty() {
+                        if full {
+                            s.push_str(&format!("  {k}:\n"));
+                            for x in l {
+                                s.push_str(&format!("    - {}\n", one_line(x)));
+                            }
+                        } else {
+                            s.push_str(&format!("  {k}: {}\n", l.len()));
+                        }
+                    }
+                }
+                if b.tests.is_empty() {
+                    s.push_str("  tests: NONE LISTED\n");
+                }
+                for t in &b.tests {
+                    s.push_str(&format!("  test [{}] {}{}\n", t.result, clip(&one_line(&t.command_or_description), 100), t.evidence_reference.as_ref().map(|e| format!(" (evidence: {})", one_line(e))).unwrap_or_default()));
+                }
+                if full {
+                    s.push_str(&format!("  architecture impact: {}\n", b.architecture_impact));
+                }
+            }
+            _ => s.push_str(&format!("{} REJECTED ({}): {}\n", r.id, r.source_file.clone().unwrap_or_default(), one_line(r.rejection_reason.as_deref().unwrap_or("")))),
+        }
+    }
+    s
+}
+
+pub fn events(v: &[Event]) -> String {
+    let mut s = String::new();
+    for e in v.iter().rev() {
+        s.push_str(&format!("{} {:<14} {:<22} {}\n", e.ts, e.actor, e.kind, clip(&one_line(&e.message), 110)));
+    }
+    s
+}
+
+pub fn preview(p: &StartPreview) -> String {
+    let mut s = format!("── start preview: task {} \"{}\" ──\n", p.task_id, clip(&one_line(&p.task_title), 60));
+    s.push_str(&format!("cage:       {}\n", if p.caged { "ACTIVE (bubblewrap)" } else { "NONE — UNCAGED" }));
+    s.push_str(&format!("network:    {}\n", if p.plan.network { "yes" } else { "no" }));
+    s.push_str(&format!("workspace:  {}\n", p.workdir));
+    if let Some(b) = &p.branch {
+        s.push_str(&format!("branch:     {}\nbase:       {} = {}\n", b, p.base_ref.clone().unwrap_or_default(), p.base_commit.clone().unwrap_or_default()));
+    }
+    s.push_str(&format!("model:      {}\n", p.model.clone().unwrap_or_else(|| "Pi default".into())));
+    s.push_str(&format!("git:        {}\n", p.plan.git_metadata));
+    s.push_str(&format!("devices:    {}\n", p.plan.devices));
+    s.push_str(&format!("processes:  {}\n", p.plan.processes));
+    if p.caged {
+        s.push_str("mounts:\n");
+        for m in &p.plan.mounts {
+            s.push_str(&format!("  {} {}{}  ({})\n", if m.writable { "rw" } else { "ro" }, m.inside, if m.credential { "  [CREDENTIALS]" } else { "" }, m.why));
+        }
+    }
+    s.push_str("needs your approval: ");
+    s.push_str(&p.plan.needs_user_approval.join("; "));
+    s.push('\n');
+    for w in &p.warnings {
+        s.push_str(&format!("warning: {w}\n"));
+    }
+    for b in &p.blockers {
+        s.push_str(&format!("BLOCKED: {b}\n"));
+    }
+    s.replace("r-0000000000", "r-<assigned at start>")
+}
+
+pub fn requests(v: &[StartRequest]) -> String {
+    if v.is_empty() {
+        return "no start requests\n".into();
+    }
+    v.iter().map(|r| format!("{}  task {}  {}  by {}  {}\n", r.id, r.task_id, r.status, r.requested_by, ago(&r.requested_at))).collect()
+}
+
+pub fn runs(v: &[Run]) -> String {
+    if v.is_empty() {
+        return "no runs\n".into();
+    }
+    let mut s = String::new();
+    for r in v {
+        s.push_str(&format!("{}  task {}  {:<17} {:<7} last event: {}{}\n", r.id, r.task_id, r.status.as_str(), if r.caged { "caged" } else { "UNCAGED" }, r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none recorded".into()), if r.status_note.is_empty() { String::new() } else { format!("  — {}", clip(&one_line(&r.status_note), 80)) }));
+    }
+    s
+}
+
+pub fn run_detail(r: &Run, session: bool, has_final: bool, n_reports: usize) -> String {
+    let mut s = format!("run {} for task {} [{}]\n", r.id, r.task_id, r.status);
+    if !r.status_note.is_empty() {
+        s.push_str(&format!("note: {}\n", one_line(&r.status_note)));
+    }
+    s.push_str(&format!("cage: {}   model: {}\n", if r.caged { "active" } else { "NONE (uncaged run)" }, r.model.clone().unwrap_or_else(|| "Pi default".into())));
+    s.push_str(&format!("tmux session: {} ({})\n", r.tmux_session, if session { "exists" } else { "not found" }));
+    s.push_str(&format!("created {}  started {}  ended {}\n", ago(&r.created_at), r.started_at.as_deref().map(ago).unwrap_or("-".into()), r.ended_at.as_deref().map(ago).unwrap_or("-".into())));
+    s.push_str(&format!("last recorded event: {}   explicit activity signal: {}{}\n", r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()), r.activity, r.activity_at.as_deref().map(|t| format!(" ({})", ago(t))).unwrap_or_default()));
+    if let Some(c) = r.exit_code {
+        s.push_str(&format!("exit code: {c} (process result only)\n"));
+    }
+    if let Some(b) = &r.branch {
+        s.push_str(&format!("branch {}  base {}\nworktree {}\n", b, r.base_commit.clone().unwrap_or_default(), r.worktree_path.clone().unwrap_or_default()));
+    }
+    s.push_str(&format!("reports: {} · final report: {}\n", n_reports, if has_final { "received" } else if r.status.is_active() { "pending" } else { "MISSING" }));
+    s
+}
+
+pub fn review(i: &ReviewInfo) -> String {
+    let mut s = format!("review of task {} [{}]\n", i.task_id, i.status);
+    if let Some(n) = &i.integration {
+        s.push_str(&format!("{n}\n"));
+    }
+    for r in &i.runs {
+        s.push_str(&format!("\nrun {} [{}] {}\n", r.run_id, r.run_status, if r.caged { "caged" } else { "UNCAGED" }));
+        if let (Some(b), Some(w)) = (&r.branch, &r.worktree) {
+            s.push_str(&format!("  branch {b}\n  worktree {w}{}\n  base {}\n", if r.worktree_exists { "" } else { " (MISSING)" }, r.base_commit.clone().unwrap_or_default()));
+        }
+        if let Some(c) = &r.changes {
+            s.push_str(&format!("  changed files ({}): {}\n", c.files.len(), c.files.iter().take(15).cloned().collect::<Vec<_>>().join(", ")));
+            if !c.uncommitted.is_empty() {
+                s.push_str(&format!("  uncommitted entries: {}\n", c.uncommitted.len()));
+            }
+            if !c.commits_ahead.is_empty() {
+                s.push_str(&format!("  commits ahead of base: {}\n", c.commits_ahead.len()));
+            }
+        }
+        if let (Some(t), Some(m)) = (&r.target, &r.merge_check) {
+            s.push_str(&format!("  merge into {t}: {} ({})\n", match m.clean { Some(true) => "no conflicts (committed state)", Some(false) => "CONFLICTS", None => "unknown" }, m.message));
+            if !m.conflicting_files.is_empty() {
+                s.push_str(&format!("  conflicting files: {}\n", m.conflicting_files.join(", ")));
+            }
+        }
+        if !r.note.is_empty() {
+            s.push_str(&format!("  note: {}\n", r.note));
+        }
+    }
+    if !i.overlaps.is_empty() {
+        s.push_str("\nOverlaps with other tasks (hint, no guarantee):\n");
+        for o in &i.overlaps {
+            s.push_str(&format!("  {} vs {}: {}\n    {}\n", o.task_a, o.task_b, o.files.join(", "), o.note));
+        }
+    }
+    s.push_str("\nEvidence issues:\n");
+    if i.evidence_issues.is_empty() {
+        s.push_str("  (none recorded; reports are agent statements, review the diff yourself)\n");
+    }
+    for x in &i.evidence_issues {
+        s.push_str(&format!("  - {x}\n"));
+    }
+    s.push_str("\nReports:\n");
+    s.push_str(&reports(&i.reports, false));
+    s
+}
