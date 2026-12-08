@@ -112,6 +112,9 @@ impl App {
                             let d = Dialog::NewTask { project: p.to_string(), f: TaskForm { title: title.to_string(), ..Default::default() } };
                             self.commit_dialog(d);
                         }
+                        ["help"] => self.dialog = Some(Dialog::Help),
+                        ["start", id] => self.acts.push(Action::PrepareStart { task_id: id.to_string(), request: None }),
+                        ["newtaskdialog", p] => self.dialog = Some(Dialog::NewTask { project: p.to_string(), f: TaskForm::default() }),
                         _ => eprintln!("unknown script command: {cmd}"),
                     }
                 }

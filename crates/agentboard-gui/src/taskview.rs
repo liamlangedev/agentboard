@@ -70,7 +70,7 @@ impl App {
                 chip(ui, &format!("Pi {}", run_label(r.status)), run_color(r.status));
                 if !r.caged { chip(ui, "UNCAGED", RED()); }
             }
-            chip(ui, td.report_state.label(), report_color(td.report_state));
+            if !td.runs.is_empty() { chip(ui, td.report_state.label(), report_color(td.report_state)); }
             ui.label(dim(format!("status changed {}", ago(&t.status_changed_at))));
         });
         if t.status == TaskStatus::Blocked {
@@ -143,11 +143,12 @@ impl App {
         ui.add_space(4.0);
         egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             // ---- verification first: this is what decides about done
-            if t.status != TaskStatus::Done {
+            let started = !td.runs.is_empty() || !td.reports.is_empty() || t.status == TaskStatus::Review;
+            if t.status != TaskStatus::Done && started {
                 let col = if td.issues.is_empty() { GREEN() } else { AMBER() };
                 let resp = panel_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(it(I_EYE, "Verification")).family(bold_family()).color(col));
+                    ui.label(RichText::new(it(I_EYE, "Before you approve")).family(bold_family()).color(col));
                     if td.issues.is_empty() {
                         ui.label(dim("No open evidence issues recorded. Reports are agent statements, not proof: check the diff yourself."));
                     } else {
@@ -178,9 +179,8 @@ impl App {
                 ui.label(dim(format!("Repository: {r}")));
             }
             // dependencies
-            caption(ui, "Dependencies");
-            if t.dependencies.is_empty() {
-                ui.label(dim("none"));
+            if !t.dependencies.is_empty() {
+                caption(ui, "Depends on");
             }
             for d in &t.dependencies {
                 let dt = self.board.get_task(d).ok();
@@ -205,6 +205,7 @@ impl App {
             for r in td.runs.iter().rev() {
                 self.task_run_ui(ui, r, &td);
             }
+            if started {
             // review: changes
             ui.separator();
             ui.horizontal(|ui| {
@@ -275,6 +276,7 @@ impl App {
             ui.label(dim("A report is a statement by the agent (or by you), not proof."));
             for rep in td.reports.iter().rev() {
                 self.report_ui(ui, rep);
+            }
             }
             // decisions
             if !td.decisions.is_empty() {

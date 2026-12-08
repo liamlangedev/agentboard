@@ -48,16 +48,18 @@ fn task_form(ui: &mut egui::Ui, f: &mut TaskForm, repos: &[Repository], creating
             }
         });
         if creating {
-            ui.checkbox(&mut f.ready, "start in Ready");
+            ui.checkbox(&mut f.ready, "ready to start");
         }
     });
-    multiline(ui, "Description", &mut f.description, 3);
-    multiline(ui, "Goal", &mut f.goal, 2);
-    multiline(ui, "Inputs", &mut f.inputs, 2);
-    multiline(ui, "Constraints / out of scope", &mut f.constraints, 2);
-    multiline(ui, "Acceptance criteria", &mut f.acceptance, 3);
-    multiline(ui, "Required evidence (tests, sources, measurements)", &mut f.evidence, 2);
-    multiline(ui, "Interface contract (optional)", &mut f.contract, 2);
+    multiline(ui, "What should be done?", &mut f.description, 4);
+    multiline(ui, "How do you know it is done? (acceptance criteria)", &mut f.acceptance, 3);
+    egui::CollapsingHeader::new("More details (optional)").id_salt("task_more").default_open(!(f.goal.is_empty() && f.inputs.is_empty() && f.constraints.is_empty() && f.evidence.is_empty() && f.contract.is_empty())).show(ui, |ui| {
+        multiline(ui, "Goal", &mut f.goal, 2);
+        multiline(ui, "Inputs (files, data, links)", &mut f.inputs, 2);
+        multiline(ui, "Limits / out of scope", &mut f.constraints, 2);
+        multiline(ui, "Proof you want to see (tests, sources, measurements)", &mut f.evidence, 2);
+        multiline(ui, "Interface contract (only if components must fit together)", &mut f.contract, 2);
+    });
     if f.repo.is_none() {
         ui.label("Work folder for tasks without repository (optional, absolute path of an existing folder)");
         ui.text_edit_singleline(&mut f.workdir);
@@ -75,7 +77,7 @@ impl App {
             Dialog::RegisterFolder { .. } => "Register existing folder",
             Dialog::NewTask { .. } => "New task",
             Dialog::EditTask { .. } => "Edit task",
-            Dialog::StartRun { .. } => "Start Pi run - review permissions",
+            Dialog::StartRun { .. } => "Start Pi on this task",
             Dialog::Approve { .. } => "Approve completion (done)",
             Dialog::Block { .. } => "Block task",
             Dialog::Override { .. } => "Explicit override",
@@ -85,7 +87,7 @@ impl App {
             Dialog::MarkRun { .. } => "Mark run",
             Dialog::SubmitReport { .. } => "Submit a report",
             Dialog::Diff { .. } => "Diff against base",
-            Dialog::Help => "Keyboard shortcuts",
+            Dialog::Help => "How AgentBoard works",
         };
         let repos: Vec<Repository> = self.pd.as_ref().map(|p| p.repos.clone()).unwrap_or_default();
         let mut outcome = Outcome::Keep;
@@ -149,34 +151,53 @@ impl App {
                                 if request.is_some() {
                                     ui.colored_label(AMBER(), "This start was requested by another actor; nothing happens until you confirm.");
                                 }
-                                ui.horizontal_wrapped(|ui| {
-                                    if p.caged { chip(ui, "cage ACTIVE (bubblewrap)", GREEN()); } else { chip(ui, "NO CAGE - UNCAGED", RED()); }
-                                    chip(ui, if p.plan.network { "network: yes" } else { "network: no" }, if p.plan.network { AMBER() } else { GRAY() });
-                                });
-                                ui.label(format!("Workspace (writable): {}", p.workdir));
-                                if let (Some(b), Some(c)) = (&p.branch, &p.base_commit) {
-                                    ui.label(format!("New branch {}", b.replace("r-0000000000", "r-<new>")));
-                                    ui.label(format!("Starts from {} = {}", p.base_ref.clone().unwrap_or_default(), c));
+                                // plain-language summary first; the technical list is one click away
+                                let where_ = match &p.branch {
+                                    Some(b) => format!("an isolated copy of your repository on a new branch ({})", b.replace("r-0000000000", "<new>")),
+                                    None => "a separate working folder".to_string(),
+                                };
+                                if p.caged {
+                                    ui.label(format!("Pi will work in {where_}."));
+                                    ui.label("It can only see that folder, not your other files or projects. It has internet access (it needs it to talk to the model).");
+                                    ui.label("It cannot merge, push or mark the task done. You do that, after checking.");
+                                    ui.label("A terminal window opens so you can watch and talk to it.");
+                                } else {
+                                    ui.colored_label(RED(), "UNCAGED: Pi gets full access to everything your user can touch.");
                                 }
-                                ui.label(format!("Git metadata: {}", p.plan.git_metadata));
-                                ui.label(format!("Devices: {}", p.plan.devices));
-                                ui.label(format!("Processes: {}", p.plan.processes));
-                                ui.label(format!("Still needs your approval: {}", p.plan.needs_user_approval.join("; ")));
-                                for w in &p.warnings {
-                                    ui.colored_label(AMBER(), format!("{w}"));
+                                ui.horizontal_wrapped(|ui| {
+                                    if p.caged { chip(ui, "isolated (cage)", GREEN()); } else { chip(ui, "NO CAGE", RED()); }
+                                    chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
+                                    if p.base_commit.is_some() { chip(ui, "repo copy", GRAY()); }
+                                });
+                                for w in p.warnings.iter().filter(|w| w.contains("uncommitted") || w.contains("dependencies") || w.contains("credentials")) {
+                                    ui.colored_label(AMBER(), w.to_string());
                                 }
                                 for b in &p.blockers {
-                                    ui.colored_label(RED(), format!("{b}"));
+                                    ui.colored_label(RED(), b.to_string());
                                 }
-                                ui.checkbox(show_mounts, "Show every mount of the cage");
-                                if *show_mounts {
-                                    for m in &p.plan.mounts {
-                                        ui.label(RichText::new(format!("{}  {}{}  ({})", if m.writable { "rw" } else { "ro" }, m.inside, if m.credential { "  [CREDENTIALS]" } else { "" }, m.why.clone())).small().monospace());
+                                egui::CollapsingHeader::new(RichText::new("Technical details (permissions)").color(MUTED())).id_salt("start_tech").show(ui, |ui| {
+                                    ui.label(format!("Workspace (writable): {}", p.workdir));
+                                    if let (Some(b), Some(c)) = (&p.branch, &p.base_commit) {
+                                        ui.label(format!("New branch {}", b.replace("r-0000000000", "r-<new>")));
+                                        ui.label(format!("Starts from {} = {}", p.base_ref.clone().unwrap_or_default(), c));
                                     }
-                                }
+                                    ui.label(format!("Git metadata: {}", p.plan.git_metadata));
+                                    ui.label(format!("Devices: {}", p.plan.devices));
+                                    ui.label(format!("Processes: {}", p.plan.processes));
+                                    ui.label(format!("Still needs your approval: {}", p.plan.needs_user_approval.join("; ")));
+                                    for w in &p.warnings {
+                                        ui.colored_label(AMBER(), w.to_string());
+                                    }
+                                    ui.checkbox(show_mounts, "Show every mount of the cage");
+                                    if *show_mounts {
+                                        for m in &p.plan.mounts {
+                                            ui.label(RichText::new(format!("{}  {}{}  ({})", if m.writable { "rw" } else { "ro" }, m.inside, if m.credential { "  [CREDENTIALS]" } else { "" }, m.why.clone())).small().monospace());
+                                        }
+                                    }
+                                });
                                 ui.separator();
                                 ui.horizontal(|ui| {
-                                    ui.label("Base branch/commit");
+                                    ui.label("Start from branch (empty = default)");
                                     if ui.text_edit_singleline(base).lost_focus() {
                                         refresh = true;
                                     }
@@ -316,24 +337,26 @@ impl App {
                         }
                     }
                     Dialog::Help => {
-                        for (k, v) in [
-                            ("1 2 3 4", "Projects / Board / Agents / Settings"),
-                            ("R", "refresh and reconcile runs"),
-                            ("N", "new project (Projects) or new task (Board)"),
-                            ("Arrow keys", "select a card on the board"),
-                            ("Enter", "open the selected card"),
-                            ("Alt+Right / Alt+Left", "move the selected card forward / back (standard transitions only)"),
-                            ("Esc", "close dialog / back to the board"),
-                            ("?", "this help"),
-                        ] {
+                        let h = |ui: &mut egui::Ui, t: &str| { ui.add_space(8.0); ui.label(RichText::new(t).size(15.5).color(CREAM())); };
+                        h(ui, "What is this?");
+                        ui.label("A task board for working with AI coding agents (Pi) without losing control. You create tasks, Pi works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
+                        h(ui, "The four lanes");
+                        ui.label("To do: ideas and tasks ready to start.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.");
+                        h(ui, "What the labels on a card mean");
+                        ui.label("Pi: working = Pi is busy right now.\nPi: idle, your turn = Pi answered and waits for your next message in its terminal.\nPi: exited = the Pi program ended normally (this does not mean the task is finished).\nPi: interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = Pi sent its final report (a claim, not proof).\nended without report = Pi stopped before reporting: check manually.\nlock icon = Pi runs isolated (cage).");
+                        h(ui, "Same file / merge conflict");
+                        ui.label("Each Pi works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
+                        h(ui, "Sessions keep running");
+                        ui.label("A Pi keeps running when you close its terminal window or this app. Open Pi sessions are listed under Agents; \"...\" > Stop run ends one. Idle sessions cost nothing.");
+                        h(ui, "Keyboard");
+                        for (k, v) in [("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"), ("Arrows + Enter", "select / open a card"), ("Esc", "close dialog / back")] {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(k).strong().monospace());
                                 ui.label(v);
                             });
                         }
-                        ui.add_space(6.0);
-                        ui.label(dim("Every action in the GUI uses the same rules as the CLI; both read and write the same database."));
-                        if ui.button("Close").clicked() {
+                        ui.add_space(8.0);
+                        if primary(ui, "Got it").clicked() {
                             outcome = Outcome::Cancel;
                         }
                     }

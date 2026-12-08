@@ -8,12 +8,21 @@ use eframe::egui::{self, Align, Layout, RichText};
 
 pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
     match s {
-        TaskStatus::Backlog => vec![("Mark ready", TaskStatus::Ready)],
-        TaskStatus::Ready => vec![("Begin work (no agent)", TaskStatus::InProgress)],
+        TaskStatus::Backlog => vec![("Ready to start", TaskStatus::Ready)],
+        TaskStatus::Ready => vec![("I work on it myself", TaskStatus::InProgress)],
         TaskStatus::InProgress => vec![("Request review", TaskStatus::Review), ("Block...", TaskStatus::Blocked)],
         TaskStatus::Review => vec![("Back to work", TaskStatus::InProgress), ("Approve as done...", TaskStatus::Done)],
         TaskStatus::Blocked => vec![("Unblock", TaskStatus::Ready), ("Resume work", TaskStatus::InProgress)],
         TaskStatus::Done => vec![],
+    }
+}
+
+pub fn lane_label(s: TaskStatus) -> &'static str {
+    match s {
+        TaskStatus::Backlog | TaskStatus::Ready => "To do",
+        TaskStatus::InProgress | TaskStatus::Blocked => "In progress",
+        TaskStatus::Review => "Review",
+        TaskStatus::Done => "Done",
     }
 }
 
@@ -50,7 +59,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
                 if compact {
-                    if link_btn(ui, ic(I_HELP)).on_hover_text("Keyboard shortcuts (?)").clicked() {
+                    if link_btn(ui, ic(I_HELP)).on_hover_text("How AgentBoard works (?)").clicked() {
                         self.dialog = Some(Dialog::Help);
                     }
                     let reqs: usize = self.summaries.iter().map(|s| s.n_pending_requests).sum();
@@ -62,7 +71,7 @@ impl App {
                     if live > 0 { chip(ui, &format!("{}{}", ic(I_AGENTS), live), GREEN()).on_hover_text("live / unclear agent runs"); }
                     return;
                 }
-                if link_btn(ui, ic(I_HELP)).on_hover_text("Keyboard shortcuts (?)").clicked() {
+                if link_btn(ui, ic(I_HELP)).on_hover_text("How AgentBoard works (?)").clicked() {
                     self.dialog = Some(Dialog::Help);
                 }
                 if link_btn(ui, &it(I_REFRESH, "Refresh")).on_hover_text("Reload and reconcile runs (R)").clicked() {
@@ -198,13 +207,18 @@ impl App {
                 _ => 0,
             }
         };
+        // Four lanes. Backlog+Ready share "To do", Blocked sits in "In progress" with a red flag.
+        let lane_of = |s: TaskStatus| match s {
+            TaskStatus::Backlog | TaskStatus::Ready => TaskStatus::Backlog,
+            TaskStatus::InProgress | TaskStatus::Blocked => TaskStatus::InProgress,
+            other => other,
+        };
         let mut cols: Vec<(TaskStatus, Vec<&TaskCard>)> = vec![];
-        for s in TaskStatus::COLUMNS {
-            let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| c.task.status == s).collect();
-            v.sort_by_key(|c| std::cmp::Reverse(needs_you(c))); // cards that need you first (stable)
-            cols.push((s, v));
+        for lane in [TaskStatus::Backlog, TaskStatus::InProgress, TaskStatus::Review, TaskStatus::Done] {
+            let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| lane_of(c.task.status) == lane).collect();
+            v.sort_by_key(|c| std::cmp::Reverse((c.task.status == TaskStatus::Blocked) as u8 + needs_you(c)));
+            cols.push((lane, v));
         }
-        cols.insert(4, (TaskStatus::Blocked, pd.cards.iter().filter(|c| c.task.status == TaskStatus::Blocked).collect()));
         self.handle_board_keys(&cols);
         ui.add_space(4.0);
         if width_class(ui.ctx()) == Width::Narrow {
@@ -217,7 +231,7 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for (status, cards) in &cols {
                     let on = self.board_lane == *status;
-                    let text = RichText::new(format!("{}  {}", status.label(), cards.len())).size(12.5).color(if on { BG() } else { task_color(*status) });
+                    let text = RichText::new(format!("{}  {}", lane_label(*status), cards.len())).size(12.5).color(if on { BG() } else { task_color(*status) });
                     let b = egui::Button::new(text)
                         .fill(if on { task_color(*status) } else { LANE() })
                         .stroke(egui::Stroke::new(1.0_f32, if on { task_color(*status) } else { BORDER() }))
@@ -244,11 +258,11 @@ impl App {
             return;
         }
         let avail = ui.available_width();
-        let wide = avail >= 6.0 * 255.0 + 5.0 * 12.0 + 8.0;
+        let wide = avail >= cols.len() as f32 * 255.0 + (cols.len() as f32 - 1.0) * 12.0 + 8.0;
         let height = ui.available_height();
         if wide {
             // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
-            let col_w = ((avail - 5.0 * 12.0 - 8.0) / 6.0).clamp(255.0, 340.0);
+            let col_w = ((avail - (cols.len() as f32 - 1.0) * 12.0 - 8.0) / cols.len() as f32).clamp(255.0, 420.0);
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
@@ -342,7 +356,7 @@ impl App {
     fn lane_header(&self, ui: &mut egui::Ui, status: TaskStatus, n: usize) {
         no_select(ui, |ui| ui.horizontal(|ui| {
             dot(ui, task_color(status));
-            ui.label(RichText::new(status.label()).family(bold_family()).size(13.5).color(CREAM()));
+            ui.label(RichText::new(lane_label(status)).family(bold_family()).size(13.5).color(CREAM()));
             ui.label(RichText::new(n.to_string()).color(MUTED()));
         }));
     }
@@ -561,9 +575,9 @@ impl App {
                 ui.label(RichText::new(it(I_WARN, "Needs attention")).color(col).strong());
                 if !pd.requests.is_empty() { chip(ui, &format!("{} start request", pd.requests.len()), AMBER()); }
                 if !open.is_empty() { chip(ui, &format!("{} decision", open.len()), AMBER()); }
-                if conflicts > 0 { chip(ui, &format!("{conflicts} conflict"), RED()); }
+                if conflicts > 0 { chip(ui, &format!("{conflicts} merge conflict"), RED()); }
                 let ov = self.overlaps.len() - conflicts;
-                if ov > 0 { chip(ui, &format!("{ov} overlap"), ORANGE()); }
+                if ov > 0 { chip(ui, &format!("{ov} same-file"), ORANGE()); }
                 if link_btn(ui, if self.attention_open { "Hide" } else { "Show" }).clicked() {
                     toggle = true;
                 }
@@ -611,14 +625,15 @@ impl App {
             for o in self.overlaps.iter().take(2) {
                 let conflict = o.merge_check.as_ref().and_then(|m| m.clean) == Some(false);
                 let col = if conflict { RED() } else { ORANGE() };
+                let title = |id: &str| pd.cards.iter().find(|c| c.task.id == id).map(|c| clip(&one_line(&c.task.title), 28)).unwrap_or_else(|| id.to_string());
                 banner(ui, col, |ui| {
-                    ui.label(RichText::new(it(I_BRANCH, if conflict { "Conflict" } else { "Overlap" })).color(col).strong());
-                    ui.label(format!("{} and {} both change {}", o.task_a, o.task_b, o.files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")));
-                    ui.label(dim(if conflict { "git reports conflicts between the branches" } else { "hint only - not a guarantee" }));
+                    ui.label(RichText::new(it(I_BRANCH, if conflict { "Merge conflict" } else { "Same file" })).color(col).strong());
+                    ui.label(format!("\"{}\" and \"{}\" both change {}", title(&o.task_a), title(&o.task_b), o.files.iter().take(2).cloned().collect::<Vec<_>>().join(", ")));
+                    ui.label(dim(if conflict { "git says these will conflict when merged" } else { "may conflict when you merge both" }));
                 });
             }
             if more > 0 {
-                ui.label(dim(format!("+ {more} more overlap(s) - see the tasks' review section")));
+                ui.label(dim(format!("+ {more} more")));
             }
         });
     }
@@ -704,6 +719,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(mono(t.task_type.as_str().to_uppercase()).size(10.5));
+                match t.status {
+                    TaskStatus::Backlog => { chip(ui, "idea", MUTED()); }
+                    TaskStatus::Ready => { chip(ui, "ready to start", BLUE()); }
+                    TaskStatus::Blocked => { chip(ui, "BLOCKED", RED()); }
+                    _ => {}
+                }
                 if !c.blocked_dependencies.is_empty() {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
@@ -727,7 +748,7 @@ impl App {
                 match &c.run {
                     Some(r) => {
                         dot(ui, run_color(r.status));
-                        ui.label(RichText::new(format!("Pi {}", run_label(r.status))).size(12.5).color(run_color(r.status)));
+                        ui.label(RichText::new(format!("Pi: {}", run_label(r.status))).size(12.5).color(run_color(r.status)));
                         ui.label(RichText::new(format!(" {} ", if r.caged { ic(I_LOCK) } else { ic(I_UNLOCK) })).color(if r.caged { MUTED() } else { RED() })).on_hover_text(if r.caged { "caged run" } else { "UNCAGED run" });
                         if !r.caged {
                             ui.label(RichText::new("uncaged").size(12.0).color(RED()));
@@ -739,10 +760,10 @@ impl App {
                 }
                 if c.run.is_some() || c.report_state != ReportState::None {
                     ui.label(RichText::new(match c.report_state {
-                        ReportState::FinalReceived => it(I_FILE, "report"),
-                        ReportState::Missing => it(I_WARN, "report missing"),
-                        ReportState::Rejected => it(I_WARN, "report rejected"),
-                        ReportState::Pending => it(I_CLOCK, "report pending"),
+                        ReportState::FinalReceived => it(I_FILE, "report sent"),
+                        ReportState::Missing => it(I_WARN, "ended without report"),
+                        ReportState::Rejected => it(I_WARN, "report invalid"),
+                        ReportState::Pending => it(I_CLOCK, "no report yet"),
                         ReportState::None => String::new(),
                     }).size(12.0).color(report_color(c.report_state)));
                 }
@@ -795,7 +816,7 @@ impl App {
     pub fn view_agents(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| page_header(ui, "Agents", "Every Pi run. A live process is not the same as productive work; exited is not the same as done."));
+            ui.vertical(|ui| page_header(ui, "Agents", "Each entry is one Pi session. Closing its terminal window does NOT stop it: use \"...\" > Stop run. Idle sessions cost nothing."));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.checkbox(&mut self.show_done, "Show ended runs");
             });
@@ -824,7 +845,7 @@ impl App {
             let show_done = self.show_done;
             let (live, ended): (Vec<&Run>, Vec<&Run>) = runs.iter().partition(|r| r.status.is_active());
             if !live.is_empty() {
-                caption(ui, &format!("Live and unclear  ({})", live.len()));
+                caption(ui, &format!("Open Pi sessions  ({})", live.len()));
                 for r in live {
                     self.run_row(ui, r);
                 }
@@ -868,10 +889,9 @@ impl App {
                         ui.label(dim(r.model.clone().unwrap_or_else(|| "default model".into())));
                     });
                     ui.label(dim(format!(
-                        "started {}  |  last recorded event {}  |  agent signal: {}{}",
+                        "started {}  |  last activity {}{}",
                         r.started_at.as_deref().map(ago).unwrap_or_else(|| "-".into()),
                         r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()),
-                        r.activity,
                         r.exit_code.map(|c| format!("  |  exit code {c}")).unwrap_or_default(),
                     )));
                     if !r.status_note.is_empty() {
