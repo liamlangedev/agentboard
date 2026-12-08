@@ -2,19 +2,19 @@ use agentboard_core::model::{RunStatus, TaskStatus};
 use agentboard_core::overview::ReportState;
 use eframe::egui::{self, Color32, RichText};
 
-pub const RED: Color32 = Color32::from_rgb(240, 100, 100);
-pub const AMBER: Color32 = Color32::from_rgb(235, 183, 80);
-pub const GREEN: Color32 = Color32::from_rgb(98, 200, 130);
-pub const BLUE: Color32 = Color32::from_rgb(105, 160, 245);
-pub const GRAY: Color32 = Color32::from_rgb(140, 148, 162);
-pub const PURPLE: Color32 = Color32::from_rgb(185, 145, 240);
-pub const BG: Color32 = Color32::from_rgb(18, 20, 24);
-pub const PANEL: Color32 = Color32::from_rgb(24, 27, 32);
-pub const LANE: Color32 = Color32::from_rgb(21, 23, 28);
-pub const CARD: Color32 = Color32::from_rgb(34, 38, 46);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(40, 45, 54);
-pub const BORDER: Color32 = Color32::from_rgb(52, 58, 70);
-pub const TEXT: Color32 = Color32::from_rgb(222, 226, 233);
+pub const RED: Color32 = Color32::from_rgb(251, 73, 52);
+pub const AMBER: Color32 = Color32::from_rgb(250, 189, 47);
+pub const GREEN: Color32 = Color32::from_rgb(184, 187, 38);
+pub const BLUE: Color32 = Color32::from_rgb(131, 165, 152);
+pub const GRAY: Color32 = Color32::from_rgb(168, 153, 132);
+pub const PURPLE: Color32 = Color32::from_rgb(211, 134, 155);
+pub const BG: Color32 = Color32::from_rgb(29, 32, 33);
+pub const PANEL: Color32 = Color32::from_rgb(40, 40, 40);
+pub const LANE: Color32 = Color32::from_rgb(35, 36, 36);
+pub const CARD: Color32 = Color32::from_rgb(50, 48, 47);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(60, 56, 54);
+pub const BORDER: Color32 = Color32::from_rgb(80, 73, 69);
+pub const TEXT: Color32 = Color32::from_rgb(235, 219, 178);
 
 /// Global look: palette, type scale, spacing, rounding.
 pub fn apply(ctx: &egui::Context) {
@@ -35,26 +35,26 @@ pub fn apply(ctx: &egui::Context) {
     v.dark_mode = true;
     v.panel_fill = BG;
     v.window_fill = PANEL;
-    v.extreme_bg_color = Color32::from_rgb(14, 15, 18);
+    v.extreme_bg_color = Color32::from_rgb(29, 32, 33);
     v.faint_bg_color = PANEL;
     v.override_text_color = Some(TEXT);
     v.window_corner_radius = egui::CornerRadius::same(12);
     v.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    v.selection.bg_fill = Color32::from_rgb(52, 88, 160);
+    v.selection.bg_fill = Color32::from_rgb(69, 133, 136);
     v.hyperlink_color = BLUE;
     let r = egui::CornerRadius::same(7);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
         w.corner_radius = r;
     }
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(42, 47, 57);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(42, 47, 57);
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(58, 65, 78));
-    v.widgets.hovered.bg_fill = Color32::from_rgb(56, 64, 80);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 64, 80);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(60, 56, 54);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(60, 56, 54);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(102, 92, 84));
+    v.widgets.hovered.bg_fill = Color32::from_rgb(80, 73, 69);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(80, 73, 69);
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, BLUE);
-    v.widgets.active.bg_fill = Color32::from_rgb(52, 88, 160);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(52, 88, 160);
+    v.widgets.active.bg_fill = Color32::from_rgb(69, 133, 136);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(69, 133, 136);
     ctx.set_style(st);
 }
 

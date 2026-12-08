@@ -9,7 +9,7 @@ fn section(ui: &mut egui::Ui, title: &str, text: &str) {
     if text.trim().is_empty() {
         return;
     }
-    ui.label(RichText::new(title).size(15.0).strong().color(egui::Color32::WHITE));
+    ui.label(RichText::new(title).size(15.0).strong().color(egui::Color32::from_rgb(251, 241, 199)));
     ui.label(sanitize_display(text.trim()));
     ui.add_space(4.0);
 }
