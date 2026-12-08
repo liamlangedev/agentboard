@@ -281,7 +281,7 @@ pub fn card_frame() -> egui::Frame {
         .fill(CARD())
         .stroke(egui::Stroke::new(1.0_f32, BORDER()))
         .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin { left: 14, right: 12, top: 11, bottom: 11 })
+        .inner_margin(egui::Margin { left: 18, right: 12, top: 11, bottom: 11 })
 }
 
 pub fn panel_frame() -> egui::Frame {
@@ -410,9 +410,11 @@ pub fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 4.0, color);
 }
 
+/// Short colored pill inside the left edge of a frame; inset so it never fights the rounded corners/border.
 pub fn accent_bar(ui: &egui::Ui, rect: egui::Rect, color: Color32) {
-    let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + 4.0, rect.max.y));
-    ui.painter().rect_filled(bar, egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, color);
+    let inset = 11.0_f32.min(rect.height() / 3.0);
+    let bar = egui::Rect::from_min_max(egui::pos2(rect.min.x + 5.0, rect.min.y + inset), egui::pos2(rect.min.x + 8.0, rect.max.y - inset));
+    ui.painter().rect_filled(bar, egui::CornerRadius::same(2), color);
 }
 
 pub fn stat(ui: &mut egui::Ui, value: usize, label: &str, color: Color32) {
@@ -447,7 +449,7 @@ pub fn banner<R>(ui: &mut egui::Ui, color: Color32, add: impl FnOnce(&mut egui::
     let inner = egui::Frame::new()
         .fill(fill)
         .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin { left: 16, right: 12, top: 8, bottom: 8 })
+        .inner_margin(egui::Margin { left: 20, right: 12, top: 8, bottom: 8 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(add).inner

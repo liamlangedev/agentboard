@@ -25,9 +25,10 @@ impl App {
     // --------------------------------------------------------------- top bar
     pub fn top_bar(&mut self, ui: &mut egui::Ui) {
         let narrow = width_class(ui.ctx()) == Width::Narrow;
+        let compact = width_class(ui.ctx()) != Width::Wide;
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            if narrow { brand_mark(ui); } else { brand(ui); }
+            brand_mark(ui);
             ui.add_space(if narrow { 12.0 } else { 28.0 });
             let pname = self.pd.as_ref().map(|p| clip(&one_line(&p.project.name), 22));
             let tabs = [
@@ -46,14 +47,17 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                if narrow {
+                if compact {
+                    if link_btn(ui, ic(I_HELP)).on_hover_text("Keyboard shortcuts (?)").clicked() {
+                        self.dialog = Some(Dialog::Help);
+                    }
                     let reqs: usize = self.summaries.iter().map(|s| s.n_pending_requests).sum();
                     let live: usize = self.summaries.iter().map(|s| s.n_active_runs).sum();
                     if link_btn(ui, ic(I_REFRESH)).on_hover_text("Refresh (R)").clicked() {
                         self.acts.push(Action::Refresh);
                     }
-                    if reqs > 0 { chip(ui, &reqs.to_string(), AMBER()).on_hover_text("start requests waiting for you"); }
-                    if live > 0 { chip(ui, &live.to_string(), GREEN()).on_hover_text("live / unclear agent runs"); }
+                    if reqs > 0 { chip(ui, &format!("{}{}", ic(I_PLAY), reqs), AMBER()).on_hover_text("start requests waiting for you"); }
+                    if live > 0 { chip(ui, &format!("{}{}", ic(I_AGENTS), live), GREEN()).on_hover_text("live / unclear agent runs"); }
                     return;
                 }
                 if link_btn(ui, ic(I_HELP)).on_hover_text("Keyboard shortcuts (?)").clicked() {
@@ -112,6 +116,7 @@ impl App {
                     let n = (s.n_tasks, s.n_active_runs, s.n_review, s.n_blocked, s.n_open_decisions, s.n_pending_requests, s.n_unknown_runs);
                     let resp = card_frame().inner_margin(egui::Margin::same(18)).show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(card_w);
+                        ui.set_min_height(192.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(clip(&one_line(&name), 30)).size(18.0).family(bold_family()).color(CREAM()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| dim_id(ui, &id));
@@ -160,7 +165,21 @@ impl App {
         };
         ui.add_space(8.0);
         self.board_header(ui, &pd);
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (i, label) in [(0u8, it(I_BOARD, "Board")), (1u8, it(I_EYE, "Overview"))] {
+                if tab(ui, &label, self.proj_tab == i).clicked() {
+                    self.proj_tab = i;
+                }
+                ui.add_space(12.0);
+            }
+        });
+        ui.add_space(8.0);
+        if self.proj_tab == 1 {
+            self.view_overview(ui, &pd);
+            self.pd = Some(pd);
+            return;
+        }
         self.board_attention(ui, &pd);
         // Kanban columns
         let mut cols: Vec<(TaskStatus, Vec<&TaskCard>)> = vec![];
@@ -207,25 +226,23 @@ impl App {
             return;
         }
         let avail = ui.available_width();
-        let fit = ((avail + 12.0) / 262.0).floor().clamp(1.0, cols.len() as f32);
-        let col_w = ((avail + 12.0) / fit - 12.0).clamp(250.0, 330.0);
+        let wide = width_class(ui.ctx()) == Width::Wide;
         let height = ui.available_height();
-        egui::ScrollArea::horizontal().id_salt("board_h").auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for (i, (status, cards)) in cols.iter().enumerate() {
-                    ui.allocate_ui_with_layout(egui::vec2(col_w, height), Layout::top_down(Align::LEFT), |ui| {
-                        ui.set_width(col_w);
-                        egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                            ui.set_min_height(height - 22.0);
-                            ui.horizontal(|ui| {
-                                dot(ui, task_color(*status));
-                                ui.label(RichText::new(status.label()).family(bold_family()).size(13.5).color(CREAM()));
-                                ui.label(RichText::new(cards.len().to_string()).color(MUTED()));
-                            });
-                            ui.add_space(4.0);
-                            egui::ScrollArea::vertical().id_salt(("col", i)).auto_shrink([false, false]).show(ui, |ui| {
-                                ui.set_width(col_w - 22.0);
+        if wide {
+            // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
+            let fit = ((avail + 12.0) / 262.0).floor().clamp(1.0, cols.len() as f32);
+            let col_w = ((avail + 12.0) / fit - 12.0).clamp(250.0, 330.0);
+            egui::ScrollArea::both().id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for (status, cards) in cols.iter() {
+                        ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                            ui.set_width(col_w);
+                            egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                                ui.set_width(col_w - 20.0);
+                                ui.set_min_height(height - 24.0);
+                                self.lane_header(ui, *status, cards.len());
+                                ui.add_space(4.0);
                                 ui.spacing_mut().item_spacing.y = 10.0;
                                 if cards.is_empty() {
                                     ui.add_space(14.0);
@@ -236,11 +253,160 @@ impl App {
                                 }
                             });
                         });
+                    }
+                });
+            });
+        } else {
+            // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
+            let usable = avail - 44.0;
+            let per_row = ((usable + 10.0) / 290.0).floor().max(1.0) as usize;
+            let card_w = ((usable + 10.0) / per_row as f32 - 10.0).max(240.0);
+            egui::ScrollArea::vertical().id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(avail - 8.0);
+                for (status, cards) in cols.iter() {
+                    if cards.is_empty() {
+                        // empty lanes shrink to one slim line
+                        ui.horizontal(|ui| {
+                            ui.add_space(6.0);
+                            self.lane_header(ui, *status, 0);
+                            ui.label(dim("no tasks"));
+                        });
+                        ui.add_space(4.0);
+                        continue;
+                    }
+                    egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                        ui.set_width(avail - 28.0);
+                        self.lane_header(ui, *status, cards.len());
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                        for row in cards.chunks(per_row) {
+                            ui.horizontal_top(|ui| {
+                                for c in row {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(card_w);
+                                        self.card_ui(ui, c);
+                                    });
+                                }
+                            });
+                        }
                     });
+                    ui.add_space(8.0);
                 }
             });
-        });
+        }
         self.pd = Some(pd);
+    }
+
+    fn lane_header(&self, ui: &mut egui::Ui, status: TaskStatus, n: usize) {
+        ui.horizontal(|ui| {
+            dot(ui, task_color(status));
+            ui.label(RichText::new(status.label()).family(bold_family()).size(13.5).color(CREAM()));
+            ui.label(RichText::new(n.to_string()).color(MUTED()));
+        });
+    }
+
+    fn view_overview(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+        egui::ScrollArea::vertical().id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
+            let wide = ui.available_width() > 900.0;
+            let section = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                panel_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    caption(ui, title);
+                    add(ui);
+                });
+            };
+            // counts
+            panel_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 28.0;
+                    for (s, col) in [(TaskStatus::Backlog, MUTED()), (TaskStatus::Ready, BLUE()), (TaskStatus::InProgress, AMBER()), (TaskStatus::Review, PURPLE()), (TaskStatus::Blocked, RED()), (TaskStatus::Done, GREEN())] {
+                        stat(ui, pd.cards.iter().filter(|c| c.task.status == s).count(), s.label(), col);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.columns(if wide { 2 } else { 1 }, |cols| {
+                let (left, right) = if wide { let (a, b) = cols.split_at_mut(1); (&mut a[0], Some(&mut b[0])) } else { (&mut cols[0], None) };
+                section(left, "Goal", &mut |ui| {
+                    ui.label(if pd.project.goal.trim().is_empty() { "Not set. Use Project > Edit goal & architecture.".to_string() } else { pd.project.goal.clone() });
+                });
+                left.add_space(10.0);
+                section(left, "Architecture", &mut |ui| {
+                    ui.label(if pd.project.architecture.trim().is_empty() { "Not set.".to_string() } else { pd.project.architecture.clone() });
+                });
+                left.add_space(10.0);
+                section(left, "Where the work happens", &mut |ui| {
+                    if pd.repos.is_empty() && pd.folders.is_empty() {
+                        ui.label(dim("No repository or folder registered. Tasks then use an empty private workspace."));
+                    }
+                    for r in &pd.repos {
+                        let ok = std::path::Path::new(&r.path).exists();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(it(I_BRANCH, &r.label)).color(CREAM()));
+                            ui.label(mono(&r.path));
+                            if let Some(b) = &r.default_base { chip(ui, &format!("base {b}"), GRAY()); }
+                            if !ok { chip(ui, "missing on disk", RED()); }
+                        });
+                    }
+                    for f in &pd.folders {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(it(I_FOLDER, "folder")).color(CREAM()));
+                            ui.label(mono(&f.path));
+                        });
+                    }
+                });
+                let right = right.unwrap_or(left);
+                if wide { right.add_space(0.0); } else { right.add_space(10.0); }
+                section(right, "Decisions", &mut |ui| {
+                    if pd.decisions.is_empty() {
+                        ui.label(dim("No decisions recorded yet."));
+                    }
+                    for d in pd.decisions.iter().rev().take(8) {
+                        ui.horizontal_wrapped(|ui| {
+                            let (txt, col) = match d.status { DecisionStatus::Open => ("open", AMBER()), DecisionStatus::Decided => ("decided", GREEN()), DecisionStatus::Superseded => ("superseded", MUTED()) };
+                            chip(ui, txt, col);
+                            ui.label(RichText::new(clip(&one_line(&d.title), 70)).color(CREAM()));
+                            if d.status == DecisionStatus::Open && ghost(ui, "Decide").clicked() {
+                                self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });
+                            }
+                        });
+                        if !d.outcome.is_empty() {
+                            ui.label(dim(format!("   {}", clip(&one_line(&d.outcome), 110))));
+                        }
+                    }
+                });
+                right.add_space(10.0);
+                section(right, "Agents", &mut |ui| {
+                    let live: Vec<&Run> = pd.runs.iter().filter(|r| r.status.is_active()).collect();
+                    if live.is_empty() {
+                        ui.label(dim("No live agents."));
+                    }
+                    for r in live {
+                        let title = pd.cards.iter().find(|c| c.task.id == r.task_id).map(|c| c.task.title.clone()).unwrap_or_default();
+                        ui.horizontal_wrapped(|ui| {
+                            dot(ui, run_color(r.status));
+                            ui.label(RichText::new(run_label(r.status)).color(run_color(r.status)));
+                            ui.label(RichText::new(clip(&one_line(&title), 40)).color(CREAM()));
+                            if !r.caged { chip(ui, "UNCAGED", RED()); }
+                            if link_btn(ui, &it(I_TERM, "Terminal")).clicked() {
+                                self.acts.push(Action::OpenTerminal(r.id.clone()));
+                            }
+                        });
+                    }
+                });
+                right.add_space(10.0);
+                section(right, "Recent activity", &mut |ui| {
+                    for e in &pd.events {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(mono(ago(&e.ts)));
+                            ui.label(dim(&e.actor));
+                            ui.label(RichText::new(clip(&one_line(&if e.message.is_empty() { e.kind.clone() } else { format!("{}: {}", e.kind, e.message) }), 90)).size(12.5));
+                        });
+                    }
+                });
+            });
+        });
     }
 
     fn board_header(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
@@ -345,7 +511,7 @@ impl App {
         if n_items == 0 {
             return;
         }
-        if short_height(ui.ctx()) || width_class(ui.ctx()) == Width::Narrow {
+        {
             let conflicts = self.overlaps.iter().filter(|o| o.merge_check.as_ref().and_then(|m| m.clean) == Some(false)).count();
             let col = if conflicts > 0 { RED() } else { AMBER() };
             let mut toggle = false;

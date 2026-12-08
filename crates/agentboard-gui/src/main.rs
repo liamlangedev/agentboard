@@ -13,12 +13,27 @@ use eframe::egui;
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let frame_t0 = std::time::Instant::now();
+        self.update_inner(ctx);
+        if std::env::var_os("AGENTBOARD_GUI_STATS").is_some() && frame_t0.elapsed().as_millis() > 3 {
+            eprintln!("slow frame: {:?}", frame_t0.elapsed());
+        }
+    }
+}
+
+impl App {
+    fn update_inner(&mut self, ctx: &egui::Context) {
+        if std::env::var_os("AGENTBOARD_GUI_STATS").is_some() {
+            let (ev, mv) = ctx.input(|i| (i.events.iter().map(|e| format!("{:?}", e).chars().take(28).collect::<String>()).collect::<Vec<_>>(), i.pointer.is_moving()));
+            let causes: Vec<String> = ctx.repaint_causes().iter().map(|c| c.to_string().rsplit('/').next().unwrap_or("").to_string()).collect();
+            eprintln!("{} frame events={:?} moving={mv} causes={:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 100000).unwrap_or(0), ev, causes);
+        }
         self.screenshot_hook(ctx);
         self.tick(ctx);
         self.keyboard(ctx);
 
         egui::TopBottomPanel::top("top")
-            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(if app::short_height(ctx) { egui::Margin { left: 14, right: 14, top: 7, bottom: 7 } } else { egui::Margin { left: 16, right: 16, top: 12, bottom: 12 } }).stroke(egui::Stroke::new(1.0_f32, theme::BORDER())))
+            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(if app::short_height(ctx) { egui::Margin { left: 14, right: 14, top: 7, bottom: 7 } } else { egui::Margin { left: 16, right: 16, top: 12, bottom: 12 } }).stroke(egui::Stroke::NONE))
             .show(ctx, |ui| {
                 self.top_bar(ui);
             });
@@ -67,7 +82,7 @@ impl App {
     /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|agents|settings|task:<id>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
-        let Ok(path) = std::env::var("AGENTBOARD_GUI_SHOT") else { return };
+        let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
         let frames = ctx.cumulative_pass_nr();
         if frames == 3 {
             if let Ok(v) = std::env::var("AGENTBOARD_GUI_VIEW") {
@@ -81,6 +96,28 @@ impl App {
                 }
             }
         }
+        if frames == 6 {
+            // Test aid: AGENTBOARD_GUI_SCRIPT="move <task> <status>; newtask <project> <title...>"
+            // runs actions through the same code paths as the buttons/dialogs.
+            if let Ok(script) = std::env::var("AGENTBOARD_GUI_SCRIPT") {
+                for cmd in script.split(';').map(|c| c.trim()).filter(|c| !c.is_empty()) {
+                    let parts: Vec<&str> = cmd.splitn(3, ' ').collect();
+                    match parts.as_slice() {
+                        ["move", id, st] => {
+                            if let Ok(to) = agentboard_core::model::TaskStatus::parse(st) {
+                                self.card_move(id, to);
+                            }
+                        }
+                        ["newtask", p, title] => {
+                            let d = Dialog::NewTask { project: p.to_string(), f: TaskForm { title: title.to_string(), ..Default::default() } };
+                            self.commit_dialog(d);
+                        }
+                        _ => eprintln!("unknown script command: {cmd}"),
+                    }
+                }
+            }
+        }
+        let Some(path) = shot_path else { return };
         if frames == 25 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }

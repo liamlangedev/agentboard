@@ -1,0 +1,65 @@
+# AgentBoard
+
+A local, native Kanban board (Rust + egui) for working with AI agents **under your control**:
+
+- **you** decide, review and approve;
+- **Hermes** plans and coordinates through a small CLI and a skill;
+- **Pi** agents do the hands-on work in real terminal windows (tmux + Alacritty under bspwm) that you can watch and talk to;
+- every code task runs in its **own git worktree and branch**;
+- every Pi run is **caged with bubblewrap**: it sees its workspace, not your other projects or personal files.
+
+No server, no web dashboard, no cloud database. One SQLite file is the source of truth.
+
+> Status: version 1 for Ubuntu 24.04 · X11 · bspwm. See [docs/acceptance.md](docs/acceptance.md) for what was actually tested and what is still open.
+
+## What it deliberately does *not* do
+
+- It never marks a task done on its own. A finished process, a report and a finished task are three different things.
+- It never merges, pushes, deletes branches/worktrees or installs packages.
+- It never starts Pi outside the cage silently. If the cage cannot be verified, the run fails.
+- It shows `unknown` when it cannot know something, instead of guessing.
+
+## Install
+
+Requirements: Rust (stable), `git`, `tmux` (3.2+), `bubblewrap`, a terminal emulator (default: Alacritty), Pi installed with its managed installer (`~/.pi/agent`). Optional: `bspc` + `xprop` for focusing existing terminal windows.
+
+```sh
+cargo install --path crates/agentboard-cli   # -> agentboard  (CLI + tmux runner)
+cargo install --path crates/agentboard-gui   # -> agentboard-gui
+agentboard doctor                            # read-only environment check
+```
+
+For Hermes, copy the skill:
+
+```sh
+mkdir -p ~/.hermes/skills/agentboard && cp hermes-skill/agentboard/SKILL.md ~/.hermes/skills/agentboard/
+```
+
+## Quick start
+
+```sh
+agentboard project create "My tool" --goal "What it should achieve"
+agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified
+agentboard task create p-xxxxxxxxxx "Add CSV export" --type code --repo g-xxxxxxxxxx \
+    --acceptance "unit tests pass" --evidence "test output" --ready
+agentboard run start t-xxxxxxxxxx           # shows permissions, asks, opens a terminal
+agentboard overview p-xxxxxxxxxx            # compact view (what Hermes reads)
+agentboard review show t-xxxxxxxxxx         # diff stats, merge state, overlaps, evidence gaps
+agentboard review approve t-xxxxxxxxxx      # your explicit approval (interactive)
+```
+
+Or just run `agentboard-gui`. GUI and CLI use the same core library and the same database.
+
+The GUI is designed for tiled windows: full screen, a half tile (50% width) and a quarter tile (50% width × 50% height) each get a fitting layout. Colors and font are read from your Alacritty configuration.
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): components, data model, status model, design decisions and library choices
+- [docs/cli.md](docs/cli.md): command reference, JSON output, exit codes, actors and approvals
+- [docs/security.md](docs/security.md): cage design, what is visible inside, threat model and limits
+- [docs/operations.md](docs/operations.md): data locations, backup, migrations, crash recovery, tmux
+- [docs/acceptance.md](docs/acceptance.md): acceptance tests with results, measurements, known gaps
+
+## License
+
+MIT

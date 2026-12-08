@@ -25,6 +25,7 @@ pub struct ProjectData {
     pub cards: Vec<TaskCard>,
     pub runs: Vec<Run>,
     pub requests: Vec<StartRequest>,
+    pub events: Vec<Event>,
 }
 
 pub struct TaskData {
@@ -66,6 +67,7 @@ pub fn load_project(b: &Board, id: &str) -> AbResult<ProjectData> {
         cards: overview::task_cards(b, id)?,
         runs: b.list_runs(Some(id), false)?,
         requests: b.list_start_requests(Some(id), true)?,
+        events: b.list_events(Some(id), None, None, 14, 0)?,
     })
 }
 
@@ -143,4 +145,46 @@ impl Jobs {
             ctx.request_repaint();
         });
     }
+}
+
+/// Background watcher: the UI thread sleeps completely while nothing changes.
+/// Once per second it checks SQLite's `data_version` (microseconds) and, when
+/// runs are active, reconciles them every 5 s. It wakes the UI only when
+/// something changed, plus a slow tick so relative times ("5m ago") stay fresh.
+pub fn spawn_watcher(cfg: Config, ctx: eframe::egui::Context) {
+    std::thread::Builder::new()
+        .name("ab-watcher".into())
+        .spawn(move || {
+            let Ok(board) = Board::open(cfg) else { return };
+            let mut last_dv = board.data_version();
+            let mut last_reconcile = std::time::Instant::now();
+            let mut last_tick = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                let mut wake = false;
+                let dv = board.data_version();
+                if dv != last_dv {
+                    last_dv = dv;
+                    wake = true;
+                }
+                if last_reconcile.elapsed() >= std::time::Duration::from_secs(5) {
+                    last_reconcile = std::time::Instant::now();
+                    if board.list_runs(None, true).map(|r| !r.is_empty()).unwrap_or(false) {
+                        if let Ok(ch) = board.reconcile() {
+                            if !ch.is_empty() {
+                                wake = true;
+                            }
+                        }
+                    }
+                }
+                if last_tick.elapsed() >= std::time::Duration::from_secs(30) {
+                    last_tick = std::time::Instant::now();
+                    wake = true;
+                }
+                if wake {
+                    ctx.request_repaint();
+                }
+            }
+        })
+        .ok();
 }

@@ -100,6 +100,8 @@ pub struct App {
     pub board_lane: TaskStatus,
     /// Attention items expanded in short (quarter-tile) windows.
     pub attention_open: bool,
+    /// Project sub-view: 0 = board, 1 = overview.
+    pub proj_tab: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,10 +177,12 @@ impl App {
             acts: vec![],
             board_lane: TaskStatus::InProgress,
             attention_open: false,
+            proj_tab: 0,
         };
         // After a GUI restart: compare stored runs with reality before showing anything.
         app.reconcile_now();
         app.refresh();
+        crate::state::spawn_watcher(app.cfg.clone(), app.ctx.clone());
         app
     }
 
@@ -201,7 +205,12 @@ impl App {
     }
 
     fn reconcile_now(&mut self) {
-        match self.board.reconcile() {
+        let t0 = Instant::now();
+        let r = self.board.reconcile();
+        if std::env::var_os("AGENTBOARD_GUI_STATS").is_some() {
+            eprintln!("reconcile took {:?}", t0.elapsed());
+        }
+        match r {
             Ok(ch) => {
                 if !ch.is_empty() {
                     self.ok(format!("Reconciled runs: {}", ch.join("; ")));
@@ -272,10 +281,6 @@ impl App {
                 }
             }
         }
-        let active = self.any_active_runs();
-        if active && self.last_reconcile.elapsed() > Duration::from_secs(5) {
-            self.reconcile_now();
-        }
         let dv = self.board.data_version();
         if dv != self.last_dv {
             self.refresh();
@@ -291,15 +296,8 @@ impl App {
                 self.toast = None;
             }
         }
-        // Idle behavior: wake rarely. Faster only while runs are active and the window is focused.
-        let focused = ctx.input(|i| i.focused);
-        let period = match (active, focused) {
-            (true, true) => 1500,
-            (true, false) => 4000,
-            (false, true) => 3000,
-            (false, false) => 8000,
-        };
-        ctx.request_repaint_after(Duration::from_millis(period));
+        // No periodic repaint requests here: spawn_watcher() wakes the UI when needed.
+        let _ = ctx;
     }
 
     pub fn open_project(&mut self, id: &str) {
