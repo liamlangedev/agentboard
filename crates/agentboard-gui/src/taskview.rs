@@ -90,6 +90,11 @@ impl App {
                         self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
                     }
                 }
+                (None, TaskStatus::Backlog) => {
+                    if primary(ui, &it(I_BOLT, "Define with Hermes")).clicked() {
+                        self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
+                    }
+                }
                 (None, TaskStatus::Review) => {
                     if primary(ui, &it(I_CHECK, "Approve as done...")).clicked() {
                         self.card_move(&t.id, TaskStatus::Done);

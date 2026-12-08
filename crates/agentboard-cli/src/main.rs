@@ -58,6 +58,16 @@ enum Cmd {
     /// Review: diff/test information, request review, approve completion.
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// Open an interactive Hermes planning session in a terminal (new project, a project, or one task).
+    Hermes {
+        #[arg(long, conflicts_with = "task")]
+        project: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        /// Only print the first message instead of opening a terminal.
+        #[arg(long)]
+        print_prompt: bool,
+    },
     /// Show what the cage of a run lets Pi see and write (read-only inspection).
     CageInspect {
         run: String,
@@ -521,6 +531,22 @@ fn real_main(cli: Cli) -> AbResult<()> {
         Cmd::Report(c) => report(&ctx, c),
         Cmd::Run(c) => run(&ctx, c),
         Cmd::Review(c) => review_cmd(&ctx, c),
+        Cmd::Hermes { project, task, print_prompt } => {
+            use agentboard_core::hermes::{build_prompt, launch, HermesMode};
+            let mode = match (project, task) {
+                (_, Some(t)) => HermesMode::Task(t),
+                (Some(p), None) => HermesMode::Project(p),
+                (None, None) => HermesMode::NewProject,
+            };
+            if print_prompt {
+                let t = build_prompt(&ctx.board, &mode)?;
+                emit(&ctx, json!({"prompt": t}), || t.clone());
+            } else {
+                let m = launch(&ctx.board, &mode)?;
+                emit(&ctx, json!({"message": m}), || format!("{m}\n"));
+            }
+            Ok(())
+        }
         Cmd::CageInspect { run, canary } => {
             let t = ctx.board.cage_inspect(&run, &canary)?;
             emit(&ctx, json!({"run": run, "inspection": t}), || t.clone() + "\n");

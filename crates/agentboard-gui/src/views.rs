@@ -100,8 +100,11 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| page_header(ui, "Projects", "References to your existing folders and repositories. Nothing is moved or modified."));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, &it(I_PLUS, "New project")).on_hover_text("N").clicked() {
+                if ghost(ui, &it(I_PLUS, "New project (manual)")).on_hover_text("N").clicked() {
                     self.dialog = Some(Dialog::NewProject { name: String::new(), desc: String::new(), goal: String::new() });
+                }
+                if primary(ui, &it(I_BOLT, "Plan with Hermes")).on_hover_text("Talk it through with Hermes; he creates the project and tasks").clicked() {
+                    self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
                 }
             });
         });
@@ -112,8 +115,16 @@ impl App {
         if self.summaries.is_empty() {
             ui.add_space(60.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No projects yet").size(20.0).color(CREAM()));
-                ui.label(RichText::new("Create one, then register an existing repository or folder inside it.").color(MUTED()));
+                ui.label(RichText::new("Start with an idea").size(22.0).color(CREAM()));
+                ui.label(RichText::new("Tell Hermes what you want to build. He asks questions, proposes a concept and a task plan,\ncreates the project and the tasks, and asks for Pi runs that you approve here.").color(MUTED()));
+                ui.add_space(12.0);
+                if primary(ui, &it(I_BOLT, "Plan a new project with Hermes")).clicked() {
+                    self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
+                }
+                ui.add_space(6.0);
+                if link_btn(ui, "or create an empty project by hand").clicked() {
+                    self.dialog = Some(Dialog::NewProject { name: String::new(), desc: String::new(), goal: String::new() });
+                }
             });
             return;
         }
@@ -780,6 +791,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let active = c.run.as_ref().map(|r| r.status.is_active()).unwrap_or(false);
+                if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Define with Hermes")).clicked() {
+                    self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
+                }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
                     if link_btn(ui, &it(I_PLAY, "Start Pi")).clicked() {
                         self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
@@ -1036,6 +1050,12 @@ impl App {
                     row(ui, "Network inside the cage", self.cfg.cage.network, false);
                     row(ui, "Agents may start runs without asking", self.cfg.permissions.allow_noninteractive_start, false);
                 });
+                ui.add_space(6.0);
+                let mut on = self.cfg.permissions.allow_noninteractive_start;
+                if ui.checkbox(&mut on, "Let Hermes start caged Pi runs without asking me").changed() {
+                    self.acts.push(Action::SetStandingStart(on));
+                }
+                ui.label(dim("Off: every start needs your OK in this window. On: Hermes starts runs of well-defined tasks on his own, still isolated (cage). Uncaged starts always need you. Merging and 'done' always need you."));
             });
             ui.add_space(10.0);
             if let Some(checks) = &self.doctor {

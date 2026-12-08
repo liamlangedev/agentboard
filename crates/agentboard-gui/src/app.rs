@@ -127,6 +127,8 @@ pub fn short_height(ctx: &egui::Context) -> bool {
 }
 
 pub enum Action {
+    Hermes(agentboard_core::hermes::HermesMode),
+    SetStandingStart(bool),
     Refresh,
     OpenProject(String),
     OpenTask(String),
@@ -338,6 +340,21 @@ impl App {
 
     pub fn apply(&mut self, a: Action) {
         match a {
+            Action::Hermes(mode) => {
+                let r = agentboard_core::hermes::launch(&self.board, &mode);
+                if let Some(m) = self.result(r) {
+                    self.ok(m);
+                }
+            }
+            Action::SetStandingStart(on) => {
+                let mut cfg = self.board.cfg.clone();
+                let r = cfg.set_allow_noninteractive_start(on);
+                if self.result(r).is_some() {
+                    self.board.cfg = cfg.clone();
+                    self.cfg = cfg;
+                    self.ok(if on { "Agents may now start CAGED Pi runs without asking you." } else { "Agents need your approval for every Pi start again." });
+                }
+            }
             Action::Refresh => {
                 self.reconcile_now();
                 self.refresh();

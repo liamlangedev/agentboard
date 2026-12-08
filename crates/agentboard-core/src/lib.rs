@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod error;
 pub mod export;
 pub mod git;
+pub mod hermes;
 pub mod ids;
 pub mod model;
 pub mod overview;

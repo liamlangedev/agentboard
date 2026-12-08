@@ -102,3 +102,32 @@ pub fn open(cfg: &Config, run: &Run, title: &str) -> AbResult<OpenOutcome> {
     });
     Ok(OpenOutcome::Opened(format!("{} attached to {name}", term[0])))
 }
+
+/// Start a terminal window running `argv` (no shell). Used for Hermes planning sessions.
+pub fn spawn_in_terminal(cfg: &Config, instance: &str, title: &str, argv: &[String], env: &[(String, String)]) -> AbResult<()> {
+    let term = &cfg.terminal.command;
+    if term.is_empty() {
+        return Err(AbError::Invalid("terminal.command is empty in the configuration".into()));
+    }
+    let title = one_line(title);
+    let expand = |s: &String| s.replace("{instance}", instance).replace("{class}", "AgentBoardHermes").replace("{title}", &title);
+    let mut c = Command::new(expand(&term[0]));
+    c.args(term[1..].iter().map(expand));
+    c.args(argv);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let child = c.spawn().map_err(|e| AbError::Environment(format!("cannot start terminal '{}': {e}", term[0])))?;
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    Ok(())
+}

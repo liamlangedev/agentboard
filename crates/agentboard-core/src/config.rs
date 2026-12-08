@@ -17,6 +17,7 @@ pub struct Config {
     pub pi: PiConfig,
     pub cage: CageConfig,
     pub permissions: PermissionsConfig,
+    pub hermes: HermesConfig,
     /// Loaded from this file (not serialized).
     #[serde(skip)]
     pub source: Option<PathBuf>,
@@ -92,6 +93,20 @@ pub struct CageConfig {
     pub etc_paths: Vec<String>,
     /// Paths that must NOT be visible inside the cage; checked by the preflight probe.
     pub must_be_hidden: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HermesConfig {
+    pub binary: String,
+    /// Extra arguments for `hermes chat` (e.g. ["-m", "provider/model"]).
+    pub args: Vec<String>,
+}
+
+impl Default for HermesConfig {
+    fn default() -> Self {
+        HermesConfig { binary: "hermes".into(), args: vec![] }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -213,6 +228,7 @@ impl Default for Config {
             pi: PiConfig::default(),
             cage: CageConfig::default(),
             permissions: PermissionsConfig::default(),
+            hermes: HermesConfig::default(),
             source: None,
         }
     }
@@ -307,6 +323,26 @@ impl Config {
             return Err(AbError::Environment(format!("node binary missing in {}", d.display())));
         }
         Ok(d)
+    }
+
+    /// Persist one permission flag into the config file (other keys are kept; comments are not).
+    pub fn set_allow_noninteractive_start(&mut self, on: bool) -> AbResult<()> {
+        let path = self.source.clone().unwrap_or_else(default_config_path);
+        let mut table: toml::Table = if path.exists() {
+            std::fs::read_to_string(&path)?.parse().map_err(|e| AbError::Invalid(format!("config {}: {e}", path.display())))?
+        } else {
+            toml::Table::new()
+        };
+        let perms = table.entry("permissions").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if let Some(t) = perms.as_table_mut() {
+            t.insert("allow_noninteractive_start".into(), toml::Value::Boolean(on));
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        crate::util::write_atomic(&path, toml::to_string_pretty(&table).map_err(|e| AbError::Other(e.to_string()))?.as_bytes())?;
+        self.permissions.allow_noninteractive_start = on;
+        Ok(())
     }
 
     pub fn to_toml(&self) -> String {
