@@ -99,7 +99,7 @@ impl App {
             .default_width(620.0_f32.min(ctx.screen_rect().width() - 32.0))
             .max_height(ctx.screen_rect().height() * 0.9)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([true, true]).show(ui, |ui| match &mut d {
+                egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([true, true]).show(ui, |ui| match &mut d {
                     Dialog::NewProject { name, desc, goal } => {
                         ui.label("Name");
                         ui.text_edit_singleline(name);

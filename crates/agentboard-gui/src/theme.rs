@@ -238,8 +238,8 @@ pub fn apply(ctx: &egui::Context) {
     st.spacing.interact_size.y = 28.0;
     st.spacing.window_margin = egui::Margin::same(16);
     st.spacing.menu_margin = egui::Margin::same(8);
-    st.interaction.selectable_labels = false; // no I-beam cursor over plain labels
-    st.interaction.multi_widget_text_select = false;
+    st.interaction.selectable_labels = true; // text is copyable everywhere; chrome opts out via no_select()
+    st.interaction.multi_widget_text_select = true;
     let v = &mut st.visuals;
     v.dark_mode = true;
     v.panel_fill = BG();
@@ -347,7 +347,7 @@ pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
         .corner_radius(egui::CornerRadius::same(20))
         .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).color(color));
+            no_select(ui, |ui| ui.label(RichText::new(text).size(11.5).color(color)));
         })
         .response
 }
@@ -420,10 +420,10 @@ pub fn accent_bar(ui: &egui::Ui, rect: egui::Rect, color: Color32) {
 }
 
 pub fn stat(ui: &mut egui::Ui, value: usize, label: &str, color: Color32) {
-    ui.vertical(|ui| {
+    ui.vertical(|ui| no_select(ui, |ui| {
         ui.label(RichText::new(value.to_string()).size(24.0).family(bold_family()).color(if value == 0 { MUTED() } else { color }));
         ui.label(RichText::new(label).size(11.5).color(MUTED()));
-    });
+    }));
 }
 
 pub fn tab(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
@@ -471,4 +471,13 @@ pub fn brand_mark(ui: &mut egui::Ui) {
 /// Plain UI chrome is non-selectable globally (`selectable_labels = false`), so it never shows an I-beam.
 pub fn copyable(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add(egui::Label::new(text).selectable(true))
+}
+
+/// Run `add` with non-selectable labels (UI chrome: tabs, chips, card meta). No I-beam cursor there.
+pub fn no_select<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        add(ui)
+    })
+    .inner
 }

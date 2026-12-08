@@ -24,6 +24,8 @@ pub fn dim_id(ui: &mut egui::Ui, id: &str) {
 impl App {
     // --------------------------------------------------------------- top bar
     pub fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let ui = &mut *ui;
+        ui.style_mut().interaction.selectable_labels = false;
         let narrow = width_class(ui.ctx()) == Width::Narrow;
         let compact = width_class(ui.ctx()) != Width::Wide;
         ui.horizontal(|ui| {
@@ -106,7 +108,7 @@ impl App {
             return;
         }
         let card_w = (ui.available_width() - 40.0).min(380.0).max(240.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
                 for i in 0..self.summaries.len() {
@@ -115,6 +117,7 @@ impl App {
                     let (name, goal) = (s.project.name.clone(), s.project.goal.clone());
                     let n = (s.n_tasks, s.n_active_runs, s.n_review, s.n_blocked, s.n_open_decisions, s.n_pending_requests, s.n_unknown_runs);
                     let resp = card_frame().inner_margin(egui::Margin::same(18)).show(ui, |ui| ui.vertical(|ui| {
+                        ui.style_mut().interaction.selectable_labels = false;
                         ui.set_width(card_w);
                         ui.set_min_height(192.0);
                         ui.horizontal(|ui| {
@@ -227,7 +230,7 @@ impl App {
             ui.add_space(6.0);
             let lane = self.board_lane;
             let cards: Vec<&TaskCard> = cols.iter().find(|(s, _)| *s == lane).map(|(_, c)| c.clone()).unwrap_or_default();
-            egui::ScrollArea::vertical().id_salt("lane_narrow").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("lane_narrow").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 if cards.is_empty() {
                     ui.add_space(20.0);
@@ -246,7 +249,7 @@ impl App {
         if wide {
             // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
             let col_w = ((avail - 5.0 * 12.0 - 8.0) / 6.0).clamp(255.0, 340.0);
-            egui::ScrollArea::vertical().id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     for (status, cards) in cols.iter() {
@@ -275,7 +278,7 @@ impl App {
             let usable = avail - 44.0;
             let per_row = ((usable + 10.0) / 290.0).floor().max(1.0) as usize;
             let card_w = ((usable + 10.0) / per_row as f32 - 10.0).max(240.0);
-            egui::ScrollArea::vertical().id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(avail - 8.0);
                 for (status, cards) in cols.iter() {
                     if cards.is_empty() {
@@ -293,10 +296,7 @@ impl App {
                         self.lane_header(ui, *status, cards.len());
                         ui.add_space(4.0);
                         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        // more than two rows: the lane scrolls on its own instead of growing
-                        let limit = per_row * 2;
-                        let two_rows = (self.card_h.max(120.0)) * 2.0 + 14.0;
-                        let mut body = |ui: &mut egui::Ui| {
+                        if cards.len() <= per_row * 2 {
                             for row in cards.chunks(per_row) {
                                 ui.horizontal_top(|ui| {
                                     for c in row {
@@ -307,11 +307,21 @@ impl App {
                                     }
                                 });
                             }
-                        };
-                        if cards.len() > limit {
-                            egui::ScrollArea::vertical().id_salt(("lane_rows", status.as_str())).max_height(two_rows).auto_shrink([false, true]).show(ui, |ui| body(ui));
                         } else {
-                            body(ui);
+                            // more than two rows: two cards per column, extra columns scroll to the right
+                            egui::ScrollArea::horizontal().id_salt(("lane_cols", status.as_str())).drag_to_scroll(false).auto_shrink([false, true]).show(ui, |ui| {
+                                ui.horizontal_top(|ui| {
+                                    for pair in cards.chunks(2) {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(card_w);
+                                            for c in pair {
+                                                self.card_ui(ui, c);
+                                            }
+                                        });
+                                    }
+                                });
+                                ui.add_space(8.0);
+                            });
                         }
                     });
                     ui.add_space(8.0);
@@ -322,15 +332,15 @@ impl App {
     }
 
     fn lane_header(&self, ui: &mut egui::Ui, status: TaskStatus, n: usize) {
-        ui.horizontal(|ui| {
+        no_select(ui, |ui| ui.horizontal(|ui| {
             dot(ui, task_color(status));
             ui.label(RichText::new(status.label()).family(bold_family()).size(13.5).color(CREAM()));
             ui.label(RichText::new(n.to_string()).color(MUTED()));
-        });
+        }));
     }
 
     fn view_overview(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
-        egui::ScrollArea::vertical().id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
             let wide = ui.available_width() > 900.0;
             let section = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
                 panel_frame().show(ui, |ui| {
@@ -679,6 +689,7 @@ impl App {
         };
         let min_h = (self.card_h - 24.0).max(0.0);
         let resp = frame.show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false; // cards are clickable chrome
             ui.set_width(ui.available_width());
             ui.set_min_height(min_h);
             // row 1: type + flags
@@ -784,7 +795,7 @@ impl App {
         ui.add_space(10.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             for r in &reqs {
                 let title = self.board.get_task(&r.task_id).map(|t| t.title).unwrap_or_default();
                 banner(ui, AMBER(), |ui| {
@@ -970,7 +981,7 @@ impl App {
             });
         });
         ui.add_space(10.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             panel_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 caption(ui, "Locations");

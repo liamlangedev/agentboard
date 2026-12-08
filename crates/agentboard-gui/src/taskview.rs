@@ -141,7 +141,7 @@ impl App {
             });
         });
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             // ---- verification first: this is what decides about done
             if t.status != TaskStatus::Done {
                 let col = if td.issues.is_empty() { GREEN() } else { AMBER() };
