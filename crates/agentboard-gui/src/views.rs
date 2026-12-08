@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 
 pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
     match s {
-        TaskStatus::Backlog => vec![("Ready to start", TaskStatus::Ready)],
+        TaskStatus::Backlog => vec![("Ready to start (well defined)", TaskStatus::Ready)],
         TaskStatus::Ready => vec![("I work on it myself", TaskStatus::InProgress)],
         TaskStatus::InProgress => vec![("Request review", TaskStatus::Review), ("Block...", TaskStatus::Blocked)],
         TaskStatus::Review => vec![("Back to work", TaskStatus::InProgress), ("Approve as done...", TaskStatus::Done)],
@@ -19,7 +19,8 @@ pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
 
 pub fn lane_label(s: TaskStatus) -> &'static str {
     match s {
-        TaskStatus::Backlog | TaskStatus::Ready => "To do",
+        TaskStatus::Backlog => "Ideas",
+        TaskStatus::Ready => "Ready",
         TaskStatus::InProgress | TaskStatus::Blocked => "In progress",
         TaskStatus::Review => "Review",
         TaskStatus::Done => "Done",
@@ -207,14 +208,13 @@ impl App {
                 _ => 0,
             }
         };
-        // Four lanes. Backlog+Ready share "To do", Blocked sits in "In progress" with a red flag.
+        // Five lanes: Ideas, Ready, In progress, Review, Done. Blocked sits in "In progress" with a red flag.
         let lane_of = |s: TaskStatus| match s {
-            TaskStatus::Backlog | TaskStatus::Ready => TaskStatus::Backlog,
             TaskStatus::InProgress | TaskStatus::Blocked => TaskStatus::InProgress,
             other => other,
         };
         let mut cols: Vec<(TaskStatus, Vec<&TaskCard>)> = vec![];
-        for lane in [TaskStatus::Backlog, TaskStatus::InProgress, TaskStatus::Review, TaskStatus::Done] {
+        for lane in [TaskStatus::Backlog, TaskStatus::Ready, TaskStatus::InProgress, TaskStatus::Review, TaskStatus::Done] {
             let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| lane_of(c.task.status) == lane).collect();
             v.sort_by_key(|c| std::cmp::Reverse((c.task.status == TaskStatus::Blocked) as u8 + needs_you(c)));
             cols.push((lane, v));
@@ -720,8 +720,6 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(mono(t.task_type.as_str().to_uppercase()).size(10.5));
                 match t.status {
-                    TaskStatus::Backlog => { chip(ui, "idea", MUTED()); }
-                    TaskStatus::Ready => { chip(ui, "ready to start", BLUE()); }
                     TaskStatus::Blocked => { chip(ui, "BLOCKED", RED()); }
                     _ => {}
                 }

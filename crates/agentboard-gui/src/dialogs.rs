@@ -48,7 +48,7 @@ fn task_form(ui: &mut egui::Ui, f: &mut TaskForm, repos: &[Repository], creating
             }
         });
         if creating {
-            ui.checkbox(&mut f.ready, "ready to start");
+            ui.checkbox(&mut f.ready, "well defined, ready to start (otherwise it is an idea)");
         }
     });
     multiline(ui, "What should be done?", &mut f.description, 4);
@@ -340,8 +340,8 @@ impl App {
                         let h = |ui: &mut egui::Ui, t: &str| { ui.add_space(8.0); ui.label(RichText::new(t).size(15.5).color(CREAM())); };
                         h(ui, "What is this?");
                         ui.label("A task board for working with AI coding agents (Pi) without losing control. You create tasks, Pi works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
-                        h(ui, "The four lanes");
-                        ui.label("To do: ideas and tasks ready to start.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.");
+                        h(ui, "The lanes");
+                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: clearly defined (goal, how to check it) and can be started.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.");
                         h(ui, "What the labels on a card mean");
                         ui.label("Pi: working = Pi is busy right now.\nPi: idle, your turn = Pi answered and waits for your next message in its terminal.\nPi: exited = the Pi program ended normally (this does not mean the task is finished).\nPi: interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = Pi sent its final report (a claim, not proof).\nended without report = Pi stopped before reporting: check manually.\nlock icon = Pi runs isolated (cage).");
                         h(ui, "Same file / merge conflict");
