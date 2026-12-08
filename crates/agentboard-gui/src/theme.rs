@@ -362,7 +362,7 @@ pub fn mono(text: impl Into<String>) -> RichText {
 
 pub fn hint_for(kind: &str) -> &'static str {
     match kind {
-        "conflict" => "Reload the board (R) and retry; the state may have changed meanwhile or another run is active.",
+        "conflict" => "If it says \"not ready yet\": fill in the missing parts via Edit (or ask Hermes). Otherwise reload (R) and retry.",
         "approval_required" => "This needs an explicit decision from you in the matching dialog.",
         "invalid" => "Correct the input and try again.",
         "not_found" => "The item no longer exists; reload the board (R).",

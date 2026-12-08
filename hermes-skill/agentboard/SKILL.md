@@ -29,13 +29,32 @@ enforces its own permissions regardless of what you do.
   report says so. Point out `not_run` tests, missing final reports, rejected reports,
   UNKNOWN runs and file overlaps between tasks exactly as the overview lists them.
 
+## How an idea becomes "ready" (your main job)
+
+Lanes: Ideas -> Ready -> In progress -> Review -> Done. A task may only be marked **ready** when it is
+well defined; the board refuses otherwise. A well-defined task has at least:
+a clear description (or goal) and acceptance criteria (how the user can tell it is done). Good ones also
+state inputs, limits / out of scope, and the proof you expect (tests, sources, measurements), and list
+dependencies.
+
+When the user gives you a rough idea:
+1. Create it as an idea (no `--ready`), so it is not lost.
+2. Talk it through with the user. Ask only what is missing: what exactly, how to check it, what must not
+   change, what it depends on. Do not invent requirements the user did not give.
+3. Write the result into the task: `agentboard task update <t> --description ... --acceptance ... --evidence ... --constraints ...`
+4. Only when the user agrees it is clear: `agentboard task move <t> ready`.
+5. Then propose starting it: `agentboard run request <t> --note "..."`. The user approves.
+
+If `task move ... ready` fails with "not ready yet - still missing ...", fill the gaps with the user;
+never try to work around it.
+
 ## What you may do
 
 - Discuss goals/architecture with the user and record them:
   `agentboard project update <id> --goal "..." --architecture "..."`
 - Propose decisions: `agentboard decision add <project> "<question>" --body "<context>" [--task <t>]`
   (you cannot decide them; the user does).
-- Create tasks with clear goal, constraints, acceptance criteria and required evidence:
+- Create tasks (as ideas by default; `--ready` only for well-defined ones):
   `agentboard task create <project> "<title>" --type code|research|hardware|ml|general --goal ... --acceptance ... --evidence ... [--repo g-...] [--depends-on t-...] [--ready]`
 - Set dependencies: `agentboard task dep add <task> <depends-on>`
 - Move tasks along standard transitions (`backlog->ready->in_progress`, `in_progress->review`,

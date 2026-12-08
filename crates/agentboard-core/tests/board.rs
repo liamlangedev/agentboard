@@ -18,7 +18,7 @@ fn hermes() -> Actor {
 }
 
 fn new_task(b: &Board, p: &str, title: &str) -> Task {
-    b.create_task(&user(), &NewTask { project_id: p.into(), title: title.into(), ..Default::default() }).unwrap()
+    b.create_task(&user(), &NewTask { project_id: p.into(), title: title.into(), description: "do it".into(), acceptance_criteria: "it works".into(), ..Default::default() }).unwrap()
 }
 
 fn insert_run(b: &Board, t: &Task, id: &str, status: &str) -> rusqlite::Result<usize> {
@@ -224,7 +224,7 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
     let before = snapshot(&repo);
     let r = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main")).unwrap();
     assert_eq!(snapshot(&repo), before);
-    let task = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "c".into(), repository_id: Some(r.id), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
+    let task = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "c".into(), repository_id: Some(r.id), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let pv = b.start_preview(&task.id, &Default::default()).unwrap();
     assert!(pv.warnings.iter().any(|w| w.contains("uncommitted") && w.contains("NOT part")), "{:?}", pv.warnings);
     // worktree creation refuses an existing branch
@@ -239,7 +239,7 @@ fn start_needs_approval_and_uncaged_needs_a_human() {
     let d = tempfile::tempdir().unwrap();
     let b = board(d.path());
     let p = b.create_project(&user(), "P", "", "").unwrap();
-    let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "t".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
+    let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "t".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let mut o = agentboard_core::runs::StartOpts::default();
     assert!(matches!(b.start_run(&hermes(), &t.id, &o), Err(AbError::ApprovalRequired(_))));
     o.confirmed = true; // a "confirmed" flag from a non-human actor is ignored
@@ -270,4 +270,24 @@ fn export_is_complete_and_contains_no_credentials() {
     assert!(jp.exists() && mp.exists());
     let bak = agentboard_core::export::backup_database(&b, Some(&d.path().join("bak.sqlite3"))).unwrap();
     assert!(bak.metadata().unwrap().len() > 0);
+}
+
+#[test]
+fn ready_means_well_defined() {
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    // cannot even be created as ready without definition
+    let r = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "vague".into(), status: Some(TaskStatus::Ready), ..Default::default() });
+    assert!(matches!(r, Err(AbError::Invalid(_))));
+    // an idea is fine, but not ready
+    let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "idea".into(), ..Default::default() }).unwrap();
+    let e = b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap_err();
+    assert!(e.to_string().contains("acceptance criteria"), "{e}");
+    // hermes can never override, the user only with a reason
+    assert!(matches!(b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }), Err(AbError::ApprovalRequired(_))));
+    assert!(b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts { reason: None, force: true, expected_version: None }).is_err());
+    // defining it makes it ready for everyone (incl. Hermes)
+    b.update_task(&hermes(), &t.id, &TaskUpdate { description: Some("build X".into()), acceptance_criteria: Some("X passes tests".into()), ..Default::default() }, None).unwrap();
+    b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
 }

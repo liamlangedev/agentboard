@@ -272,6 +272,18 @@ fn canonical_dir(path: &str) -> AbResult<PathBuf> {
     Ok(c)
 }
 
+/// What a task still lacks before it may count as "ready" (well defined).
+pub fn missing_for_ready(description: &str, goal: &str, acceptance: &str) -> Vec<&'static str> {
+    let mut m = vec![];
+    if description.trim().is_empty() && goal.trim().is_empty() {
+        m.push("what should be done (description or goal)");
+    }
+    if acceptance.trim().is_empty() {
+        m.push("how to know it is done (acceptance criteria)");
+    }
+    m
+}
+
 impl Board {
     pub fn open(cfg: Config) -> AbResult<Board> {
         let conn = db::open(&cfg.db_path())?;
@@ -571,7 +583,13 @@ impl Board {
         }
         let status = t.status.unwrap_or(TaskStatus::Backlog);
         if !matches!(status, TaskStatus::Backlog | TaskStatus::Ready) {
-            return Err(invalid!("new tasks start in backlog or ready"));
+            return Err(invalid!("new tasks start in backlog (idea) or ready"));
+        }
+        if status == TaskStatus::Ready {
+            let missing = missing_for_ready(&t.description, &t.goal, &t.acceptance_criteria);
+            if !missing.is_empty() {
+                return Err(invalid!("a task can only start as ready when it is well defined; still missing: {}. Create it as an idea instead, or fill these in.", missing.join("; ")));
+            }
         }
         let workdir = match &t.workdir {
             Some(w) => Some(canonical_dir(w)?.display().to_string()),
@@ -781,6 +799,21 @@ impl Board {
             return Err(AbError::ApprovalRequired(format!("overrides (--force) are user decisions; {} cannot force anything", actor.label())));
         }
         let mut warnings = vec![];
+        if to == TaskStatus::Ready {
+            let missing = missing_for_ready(&t.description, &t.goal, &t.acceptance_criteria);
+            if !missing.is_empty() {
+                if !opts.force {
+                    return Err(conflict!(
+                        "not ready yet - the task is still missing: {}. Edit the task (or let Hermes define it with you); the user can override with a reason.",
+                        missing.join("; ")
+                    ));
+                }
+                if reason.trim().is_empty() {
+                    return Err(invalid!("marking an undefined task ready needs a documented reason"));
+                }
+                warnings.push(format!("marked ready although missing {} (user override: {reason})", missing.join("; ")));
+            }
+        }
         let standard = is_standard_transition(from, to);
         if !standard {
             if !opts.force {
