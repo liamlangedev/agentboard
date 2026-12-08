@@ -102,6 +102,9 @@ pub struct App {
     pub attention_open: bool,
     /// Project sub-view: 0 = board, 1 = overview.
     pub proj_tab: u8,
+    /// Uniform card height: the tallest card of the previous frame.
+    pub card_h: f32,
+    pub card_h_next: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,6 +181,8 @@ impl App {
             board_lane: TaskStatus::InProgress,
             attention_open: false,
             proj_tab: 0,
+            card_h: 0.0,
+            card_h_next: 0.0,
         };
         // After a GUI restart: compare stored runs with reality before showing anything.
         app.reconcile_now();

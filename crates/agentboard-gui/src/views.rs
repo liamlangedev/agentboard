@@ -182,9 +182,24 @@ impl App {
         }
         self.board_attention(ui, &pd);
         // Kanban columns
+        if (self.card_h_next - self.card_h).abs() > 0.5 && self.card_h_next > 0.0 {
+            self.card_h = self.card_h_next;
+            ui.ctx().request_repaint();
+        }
+        self.card_h_next = 0.0;
+        let needs_you = |c: &TaskCard| -> u8 {
+            match c.run.as_ref().map(|r| r.status) {
+                Some(RunStatus::WaitingForUser) => 3,
+                Some(RunStatus::Failed | RunStatus::Interrupted | RunStatus::Unknown) => 2,
+                _ if c.attention.is_some() => 1,
+                _ => 0,
+            }
+        };
         let mut cols: Vec<(TaskStatus, Vec<&TaskCard>)> = vec![];
         for s in TaskStatus::COLUMNS {
-            cols.push((s, pd.cards.iter().filter(|c| c.task.status == s).collect()));
+            let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| c.task.status == s).collect();
+            v.sort_by_key(|c| std::cmp::Reverse(needs_you(c))); // cards that need you first (stable)
+            cols.push((s, v));
         }
         cols.insert(4, (TaskStatus::Blocked, pd.cards.iter().filter(|c| c.task.status == TaskStatus::Blocked).collect()));
         self.handle_board_keys(&cols);
@@ -226,13 +241,12 @@ impl App {
             return;
         }
         let avail = ui.available_width();
-        let wide = width_class(ui.ctx()) == Width::Wide;
+        let wide = avail >= 6.0 * 255.0 + 5.0 * 12.0 + 8.0;
         let height = ui.available_height();
         if wide {
             // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
-            let fit = ((avail + 12.0) / 262.0).floor().clamp(1.0, cols.len() as f32);
-            let col_w = ((avail + 12.0) / fit - 12.0).clamp(250.0, 330.0);
-            egui::ScrollArea::both().id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
+            let col_w = ((avail - 5.0 * 12.0 - 8.0) / 6.0).clamp(255.0, 340.0);
+            egui::ScrollArea::vertical().id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     for (status, cards) in cols.iter() {
@@ -653,8 +667,10 @@ impl App {
             _ if c.report_state == ReportState::Missing => RED(),
             _ => task_color(t.status),
         };
+        let min_h = (self.card_h - 24.0).max(0.0);
         let resp = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_min_height(min_h);
             // row 1: type + flags
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -743,6 +759,7 @@ impl App {
             });
         });
         accent_bar(ui, resp.response.rect, accent);
+        self.card_h_next = self.card_h_next.max(resp.response.rect.height());
     }
 
     // ---------------------------------------------------------------- agents
