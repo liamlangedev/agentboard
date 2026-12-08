@@ -466,3 +466,9 @@ pub fn brand_mark(ui: &mut egui::Ui) {
     ui.painter().rect_filled(r, egui::CornerRadius::same(7), ACCENT());
     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "ab", egui::FontId::new(14.0, bold_family()), BG());
 }
+
+/// Real content (titles, descriptions, reports, ids, paths): selectable and copyable.
+/// Plain UI chrome is non-selectable globally (`selectable_labels = false`), so it never shows an I-beam.
+pub fn copyable(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(true))
+}

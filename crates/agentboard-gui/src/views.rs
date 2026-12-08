@@ -18,7 +18,7 @@ pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
 }
 
 pub fn dim_id(ui: &mut egui::Ui, id: &str) {
-    ui.label(mono(id));
+    copyable(ui, mono(id));
 }
 
 impl App {
@@ -293,15 +293,25 @@ impl App {
                         self.lane_header(ui, *status, cards.len());
                         ui.add_space(4.0);
                         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        for row in cards.chunks(per_row) {
-                            ui.horizontal_top(|ui| {
-                                for c in row {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(card_w);
-                                        self.card_ui(ui, c);
-                                    });
-                                }
-                            });
+                        // more than two rows: the lane scrolls on its own instead of growing
+                        let limit = per_row * 2;
+                        let two_rows = (self.card_h.max(120.0)) * 2.0 + 14.0;
+                        let mut body = |ui: &mut egui::Ui| {
+                            for row in cards.chunks(per_row) {
+                                ui.horizontal_top(|ui| {
+                                    for c in row {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(card_w);
+                                            self.card_ui(ui, c);
+                                        });
+                                    }
+                                });
+                            }
+                        };
+                        if cards.len() > limit {
+                            egui::ScrollArea::vertical().id_salt(("lane_rows", status.as_str())).max_height(two_rows).auto_shrink([false, true]).show(ui, |ui| body(ui));
+                        } else {
+                            body(ui);
                         }
                     });
                     ui.add_space(8.0);
@@ -343,11 +353,11 @@ impl App {
             ui.columns(if wide { 2 } else { 1 }, |cols| {
                 let (left, right) = if wide { let (a, b) = cols.split_at_mut(1); (&mut a[0], Some(&mut b[0])) } else { (&mut cols[0], None) };
                 section(left, "Goal", &mut |ui| {
-                    ui.label(if pd.project.goal.trim().is_empty() { "Not set. Use Project > Edit goal & architecture.".to_string() } else { pd.project.goal.clone() });
+                    copyable(ui, if pd.project.goal.trim().is_empty() { "Not set. Use Project > Edit goal & architecture.".to_string() } else { pd.project.goal.clone() });
                 });
                 left.add_space(10.0);
                 section(left, "Architecture", &mut |ui| {
-                    ui.label(if pd.project.architecture.trim().is_empty() { "Not set.".to_string() } else { pd.project.architecture.clone() });
+                    copyable(ui, if pd.project.architecture.trim().is_empty() { "Not set.".to_string() } else { pd.project.architecture.clone() });
                 });
                 left.add_space(10.0);
                 section(left, "Where the work happens", &mut |ui| {
@@ -358,7 +368,7 @@ impl App {
                         let ok = std::path::Path::new(&r.path).exists();
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(it(I_BRANCH, &r.label)).color(CREAM()));
-                            ui.label(mono(&r.path));
+                            copyable(ui, mono(&r.path));
                             if let Some(b) = &r.default_base { chip(ui, &format!("base {b}"), GRAY()); }
                             if !ok { chip(ui, "missing on disk", RED()); }
                         });
@@ -366,7 +376,7 @@ impl App {
                     for f in &pd.folders {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(it(I_FOLDER, "folder")).color(CREAM()));
-                            ui.label(mono(&f.path));
+                            copyable(ui, mono(&f.path));
                         });
                     }
                 });
@@ -835,7 +845,7 @@ impl App {
                             ui.label(RichText::new(it(I_NET, "network")).color(GRAY()).size(12.5));
                         }
                         ui.label(dim("|"));
-                        ui.label(mono(&r.id));
+                        copyable(ui, mono(&r.id));
                         ui.label(dim(r.model.clone().unwrap_or_else(|| "default model".into())));
                     });
                     ui.label(dim(format!(
@@ -974,7 +984,7 @@ impl App {
                         ("Colors & font", pal().source.clone()),
                     ] {
                         ui.label(dim(k));
-                        ui.label(RichText::new(v).monospace().size(12.0));
+                        copyable(ui, RichText::new(v).monospace().size(12.0));
                         ui.end_row();
                     }
                 });

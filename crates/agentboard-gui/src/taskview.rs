@@ -10,7 +10,7 @@ fn section(ui: &mut egui::Ui, title: &str, text: &str) {
         return;
     }
     caption(ui, title);
-    ui.label(sanitize_display(text.trim()));
+    copyable(ui, sanitize_display(text.trim()));
 }
 
 #[allow(dead_code)]
@@ -57,10 +57,10 @@ impl App {
                 self.acts.push(Action::Go(View::Board));
             }
             ui.label(dim("/"));
-            ui.label(mono(&t.id));
+            copyable(ui, mono(&t.id));
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(one_line(&t.title)).size(22.0).family(bold_family()).color(CREAM()));
+            copyable(ui, RichText::new(one_line(&t.title)).size(22.0).family(bold_family()).color(CREAM()));
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -152,12 +152,12 @@ impl App {
                         ui.label(dim("No open evidence issues recorded. Reports are agent statements, not proof: check the diff yourself."));
                     } else {
                         for i in &td.issues {
-                            ui.label(RichText::new(format!("\u{2022}  {i}")).size(13.0));
+                            copyable(ui, RichText::new(format!("\u{2022}  {i}")).size(13.0));
                         }
                     }
                     if let Some(i) = &td.integration {
                         ui.add_space(2.0);
-                        ui.label(RichText::new(it(I_BRANCH, i)).size(13.0).color(ORANGE()));
+                        copyable(ui, RichText::new(it(I_BRANCH, i)).size(13.0).color(ORANGE()));
                     }
                 });
                 accent_bar(ui, resp.response.rect, col);
@@ -297,7 +297,7 @@ impl App {
             ui.separator();
             egui::CollapsingHeader::new(RichText::new("History").strong()).default_open(false).show(ui, |ui| {
                 for e in &td.events {
-                    ui.label(RichText::new(format!("{}  {:<14} {:<22} {}", &e.ts[..19.min(e.ts.len())], e.actor, e.kind, clip(&one_line(&e.message), 100))).small().monospace());
+                    copyable(ui, RichText::new(format!("{}  {:<14} {:<22} {}", &e.ts[..19.min(e.ts.len())], e.actor, e.kind, clip(&one_line(&e.message), 100))).small().monospace());
                 }
             });
         });
@@ -339,12 +339,12 @@ impl App {
             (Some(b), true) => {
                 let title = format!("[{}] {} - {} ({})", b.report_type, clip(&one_line(&b.summary), 90), ago(&rep.received_at), rep.source);
                 egui::CollapsingHeader::new(title).id_salt(&rep.id).show(ui, |ui| {
-                    ui.label(sanitize_display(&b.summary));
+                    copyable(ui, sanitize_display(&b.summary));
                     for (name, list) in [("Changes", &b.changes), ("Open items", &b.open_items), ("Decisions needed", &b.decisions_needed), ("Risks", &b.risks)] {
                         if !list.is_empty() {
                             ui.label(RichText::new(name).strong());
                             for x in list {
-                                ui.label(format!("\u{2022} {}", one_line(x)));
+                                copyable(ui, format!("\u{2022} {}", one_line(x)));
                             }
                         }
                     }
@@ -361,7 +361,7 @@ impl App {
                         };
                         ui.horizontal_wrapped(|ui| {
                             chip(ui, t.result.as_str(), col);
-                            ui.label(clip(&one_line(&t.command_or_description), 140));
+                            copyable(ui, clip(&one_line(&t.command_or_description), 140));
                             if let Some(e) = &t.evidence_reference {
                                 ui.label(dim(format!("evidence: {}", clip(&one_line(e), 100))));
                             }
