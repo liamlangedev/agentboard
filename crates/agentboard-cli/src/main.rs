@@ -58,6 +58,13 @@ enum Cmd {
     /// Review: diff/test information, request review, approve completion.
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// Show what the cage of a run lets Pi see and write (read-only inspection).
+    CageInspect {
+        run: String,
+        /// Additional host path that must NOT be visible (repeatable), e.g. a personal test file.
+        #[arg(long = "canary")]
+        canary: Vec<String>,
+    },
     /// Compare stored runs with reality (tmux, process identity). Never restarts anything.
     Reconcile,
     /// Check the environment (git, tmux, bwrap, Pi, terminal, ...). Read-only.
@@ -514,6 +521,11 @@ fn real_main(cli: Cli) -> AbResult<()> {
         Cmd::Report(c) => report(&ctx, c),
         Cmd::Run(c) => run(&ctx, c),
         Cmd::Review(c) => review_cmd(&ctx, c),
+        Cmd::CageInspect { run, canary } => {
+            let t = ctx.board.cage_inspect(&run, &canary)?;
+            emit(&ctx, json!({"run": run, "inspection": t}), || t.clone() + "\n");
+            Ok(())
+        }
         Cmd::Reconcile => {
             let ch = ctx.board.reconcile()?;
             emit(&ctx, json!({"changes": ch}), || if ch.is_empty() { "no changes\n".into() } else { ch.join("\n") + "\n" });

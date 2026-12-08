@@ -331,3 +331,41 @@ pub fn bwrap_smoke(cfg: &Config) -> Result<(), String> {
         ))
     }
 }
+
+const INSPECT_SCRIPT: &str = r#"
+W="$1"; COMMON="$2"; shift 2
+echo "== identity / home"; echo "user: $(id -un)  home contents: [$(ls -A "$HOME" 2>&1 | tr '\n' ' ')]"
+echo "== top-level directories"; ls -A / | tr '\n' ' '; echo
+echo "== /agentboard"; for d in /agentboard/*; do printf '%s: ' "$d"; ls -A "$d" 2>&1 | head -8 | tr '\n' ' '; echo; done
+echo "== workspace"; ls -A "$W" 2>&1 | head -12 | tr '\n' ' '; echo
+( : > "$W/.inspect-write" ) 2>/dev/null && { echo "workspace writable: yes"; rm -f "$W/.inspect-write"; } || echo "workspace writable: NO"
+if [ -n "$COMMON" ] && [ "$COMMON" != "-" ]; then
+  echo "== git metadata visible in the cage"
+  git -C "$W" rev-parse --git-dir --git-common-dir 2>&1
+  echo "branches readable: $(git -C "$W" branch -a --format='%(refname:short)' 2>&1 | tr '\n' ' ')"
+  echo "--- git config as seen by git (origin: file):"
+  git -C "$W" config --list --show-origin 2>&1 | sed -E 's#(https?://)[^/@]*@#\1<credentials-hidden>@#' | head -25
+  echo "--- hooks directory: [$(ls "$COMMON/hooks" 2>&1 | tr '\n' ' ')]"
+  for t in config hooks/inspect-probe refs/heads/inspect-probe packed-refs HEAD objects/inspect-probe; do
+    if ( : >> "$COMMON/$t" ) 2>/dev/null; then echo "WRITABLE  $COMMON/$t"; rm -f "$COMMON/$t" 2>/dev/null; else echo "read-only $COMMON/$t"; fi
+  done
+fi
+echo "== paths that must be invisible"
+for p in "$@"; do if [ -e "$p" ]; then echo "VISIBLE   $p"; else echo "hidden    $p"; fi; done
+echo "== network"; (getent hosts example.com >/dev/null 2>&1 && echo "DNS resolves: network usable") || echo "DNS does not resolve (no network or no DNS)"
+echo "== devices"; ls /dev | tr '\n' ' '; echo
+echo "== environment (names only)"; env | cut -d= -f1 | sort | tr '\n' ' '; echo
+"#;
+
+/// Run the inspection script inside the cage described by `args`/`plan`.
+pub fn inspect(cfg: &Config, args: &[OsString], plan: &CagePlan, git_common: Option<&str>, extra_hidden: &[String]) -> AbResult<String> {
+    let mut c = Command::new(&cfg.cage.bwrap);
+    c.args(args).arg("/bin/sh").arg("-c").arg(INSPECT_SCRIPT).arg("inspect").arg(&plan.workdir).arg(git_common.unwrap_or("-"));
+    for p in plan.must_be_hidden.iter().chain(extra_hidden.iter()) {
+        c.arg(p);
+    }
+    let o = c.output().map_err(|e| AbError::Environment(format!("cannot execute bwrap: {e}")))?;
+    let mut text = String::from_utf8_lossy(&o.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok(text)
+}

@@ -741,3 +741,20 @@ pub fn assert_safe_component(s: &str) -> AbResult<()> {
 
 #[allow(dead_code)]
 fn _unused(_: &Config) {}
+
+impl Board {
+    /// Show what a caged run can see and write (uses the run's stored cage plan).
+    pub fn cage_inspect(&self, run_id: &str, extra_hidden: &[String]) -> AbResult<String> {
+        let run = self.get_run(run_id)?;
+        let plan: CagePlan = serde_json::from_value(run.permissions.clone()).map_err(|e| AbError::Other(format!("stored permissions unreadable: {e}")))?;
+        if !plan.caged {
+            return Err(conflict!("run {run_id} was started uncaged; there is no cage to inspect"));
+        }
+        let args = self.cage_args(&run, &plan)?;
+        let common = match &run.repository_id {
+            Some(r) => Some(git::common_dir(Path::new(&self.get_repository(r)?.path))?.display().to_string()),
+            None => None,
+        };
+        cage::inspect(&self.cfg, &args, &plan, common.as_deref(), extra_hidden)
+    }
+}
