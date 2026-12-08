@@ -238,6 +238,8 @@ pub fn apply(ctx: &egui::Context) {
     st.spacing.interact_size.y = 28.0;
     st.spacing.window_margin = egui::Margin::same(16);
     st.spacing.menu_margin = egui::Margin::same(8);
+    st.interaction.selectable_labels = false; // no I-beam cursor over plain labels
+    st.interaction.multi_widget_text_select = false;
     let v = &mut st.visuals;
     v.dark_mode = true;
     v.panel_fill = BG();
