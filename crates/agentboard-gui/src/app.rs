@@ -104,6 +104,8 @@ pub struct App {
     pub proj_tab: u8,
     /// Uniform card height: the tallest card of the previous frame.
     pub card_h: f32,
+    /// Page per lane in the half-width layout (blocks of 4 cards).
+    pub lane_page: std::collections::HashMap<&'static str, usize>,
     pub card_h_next: f32,
 }
 
@@ -182,6 +184,7 @@ impl App {
             attention_open: false,
             proj_tab: 0,
             card_h: 0.0,
+            lane_page: Default::default(),
             card_h_next: 0.0,
         };
         // After a GUI restart: compare stored runs with reality before showing anything.

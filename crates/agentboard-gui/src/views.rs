@@ -293,34 +293,42 @@ impl App {
                     }
                     egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_width(avail - 28.0);
-                        self.lane_header(ui, *status, cards.len());
-                        ui.add_space(4.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        if cards.len() <= per_row * 2 {
-                            for row in cards.chunks(per_row) {
-                                ui.horizontal_top(|ui| {
-                                    for c in row {
-                                        ui.vertical(|ui| {
-                                            ui.set_width(card_w);
-                                            self.card_ui(ui, c);
-                                        });
-                                    }
+                        let page_size = per_row * 2;
+                        let paged = cards.len() > page_size;
+                        let pages = (cards.len() + page_size - 1) / page_size;
+                        let key = status.as_str();
+                        let page = (*self.lane_page.get(key).unwrap_or(&0)).min(pages.saturating_sub(1));
+                        let mut new_page = page;
+                        ui.horizontal(|ui| {
+                            self.lane_header(ui, *status, cards.len());
+                            if paged {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    no_select(ui, |ui| {
+                                        let next = ui.add_enabled(page + 1 < pages, egui::Button::new(RichText::new(ic(I_NEXT).to_string() + if ic(I_NEXT).is_empty() { ">" } else { "" })).fill(LANE()));
+                                        if next.clicked() { new_page = page + 1; }
+                                        let lo = page * page_size + 1;
+                                        let hi = ((page + 1) * page_size).min(cards.len());
+                                        ui.label(dim(format!("{lo}-{hi} of {}", cards.len())));
+                                        let prev = ui.add_enabled(page > 0, egui::Button::new(RichText::new(ic(I_BACK).to_string() + if ic(I_BACK).is_empty() { "<" } else { "" })).fill(LANE()));
+                                        if prev.clicked() { new_page = page - 1; }
+                                    });
                                 });
                             }
-                        } else {
-                            // more than two rows: two cards per column, extra columns scroll to the right
-                            egui::ScrollArea::horizontal().id_salt(("lane_cols", status.as_str())).drag_to_scroll(false).auto_shrink([false, true]).show(ui, |ui| {
-                                ui.horizontal_top(|ui| {
-                                    for pair in cards.chunks(2) {
-                                        ui.vertical(|ui| {
-                                            ui.set_width(card_w);
-                                            for c in pair {
-                                                self.card_ui(ui, c);
-                                            }
-                                        });
-                                    }
-                                });
-                                ui.add_space(8.0);
+                        });
+                        if new_page != page {
+                            self.lane_page.insert(key, new_page);
+                        }
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                        let shown: &[&TaskCard] = if paged { &cards[page * page_size..((page + 1) * page_size).min(cards.len())] } else { &cards[..] };
+                        for row in shown.chunks(per_row) {
+                            ui.horizontal_top(|ui| {
+                                for c in row {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(card_w);
+                                        self.card_ui(ui, c);
+                                    });
+                                }
                             });
                         }
                     });
