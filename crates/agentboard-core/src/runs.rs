@@ -688,6 +688,9 @@ impl Board {
         match procinfo::liveness(run.boot_id.as_deref(), run.runner_pid, run.runner_starttime) {
             Liveness::Alive => {
                 let pid = run.runner_pid.unwrap() as i32;
+                let marker = self.cfg.run_dir(run_id).join("state/stop-requested");
+                std::fs::create_dir_all(marker.parent().unwrap())?;
+                std::fs::write(&marker, crate::util::now())?;
                 let rc = unsafe { libc::kill(pid, libc::SIGTERM) };
                 if rc != 0 {
                     return Err(envfail!("kill failed: {}", std::io::Error::last_os_error()));

@@ -9,6 +9,15 @@ fn section(ui: &mut egui::Ui, title: &str, text: &str) {
     if text.trim().is_empty() {
         return;
     }
+    caption(ui, title);
+    ui.label(sanitize_display(text.trim()));
+}
+
+#[allow(dead_code)]
+fn section_old(ui: &mut egui::Ui, title: &str, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
     ui.label(RichText::new(title).size(15.0).strong().color(egui::Color32::from_rgb(251, 241, 199)));
     ui.label(sanitize_display(text.trim()));
     ui.add_space(4.0);
@@ -41,83 +50,120 @@ impl App {
             return;
         };
         let t = td.task.clone();
+        let active_run = td.runs.iter().find(|r| r.status.is_active()).cloned();
+        // ---- header
         ui.horizontal(|ui| {
-            if ui.button("< Board (Esc)").clicked() {
+            if link_btn(ui, &it(I_BACK, "Board")).on_hover_text("Esc").clicked() {
                 self.acts.push(Action::Go(View::Board));
             }
-            ui.heading(one_line(&t.title));
-            dim_id(ui, &t.id);
+            ui.label(dim("/"));
+            ui.label(mono(&t.id));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(one_line(&t.title)).size(22.0).family(bold_family()).color(CREAM()));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             chip(ui, t.status.label(), task_color(t.status));
-            chip(ui, t.task_type.as_str(), GRAY);
-            ui.label(dim(format!("last status change {}", ago(&t.status_changed_at))));
+            chip(ui, t.task_type.as_str(), GRAY());
+            if let Some(r) = &active_run {
+                chip(ui, &format!("Pi {}", run_label(r.status)), run_color(r.status));
+                if !r.caged { chip(ui, "UNCAGED", RED()); }
+            }
+            chip(ui, td.report_state.label(), report_color(td.report_state));
+            ui.label(dim(format!("status changed {}", ago(&t.status_changed_at))));
         });
         if t.status == TaskStatus::Blocked {
-            ui.colored_label(RED, format!("Blocked: {}", one_line(&t.blocked_reason)));
+            banner(ui, RED(), |ui| ui.label(RichText::new(it(I_BAN, &format!("Blocked: {}", one_line(&t.blocked_reason)))).color(RED())));
         }
+        // ---- actions: one contextual primary, a few ghosts, the rest in "More"
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Edit").clicked() {
-                self.dialog = Some(Dialog::EditTask { task_id: t.id.clone(), version: t.version, f: form_from(&t) });
-            }
-            let active = td.runs.iter().any(|r| r.status.is_active());
-            if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active && ui.button("Start Pi...").clicked() {
-                self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
+            match (&active_run, t.status) {
+                (Some(r), _) => {
+                    if primary(ui, &it(I_TERM, "Open terminal")).clicked() {
+                        self.acts.push(Action::OpenTerminal(r.id.clone()));
+                    }
+                }
+                (None, TaskStatus::Ready | TaskStatus::InProgress) => {
+                    if primary(ui, &it(I_PLAY, "Start Pi...")).clicked() {
+                        self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
+                    }
+                }
+                (None, TaskStatus::Review) => {
+                    if primary(ui, &it(I_CHECK, "Approve as done...")).clicked() {
+                        self.card_move(&t.id, TaskStatus::Done);
+                    }
+                }
+                _ => {}
             }
             for (label, to) in moves(t.status) {
-                if ui.button(label).clicked() {
+                if to == TaskStatus::Done && active_run.is_none() {
+                    continue; // already the primary action
+                }
+                if ghost(ui, label).clicked() {
                     self.card_move(&t.id, to);
                 }
             }
-            if ui.button("Submit report...").on_hover_text("Write a report yourself (e.g. for work done without an agent)").clicked() {
-                self.dialog = Some(Dialog::SubmitReport { task_id: t.id.clone(), rtype: 2, summary: String::new(), tests: String::new(), open_items: String::new() });
+            if ghost(ui, &it(I_EDIT, "Edit")).clicked() {
+                self.dialog = Some(Dialog::EditTask { task_id: t.id.clone(), version: t.version, f: form_from(&t) });
             }
-            if ui.button("+ Dependency").clicked() {
-                let choices: Vec<(String, String)> = self
-                    .pd
-                    .as_ref()
-                    .map(|p| p.cards.iter().filter(|c| c.task.id != t.id && !t.dependencies.contains(&c.task.id)).map(|c| (c.task.id.clone(), c.task.title.clone())).collect())
-                    .unwrap_or_default();
-                if choices.is_empty() {
-                    self.ok("No other task available as dependency.");
-                } else {
-                    self.dialog = Some(Dialog::AddDep { task_id: t.id.clone(), choices, chosen: 0 });
+            ui.menu_button(RichText::new("More...").color(TEXT()), |ui| {
+                if ui.button(it(I_FILE, "Submit a report yourself")).on_hover_text("For work done without an agent").clicked() {
+                    self.dialog = Some(Dialog::SubmitReport { task_id: t.id.clone(), rtype: 2, summary: String::new(), tests: String::new(), open_items: String::new() });
+                    ui.close_menu();
                 }
-            }
-            if ui.button("+ Decision").clicked() {
-                self.dialog = Some(Dialog::NewDecision { project: t.project_id.clone(), task: Some(t.id.clone()), title: String::new(), body: String::new() });
-            }
-            egui::ComboBox::from_id_salt("override").selected_text("Override move...").show_ui(ui, |ui| {
-                for s in TaskStatus::ALL.iter().filter(|s| **s != t.status && **s != TaskStatus::Done) {
-                    if ui.selectable_label(false, format!("force > {}", s.label())).clicked() {
-                        self.dialog = Some(Dialog::Override { task_id: t.id.clone(), to: *s, reason: String::new() });
+                if ui.button(it(I_LINK, "Add dependency")).clicked() {
+                    let choices: Vec<(String, String)> = self
+                        .pd
+                        .as_ref()
+                        .map(|p| p.cards.iter().filter(|c| c.task.id != t.id && !t.dependencies.contains(&c.task.id)).map(|c| (c.task.id.clone(), c.task.title.clone())).collect())
+                        .unwrap_or_default();
+                    if choices.is_empty() {
+                        self.ok("No other task available as dependency.");
+                    } else {
+                        self.dialog = Some(Dialog::AddDep { task_id: t.id.clone(), choices, chosen: 0 });
+                    }
+                    ui.close_menu();
+                }
+                if ui.button(it(I_GAVEL, "Open a decision")).clicked() {
+                    self.dialog = Some(Dialog::NewDecision { project: t.project_id.clone(), task: Some(t.id.clone()), title: String::new(), body: String::new() });
+                    ui.close_menu();
+                }
+                ui.separator();
+                ui.label(dim("Explicit override (recorded with reason)"));
+                for st in TaskStatus::ALL.iter().filter(|x| **x != t.status && **x != TaskStatus::Done) {
+                    if ui.button(format!("Force to {}", st.label())).clicked() {
+                        self.dialog = Some(Dialog::Override { task_id: t.id.clone(), to: *st, reason: String::new() });
+                        ui.close_menu();
                     }
                 }
             });
         });
-        ui.separator();
+        ui.add_space(4.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // verification overview first: this is what decides about done
-            let rs = td.report_state;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Report state:").strong());
-                ui.label(RichText::new(rs.label()).color(report_color(rs)));
-            });
+            // ---- verification first: this is what decides about done
             if t.status != TaskStatus::Done {
-                if td.issues.is_empty() {
-                    ui.label(dim("No open evidence issues recorded. Reports are agent statements, not proof: check the diff yourself."));
-                } else {
-                    panel_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Open evidence issues / contradictions").strong().color(AMBER));
+                let col = if td.issues.is_empty() { GREEN() } else { AMBER() };
+                let resp = panel_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(it(I_EYE, "Verification")).family(bold_family()).color(col));
+                    if td.issues.is_empty() {
+                        ui.label(dim("No open evidence issues recorded. Reports are agent statements, not proof: check the diff yourself."));
+                    } else {
                         for i in &td.issues {
-                            ui.label(format!("\u{2022} {i}"));
+                            ui.label(RichText::new(format!("\u{2022}  {i}")).size(13.0));
                         }
-                    });
-                }
+                    }
+                    if let Some(i) = &td.integration {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(it(I_BRANCH, i)).size(13.0).color(ORANGE()));
+                    }
+                });
+                accent_bar(ui, resp.response.rect, col);
+            } else if let Some(i) = &td.integration {
+                ui.label(RichText::new(it(I_BRANCH, i)).color(ORANGE()));
             }
-            if let Some(i) = &td.integration {
-                ui.label(RichText::new(i).color(AMBER));
-            }
-            ui.separator();
             section(ui, "Description", &t.description);
             section(ui, "Goal", &t.goal);
             section(ui, "Inputs", &t.inputs);
@@ -132,8 +178,7 @@ impl App {
                 ui.label(dim(format!("Repository: {r}")));
             }
             // dependencies
-            ui.separator();
-            ui.label(RichText::new("Dependencies").strong());
+            caption(ui, "Dependencies");
             if t.dependencies.is_empty() {
                 ui.label(dim("none"));
             }
@@ -153,8 +198,7 @@ impl App {
                 });
             }
             // runs
-            ui.separator();
-            ui.label(RichText::new("Agent runs").strong());
+            caption(ui, "Agent runs");
             if td.runs.is_empty() {
                 ui.label(dim("No runs yet."));
             }
@@ -164,7 +208,7 @@ impl App {
             // review: changes
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Changes, branch, worktree").strong());
+                caption(ui, "Changes, branch, worktree");
                 if ui.small_button("reload git info").clicked() {
                     self.acts.push(Action::ReloadReview(t.id.clone()));
                 }
@@ -195,21 +239,21 @@ impl App {
                                     ui.label(dim(format!("... and {} more", c.files.len() - 25)));
                                 }
                                 if !c.uncommitted.is_empty() {
-                                    ui.colored_label(AMBER, "Uncommitted changes exist in the worktree; they are not part of any merge until committed.");
+                                    ui.colored_label(AMBER(), "Uncommitted changes exist in the worktree; they are not part of any merge until committed.");
                                 }
                             }
                             if let (Some(tg), Some(m)) = (&rc.target, &rc.merge_check) {
                                 let (txt, col) = match m.clean {
-                                    Some(true) => ("no textual conflicts (committed state only)", GREEN),
-                                    Some(false) => ("CONFLICTS reported by git", RED),
-                                    None => ("unknown", AMBER),
+                                    Some(true) => ("no textual conflicts (committed state only)", GREEN()),
+                                    Some(false) => ("CONFLICTS reported by git", RED()),
+                                    None => ("unknown", AMBER()),
                                 };
                                 ui.horizontal(|ui| {
                                     ui.label(format!("Merge into {tg}:"));
                                     ui.colored_label(col, txt);
                                 });
                                 if !m.conflicting_files.is_empty() {
-                                    ui.colored_label(RED, format!("conflicting: {}", m.conflicting_files.join(", ")));
+                                    ui.colored_label(RED(), format!("conflicting: {}", m.conflicting_files.join(", ")));
                                 }
                             }
                             if !rc.note.is_empty() {
@@ -222,13 +266,12 @@ impl App {
                         });
                     }
                     for o in &info.overlaps {
-                        ui.colored_label(AMBER, format!("Overlap: {} and {} both change {} - {}", o.task_a, o.task_b, o.files.join(", "), o.note));
+                        ui.colored_label(AMBER(), format!("Overlap: {} and {} both change {} - {}", o.task_a, o.task_b, o.files.join(", "), o.note));
                     }
                 }
             }
             // reports
-            ui.separator();
-            ui.label(RichText::new(format!("Reports ({})", td.reports.len())).strong());
+            caption(ui, &format!("Reports ({})", td.reports.len()));
             ui.label(dim("A report is a statement by the agent (or by you), not proof."));
             for rep in td.reports.iter().rev() {
                 self.report_ui(ui, rep);
@@ -236,10 +279,10 @@ impl App {
             // decisions
             if !td.decisions.is_empty() {
                 ui.separator();
-                ui.label(RichText::new("Decisions linked to this task").strong());
+                caption(ui, "Decisions linked to this task");
                 for d in &td.decisions {
                     ui.horizontal_wrapped(|ui| {
-                        chip(ui, d.status.as_str(), if d.status == DecisionStatus::Open { AMBER } else { GRAY });
+                        chip(ui, d.status.as_str(), if d.status == DecisionStatus::Open { AMBER() } else { GRAY() });
                         ui.label(one_line(&d.title));
                         if !d.outcome.is_empty() {
                             ui.label(dim(format!("> {}", clip(&one_line(&d.outcome), 100))));
@@ -266,7 +309,7 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 chip(ui, run_label(r.status), run_color(r.status));
-                if r.caged { chip(ui, "cage ACTIVE", GREEN); } else { chip(ui, "NO CAGE", RED); }
+                if r.caged { chip(ui, "cage ACTIVE", GREEN()); } else { chip(ui, "NO CAGE", RED()); }
                 ui.label(RichText::new(&r.id).monospace());
                 ui.label(dim(format!("created {} by {}", ago(&r.created_at), r.created_by)));
             });
@@ -307,14 +350,14 @@ impl App {
                     }
                     ui.label(RichText::new("Tests / checks").strong());
                     if b.tests.is_empty() {
-                        ui.colored_label(AMBER, "none listed");
+                        ui.colored_label(AMBER(), "none listed");
                     }
                     for t in &b.tests {
                         let col = match t.result {
-                            TestResult::Passed => GREEN,
-                            TestResult::Failed => RED,
-                            TestResult::NotRun => AMBER,
-                            TestResult::Unknown => AMBER,
+                            TestResult::Passed => GREEN(),
+                            TestResult::Failed => RED(),
+                            TestResult::NotRun => AMBER(),
+                            TestResult::Unknown => AMBER(),
                         };
                         ui.horizontal_wrapped(|ui| {
                             chip(ui, t.result.as_str(), col);
@@ -328,7 +371,7 @@ impl App {
                 });
             }
             _ => {
-                ui.colored_label(RED, format!("REJECTED report {} ({}): {}", rep.id, rep.source_file.clone().unwrap_or_default(), one_line(rep.rejection_reason.as_deref().unwrap_or(""))));
+                ui.colored_label(RED(), format!("REJECTED report {} ({}): {}", rep.id, rep.source_file.clone().unwrap_or_default(), one_line(rep.rejection_reason.as_deref().unwrap_or(""))));
             }
         }
     }

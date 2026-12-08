@@ -117,9 +117,9 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
         });
     }
     let term_flag = Arc::new(AtomicBool::new(false));
-    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
-        let _ = signal_hook::flag::register(sig, Arc::clone(&term_flag));
-    }
+    let hup_flag = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term_flag));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&hup_flag));
     let mut child = cmd.spawn().map_err(|e| AbError::Environment(format!("cannot start Pi: {e}")))?;
     let child_pid = child.id() as i64;
     let child_start = procinfo::starttime(child_pid);
@@ -139,7 +139,7 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             Ok(None) => {}
             Err(e) => return Err(AbError::Other(format!("wait failed: {e}"))),
         }
-        if term_flag.load(Ordering::Relaxed) && !forwarded {
+        if (term_flag.load(Ordering::Relaxed) || hup_flag.load(Ordering::Relaxed)) && !forwarded {
             forwarded = true;
             unsafe { libc::kill(child_pid as i32, libc::SIGTERM) };
         }
@@ -158,7 +158,17 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     let (new_status, note) = match (status.code(), status.signal()) {
         (Some(0), _) => (RunStatus::Exited, "Pi exited with code 0 (process success only; says nothing about task completion)".to_string()),
         (Some(c), _) => (RunStatus::Failed, format!("Pi exited with code {c}")),
-        (None, Some(s)) if forwarded => (RunStatus::Interrupted, format!("stopped by signal {s} (stop requested)")),
+        (None, Some(s)) if forwarded => {
+            let marker = board.cfg.run_dir(run_id).join("state/stop-requested").exists();
+            let src = if marker {
+                "stop requested from AgentBoard".to_string()
+            } else if hup_flag.load(Ordering::Relaxed) {
+                "the terminal/tmux session went away (SIGHUP), not requested via AgentBoard".to_string()
+            } else {
+                "SIGTERM from outside AgentBoard (e.g. tmux server or session killed)".to_string()
+            };
+            (RunStatus::Interrupted, format!("Pi ended by signal {s}: {src}"))
+        }
         (None, Some(s)) => (RunStatus::Failed, format!("Pi was killed by signal {s}")),
         _ => (RunStatus::Unknown, "unknown exit state".into()),
     };

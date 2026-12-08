@@ -17,31 +17,35 @@ impl eframe::App for App {
         self.tick(ctx);
         self.keyboard(ctx);
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.add_space(4.0);
-            self.top_bar(ui);
-            ui.add_space(4.0);
-        });
+        egui::TopBottomPanel::top("top")
+            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(if app::short_height(ctx) { egui::Margin { left: 14, right: 14, top: 7, bottom: 7 } } else { egui::Margin { left: 16, right: 16, top: 12, bottom: 12 } }).stroke(egui::Stroke::new(1.0_f32, theme::BORDER())))
+            .show(ctx, |ui| {
+                self.top_bar(ui);
+            });
 
         // toast / error banner
         let mut dismiss = false;
         if let Some(t) = &self.toast {
-            egui::TopBottomPanel::bottom("toast").show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let col = if t.error { theme::RED } else { theme::GREEN };
-                    ui.colored_label(col, if t.error { "Error" } else { "OK" });
-                    ui.label(&t.text);
-                    if ui.small_button("dismiss").clicked() {
-                        dismiss = true;
-                    }
+            egui::TopBottomPanel::bottom("toast")
+                .frame(egui::Frame::new().fill(theme::BG()).inner_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 10 }))
+                .show(ctx, |ui| {
+                    let col = if t.error { theme::RED() } else { theme::GREEN() };
+                    theme::banner(ui, col, |ui| {
+                        ui.label(egui::RichText::new(theme::it(if t.error { theme::I_WARN } else { theme::I_CHECK }, if t.error { "Error" } else { "Done" })).color(col).strong());
+                        ui.label(&t.text);
+                        if theme::link_btn(ui, "Dismiss").clicked() {
+                            dismiss = true;
+                        }
+                    });
                 });
-            });
         }
         if dismiss {
             self.toast = None;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.view {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(if app::short_height(ctx) { egui::Margin { left: 14, right: 14, top: 6, bottom: 8 } } else { egui::Margin { left: 20, right: 20, top: 10, bottom: 12 } }))
+            .show(ctx, |ui| match self.view {
             View::Projects => self.view_projects(ui),
             View::Board => self.view_board(ui),
             View::Task => self.view_task(ui),
@@ -148,12 +152,16 @@ fn main() -> eframe::Result<()> {
     if let Err(e) = board.install_assets() {
         eprintln!("agentboard-gui: warning: cannot install assets: {e}");
     }
+    let size = std::env::var("AGENTBOARD_GUI_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?])))
+        .unwrap_or([1360.0, 820.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("agentboard")
             .with_title("AgentBoard")
-            .with_inner_size([1360.0, 820.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_inner_size(size)
+            .with_min_inner_size([380.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native("AgentBoard", options, Box::new(|cc| Ok(Box::new(App::new(cc, board)))))

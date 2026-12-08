@@ -96,6 +96,27 @@ pub struct App {
     pub show_done: bool,
     pub load_error: Option<String>,
     pub acts: Vec<Action>,
+    /// Lane shown in narrow (single-column) board mode.
+    pub board_lane: TaskStatus,
+    /// Attention items expanded in short (quarter-tile) windows.
+    pub attention_open: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Width {
+    Narrow,
+    Medium,
+    Wide,
+}
+
+pub fn width_class(ctx: &egui::Context) -> Width {
+    let w = ctx.screen_rect().width();
+    if w < 700.0 { Width::Narrow } else if w < 1250.0 { Width::Medium } else { Width::Wide }
+}
+
+/// Short windows (e.g. a quarter tile, ~50% height) get a compact layout.
+pub fn short_height(ctx: &egui::Context) -> bool {
+    ctx.screen_rect().height() < 700.0
 }
 
 pub enum Action {
@@ -152,6 +173,8 @@ impl App {
             show_done: true,
             load_error: None,
             acts: vec![],
+            board_lane: TaskStatus::InProgress,
+            attention_open: false,
         };
         // After a GUI restart: compare stored runs with reality before showing anything.
         app.reconcile_now();

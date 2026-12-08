@@ -96,7 +96,7 @@ impl App {
             .resizable(true)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(620.0)
+            .default_width(620.0_f32.min(ctx.screen_rect().width() - 32.0))
             .max_height(ctx.screen_rect().height() * 0.9)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([true, true]).show(ui, |ui| match &mut d {
@@ -141,17 +141,17 @@ impl App {
                         let mut refresh = false;
                         match preview {
                             Err(e) => {
-                                ui.colored_label(RED, format!("Cannot prepare the start: {e}"));
+                                ui.colored_label(RED(), format!("Cannot prepare the start: {e}"));
                                 outcome = buttons(ui, "Start", false);
                             }
                             Ok(p) => {
                                 ui.label(RichText::new(one_line(&p.task_title)).strong());
                                 if request.is_some() {
-                                    ui.colored_label(AMBER, "This start was requested by another actor; nothing happens until you confirm.");
+                                    ui.colored_label(AMBER(), "This start was requested by another actor; nothing happens until you confirm.");
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    if p.caged { chip(ui, "cage ACTIVE (bubblewrap)", GREEN); } else { chip(ui, "NO CAGE - UNCAGED", RED); }
-                                    chip(ui, if p.plan.network { "network: yes" } else { "network: no" }, if p.plan.network { AMBER } else { GRAY });
+                                    if p.caged { chip(ui, "cage ACTIVE (bubblewrap)", GREEN()); } else { chip(ui, "NO CAGE - UNCAGED", RED()); }
+                                    chip(ui, if p.plan.network { "network: yes" } else { "network: no" }, if p.plan.network { AMBER() } else { GRAY() });
                                 });
                                 ui.label(format!("Workspace (writable): {}", p.workdir));
                                 if let (Some(b), Some(c)) = (&p.branch, &p.base_commit) {
@@ -163,10 +163,10 @@ impl App {
                                 ui.label(format!("Processes: {}", p.plan.processes));
                                 ui.label(format!("Still needs your approval: {}", p.plan.needs_user_approval.join("; ")));
                                 for w in &p.warnings {
-                                    ui.colored_label(AMBER, format!("{w}"));
+                                    ui.colored_label(AMBER(), format!("{w}"));
                                 }
                                 for b in &p.blockers {
-                                    ui.colored_label(RED, format!("{b}"));
+                                    ui.colored_label(RED(), format!("{b}"));
                                 }
                                 ui.checkbox(show_mounts, "Show every mount of the cage");
                                 if *show_mounts {
@@ -186,8 +186,8 @@ impl App {
                                     ui.text_edit_singleline(model);
                                 });
                                 ui.checkbox(open_terminal, "Open a terminal window after the start");
-                                egui::CollapsingHeader::new(RichText::new("Advanced: start WITHOUT cage").color(RED)).show(ui, |ui| {
-                                    ui.colored_label(RED, "An uncaged Pi can read, change and delete everything your user can, including other projects, credentials and devices. The run is marked UNCAGED everywhere.");
+                                egui::CollapsingHeader::new(RichText::new("Advanced: start WITHOUT cage").color(RED())).show(ui, |ui| {
+                                    ui.colored_label(RED(), "An uncaged Pi can read, change and delete everything your user can, including other projects, credentials and devices. The run is marked UNCAGED everywhere.");
                                     if ui.checkbox(uncaged, "I want to start this run uncaged").changed() {
                                         refresh = true;
                                     }
@@ -214,12 +214,12 @@ impl App {
                     Dialog::Approve { note, ack, issues, integration, .. } => {
                         ui.label("You are about to mark this task as DONE. This is your decision; it does not merge or push anything.");
                         if let Some(i) = integration {
-                            ui.colored_label(AMBER, i.clone());
+                            ui.colored_label(AMBER(), i.clone());
                         }
                         if issues.is_empty() {
                             ui.label("No open evidence issues recorded. Agent reports are statements, not proof.");
                         } else {
-                            ui.colored_label(AMBER, "Open issues (completing anyway is recorded in the history):");
+                            ui.colored_label(AMBER(), "Open issues (completing anyway is recorded in the history):");
                             for i in issues.iter() {
                                 ui.label(format!("\u{2022} {i}"));
                             }
@@ -235,7 +235,7 @@ impl App {
                         outcome = buttons(ui, "Block", !reason.trim().is_empty());
                     }
                     Dialog::Override { to, reason, .. } => {
-                        ui.colored_label(AMBER, format!("This move to \"{}\" is not a standard transition or skips a precondition. It is allowed only as your explicit decision and is recorded with your reason.", to.label()));
+                        ui.colored_label(AMBER(), format!("This move to \"{}\" is not a standard transition or skips a precondition. It is allowed only as your explicit decision and is recorded with your reason.", to.label()));
                         ui.label("Reason (required)");
                         ui.text_edit_singleline(reason);
                         outcome = buttons(ui, "Apply override", !reason.trim().is_empty());
@@ -288,7 +288,7 @@ impl App {
                                 ui.label("reading diff...");
                             }
                             Some(Err(e)) => {
-                                ui.colored_label(RED, e.clone());
+                                ui.colored_label(RED(), e.clone());
                             }
                             Some(Ok((text, truncated))) => {
                                 if text.trim().is_empty() {
@@ -296,18 +296,18 @@ impl App {
                                 }
                                 for line in text.lines().take(4000) {
                                     let col = if line.starts_with('+') && !line.starts_with("+++") {
-                                        GREEN
+                                        GREEN()
                                     } else if line.starts_with('-') && !line.starts_with("---") {
-                                        RED
+                                        RED()
                                     } else if line.starts_with("@@") {
-                                        BLUE
+                                        BLUE()
                                     } else {
                                         egui::Color32::from_gray(200)
                                     };
                                     ui.label(RichText::new(agentboard_core::util::sanitize_display(line)).monospace().small().color(col));
                                 }
                                 if *truncated {
-                                    ui.colored_label(AMBER, "[diff truncated]");
+                                    ui.colored_label(AMBER(), "[diff truncated]");
                                 }
                             }
                         }
