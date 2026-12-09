@@ -98,12 +98,9 @@ impl App {
     pub fn view_projects(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| page_header(ui, "Projects", "References to your existing folders and repositories. Nothing is moved or modified."));
+            ui.vertical(|ui| page_header(ui, "Projects", ""));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ghost(ui, &it(I_PLUS, "New project (manual)")).on_hover_text("N").clicked() {
-                    self.dialog = Some(Dialog::NewProject { name: String::new(), desc: String::new(), goal: String::new() });
-                }
-                if primary(ui, &it(I_BOLT, "Plan with Hermes")).on_hover_text("Talk it through with Hermes; he creates the project and tasks").clicked() {
+                if primary(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
                 }
             });
@@ -115,15 +112,11 @@ impl App {
         if self.summaries.is_empty() {
             ui.add_space(60.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Start with an idea").size(22.0).color(CREAM()));
-                ui.label(RichText::new("Tell Hermes what you want to build. He asks questions, proposes a concept and a task plan,\ncreates the project and the tasks, and asks for Pi runs that you approve here.").color(MUTED()));
+                ui.label(RichText::new("No projects yet").size(22.0).color(CREAM()));
+                ui.label(RichText::new("Tell Hermes your idea. He plans it with you and sets up everything.").color(MUTED()));
                 ui.add_space(12.0);
-                if primary(ui, &it(I_BOLT, "Plan a new project with Hermes")).clicked() {
+                if primary(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
-                }
-                ui.add_space(6.0);
-                if link_btn(ui, "or create an empty project by hand").clicked() {
-                    self.dialog = Some(Dialog::NewProject { name: String::new(), desc: String::new(), goal: String::new() });
                 }
             });
             return;
