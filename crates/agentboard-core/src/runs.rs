@@ -506,6 +506,14 @@ impl Board {
             }
             s.push('\n');
         }
+        let others: Vec<Task> = self.list_tasks(&task.project_id, None)?.into_iter().filter(|t| t.id != task.id).collect();
+        if !others.is_empty() {
+            s.push_str("## The rest of the project (context only; do not work on these)\n");
+            for o in others.iter().take(25) {
+                s.push_str(&format!("- [{}] {}{}\n", o.status, crate::util::clip(&crate::util::one_line(&o.title), 90), if task.dependencies.contains(&o.id) { "  <- this task depends on it" } else { "" }));
+            }
+            s.push('\n');
+        }
         s.push_str("## Working rules\n");
         s.push_str("- Stay inside the workspace. Do not try to reach other projects, the board database or personal files.\n");
         s.push_str("- Do not merge, push, delete branches or install system packages. The user does that.\n");

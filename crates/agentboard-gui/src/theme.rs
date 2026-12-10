@@ -275,6 +275,9 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.active.weak_bg_fill = pal().sel;
     v.widgets.open.bg_fill = CARD_HOVER();
     v.widgets.open.weak_bg_fill = CARD_HOVER();
+    for w in [&mut st.visuals.widgets.hovered, &mut st.visuals.widgets.active, &mut st.visuals.widgets.open] {
+        w.expansion = 0.0; // buttons must not grow on hover/click
+    }
     ctx.set_style(st);
 }
 
