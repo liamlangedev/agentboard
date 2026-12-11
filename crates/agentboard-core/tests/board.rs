@@ -291,3 +291,51 @@ fn ready_means_well_defined() {
     b.update_task(&hermes(), &t.id, &TaskUpdate { description: Some("build X".into()), acceptance_criteria: Some("X passes tests".into()), ..Default::default() }, None).unwrap();
     b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
 }
+
+#[test]
+fn queue_order_within_a_lane() {
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    let a = new_task(&b, &p.id, "A");
+    let c = new_task(&b, &p.id, "B");
+    let e = new_task(&b, &p.id, "C");
+    let order = |b: &Board| b.list_tasks(&p.id, None).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>().join("");
+    assert_eq!(order(&b), "ABC", "new tasks queue at the back");
+    b.reorder_task(&user(), &e.id, QueueMove::Front).unwrap();
+    assert_eq!(order(&b), "CAB");
+    b.reorder_task(&user(), &e.id, QueueMove::Down).unwrap();
+    assert_eq!(order(&b), "ACB");
+    b.reorder_task(&user(), &a.id, QueueMove::Back).unwrap();
+    assert_eq!(order(&b), "CBA");
+    // at the edge: nothing happens, no error, no event
+    let before = b.list_events(None, Some(&e.id), None, 50, 0).unwrap().len();
+    b.reorder_task(&user(), &e.id, QueueMove::Up).unwrap();
+    assert_eq!(b.list_events(None, Some(&e.id), None, 50, 0).unwrap().len(), before);
+    // up/down only swap inside the same lane; entering a lane means the back of its queue
+    b.move_task(&user(), &c.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    b.move_task(&user(), &a.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    let ready: Vec<_> = b.list_tasks(&p.id, Some(TaskStatus::Ready)).unwrap().into_iter().map(|t| t.title).collect();
+    assert_eq!(ready, ["B", "A"]);
+    b.reorder_task(&user(), &a.id, QueueMove::Up).unwrap();
+    let ready: Vec<_> = b.list_tasks(&p.id, Some(TaskStatus::Ready)).unwrap().into_iter().map(|t| t.title).collect();
+    assert_eq!(ready, ["A", "B"]);
+    assert_eq!(b.get_task(&e.id).unwrap().title, "C"); // the idea in the other lane is untouched
+}
+
+#[test]
+fn migration_gives_existing_tasks_their_creation_order() {
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    new_task(&b, &p.id, "A");
+    new_task(&b, &p.id, "B");
+    // simulate a pre-queue (v1) database, then reopen so the migration runs
+    b.conn.execute_batch("DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position;").unwrap();
+    b.conn.pragma_update(None, "user_version", 1).unwrap();
+    drop(b);
+    let b = board(d.path());
+    let v = b.list_tasks(&p.id, None).unwrap();
+    assert_eq!(v.iter().map(|t| t.title.as_str()).collect::<String>(), "AB");
+    assert!(v[0].position < v[1].position);
+}

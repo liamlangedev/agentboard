@@ -139,7 +139,13 @@ fn row_task(r: &Row) -> rusqlite::Result<Task> {
         status_changed_at: r.get("status_changed_at")?,
         version: r.get("version")?,
         dependencies: vec![],
+        position: r.get("position")?,
     })
+}
+
+/// Blocked tasks sit in the "in progress" lane, so they share its queue.
+fn queue_lane(s: TaskStatus) -> TaskStatus {
+    if s == TaskStatus::Blocked { TaskStatus::InProgress } else { s }
 }
 
 fn row_decision(r: &Row) -> rusqlite::Result<Decision> {
@@ -601,9 +607,9 @@ impl Board {
         let ts = now();
         with_tx(&self.conn, |c| {
             c.execute(
-                "INSERT INTO tasks (id,project_id,title,type,description,goal,inputs,constraints,acceptance_criteria,required_evidence,interface_contract,status,repository_id,workdir,created_at,updated_at,status_changed_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                params![id, t.project_id, title, task_type.as_str(), t.description, t.goal, t.inputs, t.constraints, t.acceptance_criteria, t.required_evidence, t.interface_contract, status.as_str(), t.repository_id, workdir, ts, ts, ts],
+                "INSERT INTO tasks (id,project_id,title,type,description,goal,inputs,constraints,acceptance_criteria,required_evidence,interface_contract,status,repository_id,workdir,created_at,updated_at,status_changed_at,position)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM tasks WHERE project_id=?))",
+                params![id, t.project_id, title, task_type.as_str(), t.description, t.goal, t.inputs, t.constraints, t.acceptance_criteria, t.required_evidence, t.interface_contract, status.as_str(), t.repository_id, workdir, ts, ts, ts, t.project_id],
             )?;
             for dep in &t.dependencies {
                 Self::insert_dep(c, &id, dep, &t.project_id)?;
@@ -632,7 +638,7 @@ impl Board {
 
     pub fn list_tasks(&self, project_id: &str, status: Option<TaskStatus>) -> AbResult<Vec<Task>> {
         let mut st = self.conn.prepare(
-            "SELECT * FROM tasks WHERE project_id=?1 AND (?2 IS NULL OR status=?2) ORDER BY created_at",
+            "SELECT * FROM tasks WHERE project_id=?1 AND (?2 IS NULL OR status=?2) ORDER BY position, created_at",
         )?;
         let mut v = st
             .query_map(params![project_id, status.map(|s| s.as_str())], row_task)?
@@ -775,6 +781,46 @@ impl Board {
         Ok(out)
     }
 
+    /// Reorder a task inside its lane's queue. Lanes list tasks by `position`; front/back
+    /// put it before/after everything in the project, up/down swap with the neighbour in the
+    /// same lane. Already at the edge: nothing changes. Does not touch `version`, so it never
+    /// conflicts with an open edit.
+    pub fn reorder_task(&self, actor: &Actor, id: &str, mv: QueueMove) -> AbResult<Task> {
+        let t = self.get_task(id)?;
+        let lane: Vec<Task> = self.list_tasks(&t.project_id, None)?.into_iter().filter(|x| queue_lane(x.status) == queue_lane(t.status)).collect();
+        let Some(i) = lane.iter().position(|x| x.id == t.id) else { return Ok(t) };
+        let neighbour = match mv {
+            QueueMove::Up if i > 0 => Some(&lane[i - 1]),
+            QueueMove::Down if i + 1 < lane.len() => Some(&lane[i + 1]),
+            _ => None,
+        };
+        let edge = match mv {
+            QueueMove::Front => i == 0,
+            QueueMove::Back => i + 1 == lane.len(),
+            QueueMove::Up | QueueMove::Down => neighbour.is_none(),
+        };
+        if edge {
+            return Ok(t);
+        }
+        with_tx(&self.conn, |c| {
+            match mv {
+                QueueMove::Front => {
+                    c.execute("UPDATE tasks SET position=(SELECT COALESCE(MIN(position),0)-1 FROM tasks WHERE project_id=?) WHERE id=?", params![t.project_id, id])?;
+                }
+                QueueMove::Back => {
+                    c.execute("UPDATE tasks SET position=(SELECT COALESCE(MAX(position),0)+1 FROM tasks WHERE project_id=?) WHERE id=?", params![t.project_id, id])?;
+                }
+                QueueMove::Up | QueueMove::Down => {
+                    let n = neighbour.expect("checked above");
+                    c.execute("UPDATE tasks SET position=? WHERE id=?", params![n.position, id])?;
+                    c.execute("UPDATE tasks SET position=? WHERE id=?", params![t.position, n.id])?;
+                }
+            }
+            log_event(c, &actor.label(), Some(&t.project_id), Some(id), None, "task.reordered", &format!("{mv:?}").to_lowercase(), json!({"move": format!("{mv:?}").to_lowercase()}))
+        })?;
+        self.get_task(id)
+    }
+
     /// Generic status transition (all callers: GUI buttons, CLI `task move`,
     /// run start, review request). Enforces the transition table; `done` only via
     /// `approve_done`.
@@ -865,6 +911,10 @@ impl Board {
             )?;
             if n == 0 {
                 return Err(conflict!("task {id} changed concurrently; reload and retry"));
+            }
+            if queue_lane(from) != queue_lane(to) {
+                // entering a lane puts the task at the back of that lane's queue
+                c.execute("UPDATE tasks SET position=(SELECT COALESCE(MAX(position),0)+1 FROM tasks WHERE project_id=?) WHERE id=?", params![t.project_id, id])?;
             }
             let kind = if to == TaskStatus::Review { "task.review_requested" } else { "task.moved" };
             log_event(

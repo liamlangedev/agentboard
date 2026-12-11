@@ -131,6 +131,7 @@ pub enum Action {
     OpenTask(String),
     Go(View),
     MoveTask { id: String, to: TaskStatus },
+    ReorderTask { id: String, mv: QueueMove },
     OpenTerminal(String),
     StopRun(String),
     CloseSession(String),
@@ -377,6 +378,12 @@ impl App {
                 if let Some(o) = self.result(r) {
                     let w = if o.warnings.is_empty() { String::new() } else { format!("\nGaps: {}", o.warnings.join("; ")) };
                     self.ok(format!("Moved to {}{w}", o.task.status.label()));
+                    self.refresh();
+                }
+            }
+            Action::ReorderTask { id, mv } => {
+                let r = self.board.reorder_task(&self.actor(), &id, mv);
+                if self.result(r).is_some() {
                     self.refresh();
                 }
             }

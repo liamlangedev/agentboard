@@ -233,10 +233,10 @@ pub fn apply(ctx: &egui::Context) {
         (TextStyle::Monospace, FontId::monospace(12.5)),
     ]
     .into();
-    st.spacing.item_spacing = egui::vec2(5.0, 3.0);
+    st.spacing.item_spacing = egui::vec2(4.0, 2.0);
     st.spacing.button_padding = egui::vec2(6.0, 1.0);
-    st.spacing.interact_size.y = 20.0;
-    st.spacing.window_margin = egui::Margin::same(8);
+    st.spacing.interact_size.y = 18.0;
+    st.spacing.window_margin = egui::Margin::same(6);
     st.spacing.menu_margin = egui::Margin::same(4);
     st.spacing.indent = 12.0;
     st.spacing.scroll.bar_width = 6.0;
@@ -251,28 +251,28 @@ pub fn apply(ctx: &egui::Context) {
     v.faint_bg_color = PANEL();
     v.code_bg_color = LANE();
     v.override_text_color = Some(TEXT());
-    v.window_corner_radius = egui::CornerRadius::same(4);
-    v.menu_corner_radius = egui::CornerRadius::same(3);
-    v.window_stroke = egui::Stroke::new(1.0_f32, BORDER());
+    v.window_corner_radius = egui::CornerRadius::ZERO;
+    v.menu_corner_radius = egui::CornerRadius::ZERO;
+    v.window_stroke = egui::Stroke::new(2.0_f32, BORDER());
     v.window_shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(140) };
     v.popup_shadow = egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(120) };
     v.selection.bg_fill = pal().blue_dim;
     v.selection.stroke = egui::Stroke::new(1.0_f32, CREAM());
     v.hyperlink_color = BLUE();
     v.text_cursor.stroke = egui::Stroke::new(1.5_f32, ACCENT());
-    let r = egui::CornerRadius::same(2);
+    let r = egui::CornerRadius::ZERO;
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive, &mut v.widgets.open] {
         w.corner_radius = r;
     }
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER());
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(2.0_f32, BORDER());
     v.widgets.noninteractive.bg_fill = PANEL();
     v.widgets.inactive.bg_fill = CARD();
     v.widgets.inactive.weak_bg_fill = CARD();
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER());
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(2.0_f32, BORDER());
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, TEXT());
     v.widgets.hovered.bg_fill = CARD_HOVER();
     v.widgets.hovered.weak_bg_fill = CARD_HOVER();
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, mix(BORDER(), ACCENT(), 0.5));
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(2.0_f32, mix(BORDER(), ACCENT(), 0.5));
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, CREAM());
     v.widgets.active.bg_fill = pal().sel;
     v.widgets.active.weak_bg_fill = pal().sel;
@@ -287,17 +287,17 @@ pub fn apply(ctx: &egui::Context) {
 pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(CARD())
-        .stroke(egui::Stroke::new(1.0_f32, BORDER()))
-        .corner_radius(egui::CornerRadius::same(3))
-        .inner_margin(egui::Margin { left: 10, right: 6, top: 5, bottom: 5 })
+        .stroke(egui::Stroke::new(2.0_f32, BORDER()))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin { left: 8, right: 4, top: 3, bottom: 3 })
 }
 
 pub fn panel_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL())
-        .stroke(egui::Stroke::new(1.0_f32, BORDER()))
-        .corner_radius(egui::CornerRadius::same(3))
-        .inner_margin(egui::Margin::same(7))
+        .stroke(egui::Stroke::new(2.0_f32, BORDER()))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::same(5))
 }
 
 pub fn run_color(s: RunStatus) -> Color32 {
@@ -350,7 +350,7 @@ pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
     egui::Frame::new()
         .fill(fill)
-        .corner_radius(egui::CornerRadius::same(2))
+        .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::symmetric(4, 0))
         .show(ui, |ui| {
             no_select(ui, |ui| ui.label(RichText::new(text).size(11.5).color(color)));
@@ -381,12 +381,12 @@ pub fn hint_for(kind: &str) -> &'static str {
 // ------------------------------------------------------------------ components
 
 pub fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).strong().color(BG())).fill(ACCENT()).stroke(egui::Stroke::NONE).corner_radius(egui::CornerRadius::same(2)))
+    ui.add(egui::Button::new(RichText::new(text).strong().color(BG())).fill(ACCENT()).stroke(egui::Stroke::NONE).corner_radius(egui::CornerRadius::ZERO))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn ghost(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(TEXT())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0_f32, BORDER())).corner_radius(egui::CornerRadius::same(2)))
+    ui.add(egui::Button::new(RichText::new(text).color(TEXT())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(2.0_f32, BORDER())).corner_radius(egui::CornerRadius::ZERO))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -397,7 +397,7 @@ pub fn link_btn(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 pub fn danger(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(RED())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0_f32, mix(RED(), BG(), 0.55))).corner_radius(egui::CornerRadius::same(2)))
+    ui.add(egui::Button::new(RichText::new(text).color(RED())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0_f32, mix(RED(), BG(), 0.55))).corner_radius(egui::CornerRadius::ZERO))
 }
 
 pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
@@ -415,13 +415,13 @@ pub fn caption(ui: &mut egui::Ui, text: &str) {
 
 pub fn dot(ui: &mut egui::Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 12.0), egui::Sense::hover());
-    ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), egui::vec2(5.0, 5.0)), egui::CornerRadius::same(1), color);
+    ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), egui::vec2(5.0, 5.0)), egui::CornerRadius::ZERO, color);
 }
 
 /// Thin flat colored strip near the left edge of a frame, inset from top and bottom.
 pub fn accent_bar(ui: &egui::Ui, rect: egui::Rect, color: Color32) {
     let inset = 4.0_f32.min(rect.height() / 4.0);
-    let bar = egui::Rect::from_min_max(egui::pos2(rect.min.x + 3.0, rect.min.y + inset), egui::pos2(rect.min.x + 5.0, rect.max.y - inset));
+    let bar = egui::Rect::from_min_max(egui::pos2(rect.min.x + 4.0, rect.min.y + inset), egui::pos2(rect.min.x + 6.0, rect.max.y - inset));
     ui.painter().rect_filled(bar, egui::CornerRadius::ZERO, color);
 }
 
@@ -455,8 +455,8 @@ pub fn banner<R>(ui: &mut egui::Ui, color: Color32, add: impl FnOnce(&mut egui::
     let fill = mix(PANEL(), color, 0.07);
     let inner = egui::Frame::new()
         .fill(fill)
-        .corner_radius(egui::CornerRadius::same(3))
-        .inner_margin(egui::Margin { left: 10, right: 6, top: 3, bottom: 3 })
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin { left: 9, right: 5, top: 2, bottom: 2 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(add).inner
@@ -468,7 +468,7 @@ pub fn banner<R>(ui: &mut egui::Ui, color: Color32, add: impl FnOnce(&mut egui::
 /// Brand mark only (narrow layouts).
 pub fn brand_mark(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, egui::CornerRadius::same(2), ACCENT());
+    ui.painter().rect_filled(r, egui::CornerRadius::ZERO, ACCENT());
     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "ab", egui::FontId::new(14.0, bold_family()), BG());
 }
 

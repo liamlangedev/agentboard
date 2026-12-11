@@ -258,6 +258,14 @@ enum TaskCmd {
         #[arg(long)]
         version: Option<i64>,
     },
+    /// Change the queue order of a task inside its lane: front | back | up | down.
+    /// Lanes list tasks in this order; the first ones are "next up". Tasks without
+    /// dependency between them may run in parallel.
+    Order {
+        id: String,
+        #[arg(value_parser = ["front", "back", "up", "down"])]
+        to: String,
+    },
     /// Add or remove a dependency.
     Dep {
         #[arg(value_parser = ["add", "remove"])]
@@ -728,6 +736,10 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
             }
             let o = b.move_task(&ctx.actor, &id, to, &MoveOpts { reason, force, expected_version: version })?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} moved {} -> {}\n{}", o.task.id, o.from, o.task.status, o.warnings.iter().map(|w| format!("warning: {w}\n")).collect::<String>()));
+        }
+        TaskCmd::Order { id, to } => {
+            let t = b.reorder_task(&ctx.actor, &id, QueueMove::parse(&to)?)?;
+            emit(ctx, serde_json::to_value(&t)?, || format!("task {} queue order: {to} (position {})\n", t.id, t.position));
         }
         TaskCmd::Dep { action, task, depends_on } => {
             let t = if action == "add" { b.add_dependency(&ctx.actor, &task, &depends_on)? } else { b.remove_dependency(&ctx.actor, &task, &depends_on)? };

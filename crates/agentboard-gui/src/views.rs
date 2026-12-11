@@ -157,7 +157,7 @@ impl App {
                     }));
                     let r = ui.interact(resp.response.rect, egui::Id::new(("proj", &id)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
-                        ui.painter().rect_stroke(resp.response.rect, egui::CornerRadius::same(3), egui::Stroke::new(1.0_f32, ACCENT()), egui::StrokeKind::Inside);
+                        ui.painter().rect_stroke(resp.response.rect, egui::CornerRadius::ZERO, egui::Stroke::new(2.0_f32, ACCENT()), egui::StrokeKind::Inside);
                     }
                     if r.clicked() {
                         self.acts.push(Action::OpenProject(id));
@@ -219,11 +219,14 @@ impl App {
         let mut cols: Vec<(TaskStatus, Vec<&TaskCard>)> = vec![];
         for lane in [TaskStatus::Backlog, TaskStatus::Ready, TaskStatus::InProgress, TaskStatus::Review, TaskStatus::Done] {
             let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| lane_of(c.task.status) == lane).collect();
-            v.sort_by_key(|c| std::cmp::Reverse((c.task.status == TaskStatus::Blocked) as u8 + needs_you(c)));
+            // Ideas/Ready/Done keep the queue order; In progress/Review bubble what needs you.
+            if matches!(lane, TaskStatus::InProgress | TaskStatus::Review) {
+                v.sort_by_key(|c| std::cmp::Reverse((c.task.status == TaskStatus::Blocked) as u8 + needs_you(c)));
+            }
             cols.push((lane, v));
         }
         self.handle_board_keys(&cols);
-        let gap = 6.0_f32;
+        let gap = 4.0_f32;
         if width_class(ui.ctx()) == Width::Narrow {
             if let Some(sel) = &self.sel_task {
                 if let Some((s, _)) = cols.iter().find(|(_, cs)| cs.iter().any(|c| &c.task.id == sel)) {
@@ -237,8 +240,8 @@ impl App {
                     let text = RichText::new(format!("{} {}", lane_label(*status), cards.len())).size(12.5).color(if on { BG() } else { task_color(*status) });
                     let b = egui::Button::new(text)
                         .fill(if on { task_color(*status) } else { LANE() })
-                        .stroke(egui::Stroke::new(1.0_f32, if on { task_color(*status) } else { BORDER() }))
-                        .corner_radius(egui::CornerRadius::same(2));
+                        .stroke(egui::Stroke::new(2.0_f32, if on { task_color(*status) } else { BORDER() }))
+                        .corner_radius(egui::CornerRadius::ZERO);
                     if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.board_lane = *status;
                     }
@@ -255,7 +258,7 @@ impl App {
                     ui.vertical_centered(|ui| ui.label(dim(format!("No tasks in {}", lane.label()))));
                 }
                 let w = ui.available_width() - 2.0;
-                self.lane_cards(ui, &cards[lo..hi], 1, w, gap);
+                self.lane_cards(ui, &cards[lo..hi], 1, w, gap, lo);
             });
             self.pd = Some(pd);
             return;
@@ -273,16 +276,16 @@ impl App {
                     for (status, cards) in cols.iter() {
                         ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
                             ui.set_width(col_w);
-                            egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(3)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                                ui.set_width(col_w - 8.0);
-                                ui.set_min_height((height - 10.0).max(0.0));
+                            egui::Frame::new().fill(LANE()).stroke(egui::Stroke::new(2.0_f32, mix(LANE(), BORDER(), 0.5))).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                                ui.set_width(col_w - 10.0);
+                                ui.set_min_height((height - 12.0).max(0.0));
                                 ui.spacing_mut().item_spacing.y = gap;
                                 let (lo, hi) = self.lane_pager(ui, *status, cards.len());
                                 if cards.is_empty() {
                                     ui.label(dim("No tasks"));
                                 }
                                 let w = ui.available_width();
-                                self.lane_cards(ui, &cards[lo..hi], 1, w, gap);
+                                self.lane_cards(ui, &cards[lo..hi], 1, w, gap, lo);
                             });
                         });
                     }
@@ -290,7 +293,7 @@ impl App {
             });
         } else {
             // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
-            let usable = avail - 14.0;
+            let usable = avail - 16.0;
             let per_row = 3; // half width: rows of three, 9 cards (three rows) per page
             let card_w = (usable - (per_row as f32 - 1.0) * gap) / per_row as f32;
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
@@ -306,11 +309,11 @@ impl App {
                         });
                         continue;
                     }
-                    egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(3)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                        ui.set_width(avail - 16.0);
+                    egui::Frame::new().fill(LANE()).stroke(egui::Stroke::new(2.0_f32, mix(LANE(), BORDER(), 0.5))).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                        ui.set_width(avail - 18.0);
                         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                         let (lo, hi) = self.lane_pager(ui, *status, cards.len());
-                        self.lane_cards(ui, &cards[lo..hi], per_row, card_w, gap);
+                        self.lane_cards(ui, &cards[lo..hi], per_row, card_w, gap, lo);
                     });
                 }
             });
@@ -319,14 +322,17 @@ impl App {
     }
 
     /// Cards in a grid of `per_row` columns, each `card_w` wide.
-    fn lane_cards(&mut self, ui: &mut egui::Ui, cards: &[&TaskCard], per_row: usize, card_w: f32, gap: f32) {
+    fn lane_cards(&mut self, ui: &mut egui::Ui, cards: &[&TaskCard], per_row: usize, card_w: f32, gap: f32, rank_base: usize) {
+        let mut idx = rank_base;
         for row in cards.chunks(per_row) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for c in row {
+                    idx += 1;
+                    let rank = idx;
                     ui.vertical(|ui| {
                         ui.set_width(card_w);
-                        self.card_ui(ui, c);
+                        self.card_ui(ui, c, rank);
                     });
                 }
             });
@@ -645,12 +651,12 @@ impl App {
         }
     }
 
-    fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard) {
+    fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard, rank: usize) {
         let t = &c.task;
         let selected = self.sel_task.as_deref() == Some(&t.id);
         let mut frame = card_frame();
         if selected {
-            frame = frame.fill(CARD_HOVER()).stroke(egui::Stroke::new(1.0_f32, ACCENT()));
+            frame = frame.fill(CARD_HOVER()).stroke(egui::Stroke::new(2.0_f32, ACCENT()));
         }
         // accent = the most important signal on the card
         let accent = match (&c.run, t.status) {
@@ -661,11 +667,14 @@ impl App {
         };
         let resp = frame.show(ui, |ui| {
             ui.style_mut().interaction.selectable_labels = false; // chrome on cards is clickable; real content opts in below
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 1.0);
             ui.set_width(ui.available_width());
             // row 1: type + flags + age
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready) {
+                    ui.label(RichText::new(format!("#{rank}")).size(10.5).family(bold_family()).color(ACCENT())).on_hover_text("place in the queue of this lane (first = next up)");
+                }
                 ui.label(mono(t.task_type.as_str().to_uppercase()).size(10.5));
                 if t.status == TaskStatus::Blocked {
                     chip(ui, "BLOCKED", RED());
@@ -747,12 +756,22 @@ impl App {
                     self.acts.push(Action::OpenTask(t.id.clone()));
                 }
                 let mv = moves(t.status);
-                if !mv.is_empty() {
+                let queued = matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready);
+                if !mv.is_empty() || queued {
                     ui.menu_button(RichText::new(it(I_NEXT, "Move")).size(12.5).color(GRAY()), |ui| {
                         for (label, to) in mv {
                             if ui.button(label).clicked() {
                                 self.card_move(&t.id, to);
                                 ui.close_menu();
+                            }
+                        }
+                        if queued {
+                            ui.separator();
+                            for (label, q) in [("To front (next up)", QueueMove::Front), ("Earlier", QueueMove::Up), ("Later", QueueMove::Down), ("To back", QueueMove::Back)] {
+                                if ui.button(label).clicked() {
+                                    self.acts.push(Action::ReorderTask { id: t.id.clone(), mv: q });
+                                    ui.close_menu();
+                                }
                             }
                         }
                     });

@@ -81,6 +81,10 @@ never try to work around it.
 - Set dependencies: `agentboard task dep add <task> <depends-on>`
 - Move tasks along standard transitions (`backlog->ready->in_progress`, `in_progress->review`,
   `in_progress->blocked`): `agentboard task move <t> <status> [--reason ...]`.
+- Queue order: each lane is a queue (the card shows `#1`, `#2`, ...; `#1` is next up). New tasks and
+  tasks entering a lane go to the back. Reorder with `agentboard task order <t> front|back|up|down`
+  (e.g. put the most important Ready task `front`). Tasks without a dependency between them may run in
+  parallel: request runs for several of the first ones, not only `#1`. Pi is not told about the queue.
 - Ask for a Pi run: `agentboard run request <task-id> --note "<why>"`. This only creates a
   request. The user approves it in the GUI (or the board starts it directly only if the
   user enabled a standing permission). Never try `--uncaged`, `--force`, or other overrides.

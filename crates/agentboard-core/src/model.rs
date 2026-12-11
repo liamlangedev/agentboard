@@ -214,6 +214,30 @@ pub struct Task {
     pub status_changed_at: String,
     pub version: i64,
     pub dependencies: Vec<String>,
+    /// Queue order within the project (lower = earlier). Lanes show their tasks in this order.
+    #[serde(default)]
+    pub position: i64,
+}
+
+/// Where to put a task in its lane's queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueMove {
+    Front,
+    Back,
+    Up,
+    Down,
+}
+
+impl QueueMove {
+    pub fn parse(s: &str) -> AbResult<Self> {
+        match s {
+            "front" | "first" | "top" => Ok(QueueMove::Front),
+            "back" | "last" | "bottom" => Ok(QueueMove::Back),
+            "up" | "earlier" => Ok(QueueMove::Up),
+            "down" | "later" => Ok(QueueMove::Down),
+            _ => Err(AbError::Invalid(format!("unknown queue move '{s}' (front | back | up | down)"))),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
