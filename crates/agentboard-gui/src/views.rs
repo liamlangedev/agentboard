@@ -27,8 +27,8 @@ pub fn lane_label(s: TaskStatus) -> &'static str {
     }
 }
 
-/// Cards per lane page (blocks of 4, arrows in the lane header).
-pub const LANE_PAGE: usize = 4;
+/// Cards per lane page (blocks of 6 = 3 rows of 2, arrows in the lane header).
+pub const LANE_PAGE: usize = 6;
 
 pub fn dim_id(ui: &mut egui::Ui, id: &str) {
     copyable(ui, mono(id));
@@ -291,7 +291,7 @@ impl App {
         } else {
             // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
             let usable = avail - 14.0;
-            let per_row = 2; // half width: always rows of two
+            let per_row = 3; // half width: rows of three, 6 cards (two rows) per page
             let card_w = (usable - (per_row as f32 - 1.0) * gap) / per_row as f32;
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(avail - 8.0);
@@ -333,7 +333,7 @@ impl App {
         }
     }
 
-    /// Lane header with the block pager (4 cards per page, arrows instead of a scroll area).
+    /// Lane header with the block pager (6 cards per page, arrows instead of a scroll area).
     /// Returns the range of cards to show.
     fn lane_pager(&mut self, ui: &mut egui::Ui, status: TaskStatus, n: usize) -> (usize, usize) {
         let pages = n.div_ceil(LANE_PAGE).max(1);
