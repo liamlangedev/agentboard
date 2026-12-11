@@ -75,8 +75,8 @@ impl App {
                     }
                 }
                 (None, TaskStatus::Ready | TaskStatus::InProgress) => {
-                    if primary(ui, &it(I_PLAY, "Start Pi...")).clicked() {
-                        self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
+                    if primary(ui, &it(I_PLAY, "Start Pi")).on_hover_text("Starts right away: caged, default branch and model. Options: More").clicked() {
+                        self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
                 (None, TaskStatus::Backlog) => {
@@ -103,6 +103,10 @@ impl App {
                 self.dialog = Some(Dialog::EditTask { task_id: t.id.clone(), version: t.version, f: form_from(&t) });
             }
             ui.menu_button(RichText::new("More...").color(TEXT()), |ui| {
+                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, "Start Pi with options...")).on_hover_text("Choose branch, model, or start uncaged").clicked() {
+                    self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
+                    ui.close_menu();
+                }
                 if ui.button(it(I_FILE, "Submit a report yourself")).on_hover_text("For work done without an agent").clicked() {
                     self.dialog = Some(Dialog::SubmitReport { task_id: t.id.clone(), rtype: 2, summary: String::new(), tests: String::new(), open_items: String::new() });
                     ui.close_menu();
@@ -138,7 +142,7 @@ impl App {
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             // comfortable reading width, centered under the action row
             let full = ui.available_width();
-            let col = 760.0_f32.min(full);
+            let col = 722.0_f32.min(full);
             ui.horizontal_top(|ui| {
             ui.add_space(((full - col) / 2.0).max(0.0));
             ui.vertical(|ui| {

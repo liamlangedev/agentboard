@@ -684,7 +684,7 @@ impl App {
                 if c.open_decisions > 0 {
                     // plain text; the open question(s) show on hover
                     let tip = if c.decision_titles.is_empty() { "open decision".to_string() } else { c.decision_titles.join("\n") };
-                    ui.label(RichText::new(it(I_GAVEL, "decision")).size(11.5).color(AMBER())).on_hover_text(tip);
+                    ui.label(RichText::new(format!("{} decision", ic(I_GAVEL))).size(12.5).family(bold_family()).color(AMBER())).on_hover_text(tip);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(dim(ago(&t.status_changed_at))).on_hover_text("time of the last recorded status change");
@@ -747,17 +747,14 @@ impl App {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Start Pi on this task").clicked() {
-                        self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
+                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Start Pi on this task now (caged, defaults). Branch/model: task page > More").clicked() {
+                        self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
                 if let Some(r) = &c.run {
                     if r.status.is_active() && link_btn(ui, &it(I_TERM, "Terminal")).clicked() {
                         self.acts.push(Action::OpenTerminal(r.id.clone()));
                     }
-                }
-                if link_btn(ui, &it(I_EYE, "Open")).clicked() {
-                    self.acts.push(Action::OpenTask(t.id.clone()));
                 }
                 let mv = moves(t.status);
                 let queued = matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready);

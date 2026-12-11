@@ -131,6 +131,8 @@ pub enum Action {
     StopRun(String),
     CloseSession(String),
     PrepareStart { task_id: String, request: Option<String> },
+    /// Start Pi right away with the defaults (caged, default branch and model, terminal opens).
+    QuickStart(String),
     RejectRequest(String),
     PrepareApprove(String),
     RequestReview(String),
@@ -429,6 +431,12 @@ impl App {
                     request,
                     show_mounts: false,
                 });
+            }
+            Action::QuickStart(task_id) => {
+                let opts = StartOpts::default();
+                let preview = self.board.start_preview(&task_id, &opts).map_err(|e| e.to_string());
+                let d = Dialog::StartRun { task_id, preview, base: String::new(), model: String::new(), uncaged: false, uncaged_text: String::new(), open_terminal: true, request: None, show_mounts: false };
+                self.commit_dialog(d);
             }
             Action::RejectRequest(id) => {
                 let r = self.board.close_start_request(&self.actor(), &id, "rejected", None, "rejected in GUI");
