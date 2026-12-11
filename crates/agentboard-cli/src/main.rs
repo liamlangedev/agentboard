@@ -590,10 +590,10 @@ fn real_main(cli: Cli) -> AbResult<()> {
             let v = json!({
                 "config_file": cfg.source,
                 "data_dir": cfg.data_dir(), "database": cfg.db_path(), "runs_dir": cfg.runs_dir(),
-                "worktree_root": cfg.worktree_root(), "exports_dir": cfg.exports_dir(),
+                "worktree_root": cfg.worktree_root(), "exports_dir": cfg.exports_dir(), "projects_dir": cfg.projects_root(),
                 "effective_config_toml": cfg.to_toml(),
             });
-            emit(&ctx, v, || format!("config file:   {}\ndata dir:      {}\ndatabase:      {}\nworktrees:     {}\nexports:       {}\n\n{}", cfg.source.as_ref().map(|p| p.display().to_string()).unwrap_or_default(), cfg.data_dir().display(), cfg.db_path().display(), cfg.worktree_root().display(), cfg.exports_dir().display(), cfg.to_toml()));
+            emit(&ctx, v, || format!("config file:   {}\ndata dir:      {}\ndatabase:      {}\nworktrees:     {}\nexports:       {}\nnew projects:  {}\n\n{}", cfg.source.as_ref().map(|p| p.display().to_string()).unwrap_or_default(), cfg.data_dir().display(), cfg.db_path().display(), cfg.worktree_root().display(), cfg.exports_dir().display(), cfg.projects_root().display(), cfg.to_toml()));
             Ok(())
         }
         Cmd::Log { project, task, run, limit, offset } => {
