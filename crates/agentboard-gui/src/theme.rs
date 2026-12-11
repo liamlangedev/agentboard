@@ -314,7 +314,7 @@ pub fn run_label(s: RunStatus) -> &'static str {
     match s {
         RunStatus::Starting => "starting",
         RunStatus::Running => "working",
-        RunStatus::WaitingForUser => "idle, your turn",
+        RunStatus::WaitingForUser => "idle",
         RunStatus::Exited => "exited",
         RunStatus::Failed => "failed",
         RunStatus::Interrupted => "interrupted",

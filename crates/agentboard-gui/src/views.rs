@@ -121,11 +121,17 @@ impl App {
             });
             return;
         }
-        let card_w = (ui.available_width() - 24.0).min(300.0).max(200.0);
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for i in 0..self.summaries.len() {
+            // equal-width cards in rows (frames do not wrap on their own)
+            let gap = 6.0_f32;
+            let full = ui.available_width();
+            let per = (((full + gap) / (270.0 + gap)).floor() as usize).max(1);
+            let card_w = ((full - (per as f32 - 1.0) * gap) / per as f32 - 16.0).max(180.0);
+            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            let all: Vec<usize> = (0..self.summaries.len()).collect();
+            for row in all.chunks(per) {
+                ui.horizontal_top(|ui| {
+                for &i in row {
                     let s = &self.summaries[i];
                     let id = s.project.id.clone();
                     let (name, goal) = (s.project.name.clone(), s.project.goal.clone());
@@ -134,16 +140,22 @@ impl App {
                         ui.style_mut().interaction.selectable_labels = false;
                         ui.set_width(card_w);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(clip(&one_line(&name), 30)).size(18.0).family(bold_family()).color(CREAM()));
+                            // the name gets the width the id leaves free and is cut with an ellipsis (no overlap)
+                            let id_w = ui.fonts(|f| f.layout_no_wrap(id.clone(), egui::FontId::monospace(11.5), MUTED()).size().x);
+                            let name_w = (ui.available_width() - id_w - 10.0).max(40.0);
+                            ui.scope(|ui| {
+                                ui.set_max_width(name_w);
+                                ui.add(egui::Label::new(RichText::new(one_line(&name)).size(18.0).family(bold_family()).color(CREAM())).truncate()).on_hover_text(name.clone());
+                            });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| dim_id(ui, &id));
                         });
                         ui.label(RichText::new(if goal.trim().is_empty() { "No goal set yet".to_string() } else { clip(&one_line(&goal), 90) }).color(if goal.trim().is_empty() { MUTED() } else { GRAY() }));
                         ui.add_space(3.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.spacing_mut().item_spacing.x = 9.0;
                             stat(ui, n.0, "tasks", TEXT());
-                            stat(ui, n.1, "live agents", GREEN());
-                            stat(ui, n.2, "in review", PURPLE());
+                            stat(ui, n.1, "live", GREEN());
+                            stat(ui, n.2, "review", PURPLE());
                             stat(ui, n.3, "blocked", RED());
                         });
                         if n.4 + n.5 + n.6 > 0 {
@@ -163,7 +175,8 @@ impl App {
                         self.acts.push(Action::OpenProject(id));
                     }
                 }
-            });
+                });
+            }
         });
     }
 
