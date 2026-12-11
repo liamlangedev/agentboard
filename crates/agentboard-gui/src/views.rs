@@ -682,11 +682,9 @@ impl App {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
                 if c.open_decisions > 0 {
-                    // the open question itself, cut to the space left next to the age
-                    let q = c.decision_titles.first().map(|q| one_line(q)).unwrap_or_else(|| "decision".into());
-                    let more = if c.decision_titles.len() > 1 { format!(" (+{})", c.decision_titles.len() - 1) } else { String::new() };
-                    let tip = if c.decision_titles.is_empty() { "decision".to_string() } else { c.decision_titles.join("\n") };
-                    chip_fit(ui, &it(I_GAVEL, &format!("{q}{more}")), AMBER(), ui.available_width() - 62.0).on_hover_text(tip);
+                    // plain text; the open question(s) show on hover
+                    let tip = if c.decision_titles.is_empty() { "open decision".to_string() } else { c.decision_titles.join("\n") };
+                    ui.label(RichText::new(it(I_GAVEL, "decision")).size(11.5).color(AMBER())).on_hover_text(tip);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(dim(ago(&t.status_changed_at))).on_hover_text("time of the last recorded status change");

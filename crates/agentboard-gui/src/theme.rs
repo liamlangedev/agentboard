@@ -356,21 +356,6 @@ pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
         .response
 }
 
-/// Chip that shrinks to `max_w` and cuts its text with an ellipsis (full text on hover).
-pub fn chip_fit(ui: &mut egui::Ui, text: &str, color: Color32, max_w: f32) -> egui::Response {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            ui.set_max_width((max_w - 8.0).max(20.0));
-            no_select(ui, |ui| ui.add(egui::Label::new(RichText::new(text).size(11.5).color(color)).truncate()));
-        })
-        .response
-        .on_hover_text(text)
-}
-
 pub fn dim(text: impl Into<String>) -> RichText {
     RichText::new(text.into()).color(MUTED()).size(12.0)
 }

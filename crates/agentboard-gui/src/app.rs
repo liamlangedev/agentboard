@@ -118,11 +118,6 @@ pub fn width_class(ctx: &egui::Context) -> Width {
     if w < 700.0 { Width::Narrow } else if w < 1250.0 { Width::Medium } else { Width::Wide }
 }
 
-/// Short windows (e.g. a quarter tile, ~50% height) get a compact layout.
-pub fn short_height(ctx: &egui::Context) -> bool {
-    ctx.screen_rect().height() < 700.0
-}
-
 pub enum Action {
     Hermes(agentboard_core::hermes::HermesMode),
     SetStandingStart(bool),

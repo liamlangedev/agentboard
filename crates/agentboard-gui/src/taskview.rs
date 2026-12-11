@@ -136,7 +136,13 @@ impl App {
         });
         ui.add_space(2.0);
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(760.0); // comfortable reading width
+            // comfortable reading width, centered under the action row
+            let full = ui.available_width();
+            let col = 760.0_f32.min(full);
+            ui.horizontal_top(|ui| {
+            ui.add_space(((full - col) / 2.0).max(0.0));
+            ui.vertical(|ui| {
+            ui.set_width(col);
             // ---- open decisions: the questions waiting for you, with their full text
             for d in td.decisions.iter().filter(|d| d.status == DecisionStatus::Open) {
                 let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
@@ -312,6 +318,8 @@ impl App {
                 for e in &td.events {
                     copyable(ui, RichText::new(format!("{}  {:<14} {:<22} {}", &e.ts[..19.min(e.ts.len())], e.actor, e.kind, clip(&one_line(&e.message), 100))).small().monospace());
                 }
+            });
+            });
             });
         });
         self.td = Some(td);
