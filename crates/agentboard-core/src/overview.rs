@@ -43,6 +43,9 @@ pub struct TaskCard {
     pub run: Option<Run>,
     pub report_state: ReportState,
     pub open_decisions: usize,
+    /// Titles of the open decisions of this task (shown on the card).
+    #[serde(default)]
+    pub decision_titles: Vec<String>,
     pub blocked_dependencies: Vec<String>,
     /// Unfinished evidence items (tests not run/failed, missing report...). Only
     /// computed for tasks in review or with reports to keep the board cheap.
@@ -95,8 +98,9 @@ pub fn task_cards(board: &Board, project_id: &str) -> AbResult<Vec<TaskCard>> {
                 }
             }
         }
-        let od = open_decisions.iter().filter(|d| d.task_id.as_deref() == Some(&t.id)).count();
-        cards.push(TaskCard { task: t, run, report_state: rs, open_decisions: od, blocked_dependencies, issues, attention });
+        let decision_titles: Vec<String> = open_decisions.iter().filter(|d| d.task_id.as_deref() == Some(&t.id)).map(|d| d.title.clone()).collect();
+        let od = decision_titles.len();
+        cards.push(TaskCard { task: t, run, report_state: rs, open_decisions: od, decision_titles, blocked_dependencies, issues, attention });
     }
     Ok(cards)
 }

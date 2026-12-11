@@ -135,7 +135,25 @@ impl App {
             });
         });
         ui.add_space(2.0);
-        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(760.0); // comfortable reading width
+            // ---- open decisions: the questions waiting for you, with their full text
+            for d in td.decisions.iter().filter(|d| d.status == DecisionStatus::Open) {
+                let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(it(I_GAVEL, "Decision needed")).family(bold_family()).color(AMBER()));
+                        if ghost(ui, "Decide").clicked() {
+                            self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });
+                        }
+                    });
+                    copyable(ui, RichText::new(sanitize_display(d.title.trim())).color(CREAM()));
+                    if !d.body.trim().is_empty() {
+                        copyable(ui, sanitize_display(d.body.trim()));
+                    }
+                });
+                accent_bar(ui, resp.response.rect, AMBER());
+            }
             // ---- verification first: this is what decides about done
             let started = !td.runs.is_empty() || !td.reports.is_empty() || t.status == TaskStatus::Review;
             if t.status != TaskStatus::Done && started {
@@ -272,10 +290,10 @@ impl App {
             }
             }
             // decisions
-            if !td.decisions.is_empty() {
+            if td.decisions.iter().any(|d| d.status != DecisionStatus::Open) {
                 ui.separator();
-                caption(ui, "Decisions linked to this task");
-                for d in &td.decisions {
+                caption(ui, "Decided / superseded");
+                for d in td.decisions.iter().filter(|d| d.status != DecisionStatus::Open) {
                     ui.horizontal_wrapped(|ui| {
                         chip(ui, d.status.as_str(), if d.status == DecisionStatus::Open { AMBER() } else { GRAY() });
                         ui.label(one_line(&d.title));

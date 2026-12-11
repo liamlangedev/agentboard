@@ -122,7 +122,7 @@ impl App {
             return;
         }
         let card_w = (ui.available_width() - 24.0).min(300.0).max(200.0);
-        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for i in 0..self.summaries.len() {
@@ -250,7 +250,7 @@ impl App {
             ui.add_space(3.0);
             let lane = self.board_lane;
             let cards: Vec<&TaskCard> = cols.iter().find(|(s, _)| *s == lane).map(|(_, c)| c.clone()).unwrap_or_default();
-            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("lane_narrow").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("lane_narrow").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = gap;
                 let (lo, hi) = self.lane_pager(ui, lane, cards.len());
                 if cards.is_empty() {
@@ -270,7 +270,7 @@ impl App {
         if wide {
             // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
             let col_w = ((avail - (cols.len() as f32 - 1.0) * gap - 4.0) / cols.len() as f32).clamp(min_col, 420.0);
-            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for (status, cards) in cols.iter() {
@@ -293,11 +293,10 @@ impl App {
             });
         } else {
             // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
-            let usable = avail - 16.0;
             let per_row = 3; // half width: rows of three, 9 cards (three rows) per page
-            let card_w = (usable - (per_row as f32 - 1.0) * gap) / per_row as f32;
-            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(avail - 8.0);
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
+                let full = ui.available_width();
+                let card_w = ((full - 6.0) - (per_row as f32 - 1.0) * gap) / per_row as f32;
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for (status, cards) in cols.iter() {
                     if cards.is_empty() {
@@ -310,7 +309,7 @@ impl App {
                         continue;
                     }
                     egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
-                        ui.set_width(avail - 18.0);
+                        ui.set_width(full - 6.0);
                         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                         let (lo, hi) = self.lane_pager(ui, *status, cards.len());
                         self.lane_cards(ui, &cards[lo..hi], per_row, card_w, gap, lo);
@@ -383,7 +382,7 @@ impl App {
     }
 
     fn view_overview(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
-        egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
             let wide = ui.available_width() > 820.0;
             let section = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
                 panel_frame().show(ui, |ui| {
@@ -690,11 +689,11 @@ impl App {
                 });
             });
             // title: real content, selectable; click selects the card, double-click opens it
-            let title = ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).selectable(true).sense(egui::Sense::click()));
-            if title.double_clicked() {
-                self.acts.push(Action::OpenTask(t.id.clone()));
-            } else if title.clicked() {
-                self.sel_task = Some(t.id.clone());
+            ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).selectable(true));
+            // the open decision(s): which question is waiting for you
+            if let Some(q) = c.decision_titles.first() {
+                let more = if c.decision_titles.len() > 1 { format!(" (+{})", c.decision_titles.len() - 1) } else { String::new() };
+                ui.add(egui::Label::new(RichText::new(it(I_GAVEL, &format!("{}{more}", one_line(q)))).size(12.5).color(AMBER())).truncate().selectable(true)).on_hover_text(c.decision_titles.join("\n"));
             }
             // agent / run line: technical status + cage + report
             ui.horizontal_wrapped(|ui| {
@@ -736,8 +735,16 @@ impl App {
                 one(ui, format!("{} open evidence issue(s)", c.issues.len()), AMBER());
             }
             // actions: contextual ones inline, moves in a menu
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
+            let row = ui.horizontal(|ui| {
+                // text-style buttons: no border or fill, flush with the card text
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = egui::vec2(0.0, 1.0);
+                let wd = &mut ui.visuals_mut().widgets;
+                for w in [&mut wd.inactive, &mut wd.open] {
+                    w.bg_stroke = egui::Stroke::NONE;
+                    w.weak_bg_fill = Color32::TRANSPARENT;
+                    w.bg_fill = Color32::TRANSPARENT;
+                }
                 let active = c.run.as_ref().map(|r| r.status.is_active()).unwrap_or(false);
                 if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Hermes")).on_hover_text("Define this idea with Hermes").clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
@@ -777,7 +784,16 @@ impl App {
                     });
                 }
             });
+            ui.rect_contains_pointer(row.response.rect)
         });
+        // the whole card is the click target: click selects, double-click opens (buttons keep their own clicks)
+        if !resp.inner && ui.rect_contains_pointer(resp.response.rect) {
+            if ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+                self.acts.push(Action::OpenTask(t.id.clone()));
+            } else if ui.input(|i| i.pointer.primary_clicked()) {
+                self.sel_task = Some(t.id.clone());
+            }
+        }
         if let Some(a) = accent {
             accent_bar(ui, resp.response.rect, a);
         }
@@ -795,7 +811,7 @@ impl App {
         ui.add_space(3.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
-        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             for r in &reqs {
                 let title = self.board.get_task(&r.task_id).map(|t| t.title).unwrap_or_default();
                 banner(ui, AMBER(), |ui| {
@@ -980,7 +996,7 @@ impl App {
         });
         ui.label(dim("Read-only checks. AgentBoard never changes system security settings for you."));
         ui.add_space(3.0);
-        egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             panel_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 caption(ui, "Locations");
