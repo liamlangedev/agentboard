@@ -418,10 +418,11 @@ pub fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), egui::vec2(5.0, 5.0)), egui::CornerRadius::same(1), color);
 }
 
-/// Flat colored strip on the left edge of a frame (inside the border).
+/// Thin flat colored strip near the left edge of a frame, inset from top and bottom.
 pub fn accent_bar(ui: &egui::Ui, rect: egui::Rect, color: Color32) {
-    let bar = egui::Rect::from_min_max(egui::pos2(rect.min.x + 1.0, rect.min.y + 1.0), egui::pos2(rect.min.x + 4.0, rect.max.y - 1.0));
-    ui.painter().rect_filled(bar, egui::CornerRadius::same(1), color);
+    let inset = 4.0_f32.min(rect.height() / 4.0);
+    let bar = egui::Rect::from_min_max(egui::pos2(rect.min.x + 3.0, rect.min.y + inset), egui::pos2(rect.min.x + 5.0, rect.max.y - inset));
+    ui.painter().rect_filled(bar, egui::CornerRadius::ZERO, color);
 }
 
 pub fn stat(ui: &mut egui::Ui, value: usize, label: &str, color: Color32) {

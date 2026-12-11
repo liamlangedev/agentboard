@@ -768,11 +768,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let active = c.run.as_ref().map(|r| r.status.is_active()).unwrap_or(false);
-                if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Define with Hermes")).clicked() {
+                if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Hermes")).on_hover_text("Define this idea with Hermes").clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Start Pi")).clicked() {
+                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Start Pi on this task").clicked() {
                         self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
                     }
                 }
