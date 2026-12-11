@@ -179,7 +179,9 @@ impl App {
             });
             return;
         };
-        self.board_header(ui, &pd);
+        // One slim row: tabs on the left, project menu + new task on the right.
+        // Name, id, goal, repos and architecture live in the Overview tab (name also in the top bar).
+        let narrow = width_class(ui.ctx()) == Width::Narrow;
         ui.horizontal(|ui| {
             for (i, label) in [(0u8, it(I_BOARD, "Board")), (1u8, it(I_EYE, "Overview"))] {
                 if tab(ui, &label, self.proj_tab == i).clicked() {
@@ -187,6 +189,12 @@ impl App {
                 }
                 ui.add_space(6.0);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary(ui, &it(I_PLUS, if narrow { "Task" } else { "New task" })).on_hover_text("New task (N)").clicked() {
+                    self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
+                }
+                self.project_menu(ui, &pd);
+            });
         });
         ui.add_space(5.0);
         if self.proj_tab == 1 {
@@ -283,8 +291,7 @@ impl App {
         } else {
             // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
             let usable = avail - 14.0;
-            let raw = ((usable + gap) / (205.0 + gap)).floor() as usize;
-            let per_row = if raw >= 4 { 4 } else if raw >= 2 { 2 } else { 1 };
+            let per_row = 2; // half width: always rows of two
             let card_w = (usable - (per_row as f32 - 1.0) * gap) / per_row as f32;
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(avail - 8.0);
@@ -471,51 +478,6 @@ impl App {
                 });
             });
         });
-    }
-
-    fn board_header(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
-        let narrow = width_class(ui.ctx()) == Width::Narrow;
-        let short = short_height(ui.ctx());
-        let pid = pd.project.id.clone();
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, &it(I_PLUS, if narrow { "Task" } else { "New task" })).on_hover_text("New task (N)").clicked() {
-                    self.dialog = Some(Dialog::NewTask { project: pid.clone(), f: TaskForm::default() });
-                }
-                self.project_menu(ui, pd);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new(one_line(&pd.project.name)).size(if narrow { 22.0 } else if short { 20.0 } else { 26.0 }).family(bold_family()).color(CREAM()));
-                    if !narrow && !short {
-                        dim_id(ui, &pd.project.id);
-                    }
-                    let goal = one_line(&pd.project.goal);
-                    if goal.trim().is_empty() {
-                        ui.add(egui::Label::new(dim("No goal set. Use Project > Edit.")).truncate());
-                    } else {
-                        ui.add(egui::Label::new(RichText::new(goal).color(GRAY())).truncate().selectable(true)).on_hover_text(pd.project.goal.clone());
-                    }
-                });
-            });
-        });
-        // where the work happens (paths on hover); only shown when something is registered
-        if !short && (!pd.repos.is_empty() || !pd.folders.is_empty()) {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for r in &pd.repos {
-                    let exists = std::path::Path::new(&r.path).exists();
-                    ui.label(RichText::new(it(I_BRANCH, &r.label)).size(12.5).color(if exists { MUTED() } else { RED() })).on_hover_text(r.path.clone());
-                }
-                for f in &pd.folders {
-                    let name = std::path::Path::new(&f.path).file_name().and_then(|s| s.to_str()).unwrap_or("folder");
-                    ui.label(RichText::new(it(I_FOLDER, name)).size(12.5).color(MUTED())).on_hover_text(f.path.clone());
-                }
-            });
-        }
-        if !pd.project.architecture.trim().is_empty() && !short && !narrow {
-            egui::CollapsingHeader::new(RichText::new("Architecture").color(MUTED()).size(12.5)).show(ui, |ui| {
-                copyable(ui, pd.project.architecture.clone());
-            });
-        }
     }
 
     fn project_menu(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
