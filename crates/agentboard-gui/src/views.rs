@@ -682,7 +682,11 @@ impl App {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
                 if c.open_decisions > 0 {
-                    chip(ui, &it(I_GAVEL, "decision"), AMBER());
+                    // the open question itself, cut to the space left next to the age
+                    let q = c.decision_titles.first().map(|q| one_line(q)).unwrap_or_else(|| "decision".into());
+                    let more = if c.decision_titles.len() > 1 { format!(" (+{})", c.decision_titles.len() - 1) } else { String::new() };
+                    let tip = if c.decision_titles.is_empty() { "decision".to_string() } else { c.decision_titles.join("\n") };
+                    chip_fit(ui, &it(I_GAVEL, &format!("{q}{more}")), AMBER(), ui.available_width() - 62.0).on_hover_text(tip);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(dim(ago(&t.status_changed_at))).on_hover_text("time of the last recorded status change");
@@ -690,11 +694,6 @@ impl App {
             });
             // title: real content, selectable; click selects the card, double-click opens it
             ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).selectable(true));
-            // the open decision(s): which question is waiting for you
-            if let Some(q) = c.decision_titles.first() {
-                let more = if c.decision_titles.len() > 1 { format!(" (+{})", c.decision_titles.len() - 1) } else { String::new() };
-                ui.add(egui::Label::new(RichText::new(it(I_GAVEL, &format!("{}{more}", one_line(q)))).size(12.5).color(AMBER())).truncate().selectable(true)).on_hover_text(c.decision_titles.join("\n"));
-            }
             // agent / run line: technical status + cage + report
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 1.0);
