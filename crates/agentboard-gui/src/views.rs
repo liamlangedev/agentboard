@@ -4,7 +4,7 @@ use crate::theme::*;
 use agentboard_core::model::*;
 use agentboard_core::overview::{ReportState, TaskCard};
 use agentboard_core::util::{ago, clip, one_line};
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{self, Align, Color32, Layout, RichText};
 
 pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
     match s {
@@ -157,7 +157,7 @@ impl App {
                     }));
                     let r = ui.interact(resp.response.rect, egui::Id::new(("proj", &id)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
-                        ui.painter().rect_stroke(resp.response.rect, egui::CornerRadius::ZERO, egui::Stroke::new(2.0_f32, ACCENT()), egui::StrokeKind::Inside);
+                        ui.painter().rect_filled(resp.response.rect, egui::CornerRadius::ZERO, Color32::from_white_alpha(10));
                     }
                     if r.clicked() {
                         self.acts.push(Action::OpenProject(id));
@@ -276,7 +276,7 @@ impl App {
                     for (status, cards) in cols.iter() {
                         ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
                             ui.set_width(col_w);
-                            egui::Frame::new().fill(LANE()).stroke(egui::Stroke::new(2.0_f32, mix(LANE(), BORDER(), 0.5))).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                            egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
                                 ui.set_width(col_w - 10.0);
                                 ui.set_min_height((height - 12.0).max(0.0));
                                 ui.spacing_mut().item_spacing.y = gap;
@@ -309,7 +309,7 @@ impl App {
                         });
                         continue;
                     }
-                    egui::Frame::new().fill(LANE()).stroke(egui::Stroke::new(2.0_f32, mix(LANE(), BORDER(), 0.5))).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                    egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::ZERO).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
                         ui.set_width(avail - 18.0);
                         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                         let (lo, hi) = self.lane_pager(ui, *status, cards.len());
@@ -654,16 +654,16 @@ impl App {
     fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard, rank: usize) {
         let t = &c.task;
         let selected = self.sel_task.as_deref() == Some(&t.id);
-        let mut frame = card_frame();
-        if selected {
-            frame = frame.fill(CARD_HOVER()).stroke(egui::Stroke::new(2.0_f32, ACCENT()));
-        }
-        // accent = the most important signal on the card
+        let idle_queue = matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready);
+        // idle queue cards: lighter background instead of a bar; selection = lighter still (no outline)
+        let frame = card_frame().fill(if selected { mix(CARD_HOVER(), TEXT(), 0.14) } else if idle_queue { CARD_QUEUE() } else { CARD() });
+        // left bar = the most important signal on the card (none for plain idle queue cards)
         let accent = match (&c.run, t.status) {
-            (_, TaskStatus::Blocked) => RED(),
-            (Some(r), _) if r.status.is_active() || matches!(r.status, RunStatus::Failed | RunStatus::Interrupted) => run_color(r.status),
-            _ if c.report_state == ReportState::Missing => RED(),
-            _ => task_color(t.status),
+            (_, TaskStatus::Blocked) => Some(RED()),
+            (Some(r), _) if r.status.is_active() || matches!(r.status, RunStatus::Failed | RunStatus::Interrupted) => Some(run_color(r.status)),
+            _ if c.report_state == ReportState::Missing => Some(RED()),
+            _ if idle_queue => None,
+            _ => Some(task_color(t.status)),
         };
         let resp = frame.show(ui, |ui| {
             ui.style_mut().interaction.selectable_labels = false; // chrome on cards is clickable; real content opts in below
@@ -778,7 +778,9 @@ impl App {
                 }
             });
         });
-        accent_bar(ui, resp.response.rect, accent);
+        if let Some(a) = accent {
+            accent_bar(ui, resp.response.rect, a);
+        }
     }
 
     // ---------------------------------------------------------------- agents

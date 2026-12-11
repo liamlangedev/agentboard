@@ -140,7 +140,7 @@ impl App {
             let started = !td.runs.is_empty() || !td.reports.is_empty() || t.status == TaskStatus::Review;
             if t.status != TaskStatus::Done && started {
                 let col = if td.issues.is_empty() { GREEN() } else { AMBER() };
-                let resp = panel_frame().show(ui, |ui| {
+                let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(it(I_EYE, "Before you approve")).family(bold_family()).color(col));
                     if td.issues.is_empty() {
