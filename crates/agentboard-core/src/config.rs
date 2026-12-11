@@ -30,7 +30,7 @@ pub struct PathsConfig {
     pub data_dir: Option<PathBuf>,
     /// Defaults to <data_dir>/worktrees.
     pub worktree_dir: Option<PathBuf>,
-    /// Where new project folders are created (Hermes asks first). Defaults to ~/Projekte/agentboard.
+    /// Where new project folders are created (Hermes asks first). Defaults to ~/Agentboard.
     pub projects_dir: Option<PathBuf>,
     /// Refuse to create worktrees / run dirs when less space is free.
     pub min_free_mb: u64,
@@ -282,7 +282,7 @@ impl Config {
     }
     /// Parent folder for new project folders; never the bare home directory.
     pub fn projects_root(&self) -> PathBuf {
-        self.paths.projects_dir.clone().unwrap_or_else(|| home().join("Projekte").join("agentboard"))
+        self.paths.projects_dir.clone().unwrap_or_else(|| home().join("Agentboard"))
     }
 
     pub fn exports_dir(&self) -> PathBuf {

@@ -43,7 +43,7 @@ do not skip ahead; ask one or two questions at a time and keep each answer short
 4. **Only after the user agrees**, create things on the board: `project create`, register the repo/folder
    (`project add-repo` needs an existing repo with a commit; for a brand-new folder ask first before
    creating it or running `git init`; new folders go in the projects dir shown by `agentboard config`
-   ("new projects", default ~/Projekte/agentboard/<short-name>), never directly in the home folder and never
+   ("new projects", default ~/Agentboard/<short-name>), never directly in the home folder and never
    in ~/Schreibtisch), write goal and architecture (`project update`), record open questions
    (`decision add`), create all tasks as ideas, add dependencies.
 5. **Define the first tasks together** (see below), mark them ready, and request runs for those that can
