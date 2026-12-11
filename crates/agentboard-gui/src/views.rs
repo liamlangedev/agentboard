@@ -699,9 +699,8 @@ impl App {
                     Some(r) => {
                         dot(ui, run_color(r.status));
                         ui.label(RichText::new(format!("Pi: {}", run_label(r.status))).size(12.5).color(run_color(r.status)));
-                        if r.caged {
-                            ui.label(RichText::new(it(I_LOCK, "caged")).size(12.0).color(GRAY())).on_hover_text("caged run");
-                        } else {
+                        // caged is the normal case and not shown; only an UNCAGED run is marked
+                        if !r.caged {
                             chip(ui, &it(I_UNLOCK, "UNCAGED"), RED()).on_hover_text("UNCAGED run: Pi is not isolated");
                         }
                     }
