@@ -33,7 +33,7 @@ impl App {
         self.keyboard(ctx);
 
         egui::TopBottomPanel::top("top")
-            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(if app::short_height(ctx) { egui::Margin { left: 14, right: 14, top: 7, bottom: 7 } } else { egui::Margin { left: 16, right: 16, top: 12, bottom: 12 } }).stroke(egui::Stroke::NONE))
+            .frame(egui::Frame::new().fill(theme::PANEL()).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 3 }).stroke(egui::Stroke::NONE))
             .show(ctx, |ui| {
                 self.top_bar(ui);
             });
@@ -42,7 +42,7 @@ impl App {
         let mut dismiss = false;
         if let Some(t) = &self.toast {
             egui::TopBottomPanel::bottom("toast")
-                .frame(egui::Frame::new().fill(theme::BG()).inner_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 10 }))
+                .frame(egui::Frame::new().fill(theme::BG()).inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 5 }))
                 .show(ctx, |ui| {
                     let col = if t.error { theme::RED() } else { theme::GREEN() };
                     theme::banner(ui, col, |ui| {
@@ -59,7 +59,7 @@ impl App {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(if app::short_height(ctx) { egui::Margin { left: 14, right: 14, top: 6, bottom: 8 } } else { egui::Margin { left: 20, right: 20, top: 10, bottom: 12 } }))
+            .frame(egui::Frame::new().fill(theme::BG()).inner_margin(egui::Margin { left: 8, right: 8, top: 5, bottom: 5 }))
             .show(ctx, |ui| match self.view {
             View::Projects => self.view_projects(ui),
             View::Board => self.view_board(ui),
@@ -79,7 +79,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|agents|settings|task:<id>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -92,6 +92,10 @@ impl App {
                     "projects" => {}
                     s if s.starts_with("task:") => self.acts.push(Action::OpenTask(s[5..].to_string())),
                     s if s.starts_with("board:") => self.acts.push(Action::OpenProject(s[6..].to_string())),
+                    s if s.starts_with("overview:") => {
+                        self.proj_tab = 1;
+                        self.acts.push(Action::OpenProject(s[9..].to_string()));
+                    }
                     _ => {}
                 }
             }
@@ -111,6 +115,11 @@ impl App {
                         ["newtask", p, title] => {
                             let d = Dialog::NewTask { project: p.to_string(), f: TaskForm { title: title.to_string(), ..Default::default() } };
                             self.commit_dialog(d);
+                        }
+                        ["page", lane, n] => {
+                            if let (Ok(st), Ok(n)) = (agentboard_core::model::TaskStatus::parse(lane), n.parse::<usize>()) {
+                                self.lane_page.insert(st.as_str(), n);
+                            }
                         }
                         ["help"] => self.dialog = Some(Dialog::Help),
                         ["start", id] => self.acts.push(Action::PrepareStart { task_id: id.to_string(), request: None }),

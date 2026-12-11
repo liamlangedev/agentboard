@@ -17,7 +17,7 @@ fn multiline(ui: &mut egui::Ui, label: &str, text: &mut String, rows: usize) {
 
 fn buttons(ui: &mut egui::Ui, ok_label: &str, enabled: bool) -> Outcome {
     let mut out = Outcome::Keep;
-    ui.add_space(6.0);
+    ui.add_space(3.0);
     ui.horizontal(|ui| {
         if ui.add_enabled(enabled, egui::Button::new(RichText::new(ok_label).strong())).clicked() {
             out = Outcome::Commit;
@@ -98,8 +98,8 @@ impl App {
             .resizable(true)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(620.0_f32.min(ctx.screen_rect().width() - 32.0))
-            .max_height(ctx.screen_rect().height() * 0.9)
+            .default_width(560.0_f32.min(ctx.screen_rect().width() - 16.0))
+            .max_height(ctx.screen_rect().height() - 16.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([true, true]).show(ui, |ui| match &mut d {
                     Dialog::NewProject { name, desc, goal } => {
@@ -337,13 +337,13 @@ impl App {
                         }
                     }
                     Dialog::Help => {
-                        let h = |ui: &mut egui::Ui, t: &str| { ui.add_space(8.0); ui.label(RichText::new(t).size(15.5).color(CREAM())); };
+                        let h = |ui: &mut egui::Ui, t: &str| { ui.add_space(3.0); ui.label(RichText::new(t).size(15.5).color(CREAM())); };
                         h(ui, "What is this?");
                         ui.label("A task board for working with AI coding agents (Pi) without losing control. You create tasks, Pi works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
                         h(ui, "The lanes");
-                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; Hermes can help you define an idea, or you fill it in via Edit.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.");
+                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; Hermes can help you define an idea, or you fill it in via Edit.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 4 cards shows 4 at a time: use the arrows in its header.");
                         h(ui, "What the labels on a card mean");
-                        ui.label("Pi: working = Pi is busy right now.\nPi: idle, your turn = Pi answered and waits for your next message in its terminal.\nPi: exited = the Pi program ended normally (this does not mean the task is finished).\nPi: interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = Pi sent its final report (a claim, not proof).\nended without report = Pi stopped before reporting: check manually.\nlock icon = Pi runs isolated (cage).");
+                        ui.label("Pi: working = Pi is busy right now.\nPi: idle, your turn = Pi answered and waits for your next message in its terminal.\nPi: exited = the Pi program ended normally (this does not mean the task is finished).\nPi: interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = Pi sent its final report (a claim, not proof).\nended without report = Pi stopped before reporting: check manually.\ncaged = Pi runs isolated; red UNCAGED = no isolation at all.");
                         h(ui, "Same file / merge conflict");
                         ui.label("Each Pi works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
                         h(ui, "Sessions keep running");
@@ -355,7 +355,7 @@ impl App {
                                 ui.label(v);
                             });
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         if primary(ui, "Got it").clicked() {
                             outcome = Outcome::Cancel;
                         }
