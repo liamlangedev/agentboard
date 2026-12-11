@@ -11,6 +11,7 @@ use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
 use crate::model::*;
 use crate::procinfo;
+use crate::tmux;
 use crate::util::now;
 use rusqlite::params;
 use serde_json::json;
@@ -32,7 +33,7 @@ fn banner(run: &Run, plan: &CagePlan, task: &Task) {
     if let Some(b) = &run.branch {
         println!("branch:    {}  (base {})", b, run.base_commit.clone().unwrap_or_default());
     }
-    println!("detach with Ctrl-b d; the run keeps going. Closing the window does not stop Pi.");
+    println!("closing this window ends Pi when it is idle; while it is working it keeps running. Detach with Ctrl-b d.");
     println!();
 }
 
@@ -132,6 +133,11 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     })?;
 
     let mut forwarded = false;
+    // Closing the last terminal window of an IDLE run ends it (a working Pi keeps going).
+    // Only after a window was attached at least once, so headless runs are left alone.
+    let mut had_client = false;
+    let mut idle_unattended: Option<Instant> = None;
+    let mut auto_closed = false;
     let mut last_ingest = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -148,6 +154,23 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             if let Ok(r) = board.get_run(run_id) {
                 let _ = board.ingest_run_output(&r);
             }
+            let attached = tmux::client_count(&board.cfg, &run.tmux_session);
+            if attached.map(|n| n > 0).unwrap_or(false) {
+                had_client = true;
+                idle_unattended = None;
+            } else if had_client && attached == Some(0) && !forwarded {
+                let idle = board.get_run(run_id).map(|r| r.status == RunStatus::WaitingForUser).unwrap_or(false);
+                if idle {
+                    let since = *idle_unattended.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(3) {
+                        auto_closed = true;
+                        forwarded = true;
+                        unsafe { libc::kill(child_pid as i32, libc::SIGTERM) };
+                    }
+                } else {
+                    idle_unattended = None;
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     };
@@ -156,6 +179,7 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
         let _ = board.ingest_run_output(&r);
     }
     let (new_status, note) = match (status.code(), status.signal()) {
+        _ if auto_closed => (RunStatus::Exited, "closed together with its window while idle (nothing was running)".to_string()),
         (Some(0), _) => (RunStatus::Exited, "Pi exited with code 0 (process success only; says nothing about task completion)".to_string()),
         (Some(c), _) => (RunStatus::Failed, format!("Pi exited with code {c}")),
         (None, Some(s)) if forwarded => {
@@ -188,6 +212,11 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             json!({"status": new_status.as_str(), "exit_code": status.code(), "final_report": has_final, "status_applied": n > 0}),
         )
     })?;
+    if auto_closed {
+        // nobody is looking: remove the session instead of leaving a dead window behind
+        let _ = tmux::kill_session(&board.cfg, &run.tmux_session);
+        return Ok(0);
+    }
     println!();
     println!("\x1b[1m── run ended: {new_status} ──\x1b[0m {note}");
     if has_final {

@@ -112,6 +112,14 @@ pub fn pane_info(cfg: &Config, name: &str) -> Option<PaneInfo> {
     })
 }
 
+/// Number of terminal windows (tmux clients) attached to the session; `None` if tmux cannot say.
+pub fn client_count(cfg: &Config, name: &str) -> Option<usize> {
+    let mut c = base(cfg);
+    c.args(["list-clients", "-t", &format!("={name}"), "-F", "#{client_name}"]);
+    let out = c.output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).count())
+}
+
 pub fn kill_session(cfg: &Config, name: &str) -> AbResult<()> {
     let mut c = base(cfg);
     c.args(["kill-session", "-t", &format!("={name}")]);

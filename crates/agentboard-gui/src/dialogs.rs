@@ -346,8 +346,8 @@ impl App {
                         ui.label("Pi: working = Pi is busy right now.\nPi: idle, your turn = Pi answered and waits for your next message in its terminal.\nPi: exited = the Pi program ended normally (this does not mean the task is finished).\nPi: interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = Pi sent its final report (a claim, not proof).\nended without report = Pi stopped before reporting: check manually.\ncaged = Pi runs isolated; red UNCAGED = no isolation at all.");
                         h(ui, "Same file / merge conflict");
                         ui.label("Each Pi works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
-                        h(ui, "Sessions keep running");
-                        ui.label("A Pi keeps running when you close its terminal window or this app. Open Pi sessions are listed under Agents; \"...\" > Stop run ends one. Idle sessions cost nothing.");
+                        h(ui, "Closing the window");
+                        ui.label("Closing the terminal window of an idle Pi (waiting for your message) ends it. A Pi that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
                         h(ui, "Keyboard");
                         for (k, v) in [("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"), ("Arrows + Enter", "select / open a card"), ("Esc", "close dialog / back")] {
                             ui.horizontal(|ui| {

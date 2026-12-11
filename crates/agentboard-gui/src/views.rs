@@ -800,7 +800,7 @@ impl App {
                 ui.checkbox(&mut self.show_done, "Show ended runs");
             });
         });
-        ui.label(dim("One entry per Pi session. Closing its terminal window does NOT stop it: use \"...\" > Stop run. Idle sessions cost nothing."));
+        ui.label(dim("One entry per Pi session. Closing its terminal window ends an idle Pi; a working Pi keeps running. Stop by hand: \"...\" > Stop run."));
         ui.add_space(3.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
