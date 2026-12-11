@@ -13,16 +13,6 @@ fn section(ui: &mut egui::Ui, title: &str, text: &str) {
     copyable(ui, sanitize_display(text.trim()));
 }
 
-#[allow(dead_code)]
-fn section_old(ui: &mut egui::Ui, title: &str, text: &str) {
-    if text.trim().is_empty() {
-        return;
-    }
-    ui.label(RichText::new(title).size(15.0).strong().color(egui::Color32::from_rgb(251, 241, 199)));
-    ui.label(sanitize_display(text.trim()));
-    ui.add_space(4.0);
-}
-
 fn form_from(t: &Task) -> TaskForm {
     TaskForm {
         title: t.title.clone(),
@@ -77,7 +67,6 @@ impl App {
             banner(ui, RED(), |ui| ui.label(RichText::new(it(I_BAN, &format!("Blocked: {}", one_line(&t.blocked_reason)))).color(RED())));
         }
         // ---- actions: one contextual primary, a few ghosts, the rest in "More"
-        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             match (&active_run, t.status) {
                 (Some(r), _) => {
@@ -145,7 +134,7 @@ impl App {
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             // ---- verification first: this is what decides about done
             let started = !td.runs.is_empty() || !td.reports.is_empty() || t.status == TaskStatus::Review;
@@ -162,7 +151,6 @@ impl App {
                         }
                     }
                     if let Some(i) = &td.integration {
-                        ui.add_space(2.0);
                         copyable(ui, RichText::new(it(I_BRANCH, i)).size(13.0).color(ORANGE()));
                     }
                 });
@@ -312,12 +300,12 @@ impl App {
     }
 
     fn task_run_ui(&mut self, ui: &mut egui::Ui, r: &Run, td: &crate::state::TaskData) {
-        panel_frame().inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        panel_frame().inner_margin(egui::Margin::same(5)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 chip(ui, run_label(r.status), run_color(r.status));
                 if r.caged { chip(ui, "cage ACTIVE", GREEN()); } else { chip(ui, "NO CAGE", RED()); }
-                ui.label(RichText::new(&r.id).monospace());
+                copyable(ui, RichText::new(&r.id).monospace());
                 ui.label(dim(format!("created {} by {}", ago(&r.created_at), r.created_by)));
             });
             let has_final = td.reports.iter().any(|x| x.run_id.as_deref() == Some(&r.id) && x.valid && x.body.as_ref().map(|b| b.report_type == ReportType::Final).unwrap_or(false));

@@ -27,6 +27,9 @@ pub fn lane_label(s: TaskStatus) -> &'static str {
     }
 }
 
+/// Cards per lane page (blocks of 9 = 3 rows of 3, arrows in the lane header).
+pub const LANE_PAGE: usize = 9;
+
 pub fn dim_id(ui: &mut egui::Ui, id: &str) {
     copyable(ui, mono(id));
 }
@@ -39,9 +42,8 @@ impl App {
         let narrow = width_class(ui.ctx()) == Width::Narrow;
         let compact = width_class(ui.ctx()) != Width::Wide;
         ui.horizontal(|ui| {
-            ui.add_space(4.0);
             brand_mark(ui);
-            ui.add_space(if narrow { 12.0 } else { 28.0 });
+            ui.add_space(if narrow { 4.0 } else { 10.0 });
             let pname = self.pd.as_ref().map(|p| clip(&one_line(&p.project.name), 22));
             let tabs = [
                 (View::Projects, it(I_PROJECTS, "Projects")),
@@ -55,10 +57,9 @@ impl App {
                 if tab(ui, &shown, active).on_hover_text(label.split("   ").last().unwrap_or("")).clicked() {
                     self.acts.push(Action::Go(if v == View::Board && self.project_id.is_none() { View::Projects } else { v }));
                 }
-                ui.add_space(if narrow { 10.0 } else { 14.0 });
+                ui.add_space(if narrow { 4.0 } else { 8.0 });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(4.0);
                 if compact {
                     if link_btn(ui, ic(I_HELP)).on_hover_text("How AgentBoard works (?)").clicked() {
                         self.dialog = Some(Dialog::Help);
@@ -96,59 +97,57 @@ impl App {
 
     // -------------------------------------------------------------- projects
     pub fn view_projects(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| page_header(ui, "Projects", ""));
+        ui.horizontal(|ui| {
+            page_header(ui, "Projects", "");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(4.0);
         if let Some(e) = &self.load_error {
             banner(ui, RED(), |ui| ui.label(format!("Could not read the board: {e}")));
         }
         if self.summaries.is_empty() {
-            ui.add_space(60.0);
+            ui.add_space(24.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No projects yet").size(22.0).color(CREAM()));
                 ui.label(RichText::new("Tell Hermes your idea. He plans it with you and sets up everything.").color(MUTED()));
-                ui.add_space(12.0);
+                ui.add_space(6.0);
                 if primary(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
                 }
             });
             return;
         }
-        let card_w = (ui.available_width() - 40.0).min(380.0).max(240.0);
+        let card_w = (ui.available_width() - 24.0).min(300.0).max(200.0);
         egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for i in 0..self.summaries.len() {
                     let s = &self.summaries[i];
                     let id = s.project.id.clone();
                     let (name, goal) = (s.project.name.clone(), s.project.goal.clone());
                     let n = (s.n_tasks, s.n_active_runs, s.n_review, s.n_blocked, s.n_open_decisions, s.n_pending_requests, s.n_unknown_runs);
-                    let resp = card_frame().inner_margin(egui::Margin::same(18)).show(ui, |ui| ui.vertical(|ui| {
+                    let resp = card_frame().inner_margin(egui::Margin::same(8)).show(ui, |ui| ui.vertical(|ui| {
                         ui.style_mut().interaction.selectable_labels = false;
                         ui.set_width(card_w);
-                        ui.set_min_height(192.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(clip(&one_line(&name), 30)).size(18.0).family(bold_family()).color(CREAM()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| dim_id(ui, &id));
                         });
                         ui.label(RichText::new(if goal.trim().is_empty() { "No goal set yet".to_string() } else { clip(&one_line(&goal), 90) }).color(if goal.trim().is_empty() { MUTED() } else { GRAY() }));
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 26.0;
+                        ui.add_space(3.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
                             stat(ui, n.0, "tasks", TEXT());
                             stat(ui, n.1, "live agents", GREEN());
                             stat(ui, n.2, "in review", PURPLE());
                             stat(ui, n.3, "blocked", RED());
                         });
                         if n.4 + n.5 + n.6 > 0 {
-                            ui.add_space(6.0);
+                            ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
                                 if n.5 > 0 { chip(ui, &format!("{} start request(s) waiting", n.5), AMBER()); }
                                 if n.4 > 0 { chip(ui, &format!("{} decision(s) open", n.4), AMBER()); }
@@ -158,7 +157,7 @@ impl App {
                     }));
                     let r = ui.interact(resp.response.rect, egui::Id::new(("proj", &id)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
-                        ui.painter().rect_stroke(resp.response.rect, egui::CornerRadius::same(10), egui::Stroke::new(1.0_f32, ACCENT()), egui::StrokeKind::Inside);
+                        ui.painter().rect_stroke(resp.response.rect, egui::CornerRadius::same(3), egui::Stroke::new(1.0_f32, ACCENT()), egui::StrokeKind::Inside);
                     }
                     if r.clicked() {
                         self.acts.push(Action::OpenProject(id));
@@ -171,7 +170,7 @@ impl App {
     // ----------------------------------------------------------------- board
     pub fn view_board(&mut self, ui: &mut egui::Ui) {
         let Some(pd) = self.pd.take() else {
-            ui.add_space(40.0);
+            ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No project selected").size(18.0));
                 if primary(ui, "Choose a project").clicked() {
@@ -180,30 +179,30 @@ impl App {
             });
             return;
         };
-        ui.add_space(8.0);
-        self.board_header(ui, &pd);
-        ui.add_space(4.0);
+        // One slim row: tabs on the left, project menu + new task on the right.
+        // Name, id, goal, repos and architecture live in the Overview tab (name also in the top bar).
+        let narrow = width_class(ui.ctx()) == Width::Narrow;
         ui.horizontal(|ui| {
             for (i, label) in [(0u8, it(I_BOARD, "Board")), (1u8, it(I_EYE, "Overview"))] {
                 if tab(ui, &label, self.proj_tab == i).clicked() {
                     self.proj_tab = i;
                 }
-                ui.add_space(12.0);
+                ui.add_space(6.0);
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary(ui, &it(I_PLUS, if narrow { "Task" } else { "New task" })).on_hover_text("New task (N)").clicked() {
+                    self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
+                }
+                self.project_menu(ui, &pd);
+            });
         });
-        ui.add_space(8.0);
+        ui.add_space(5.0);
         if self.proj_tab == 1 {
             self.view_overview(ui, &pd);
             self.pd = Some(pd);
             return;
         }
         self.board_attention(ui, &pd);
-        // Kanban columns
-        if (self.card_h_next - self.card_h).abs() > 0.5 && self.card_h_next > 0.0 {
-            self.card_h = self.card_h_next;
-            ui.ctx().request_repaint();
-        }
-        self.card_h_next = 0.0;
         let needs_you = |c: &TaskCard| -> u8 {
             match c.run.as_ref().map(|r| r.status) {
                 Some(RunStatus::WaitingForUser) => 3,
@@ -224,7 +223,7 @@ impl App {
             cols.push((lane, v));
         }
         self.handle_board_keys(&cols);
-        ui.add_space(4.0);
+        let gap = 6.0_f32;
         if width_class(ui.ctx()) == Width::Narrow {
             if let Some(sel) = &self.sel_task {
                 if let Some((s, _)) = cols.iter().find(|(_, cs)| cs.iter().any(|c| &c.task.id == sel)) {
@@ -232,60 +231,58 @@ impl App {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
                 for (status, cards) in &cols {
                     let on = self.board_lane == *status;
-                    let text = RichText::new(format!("{}  {}", lane_label(*status), cards.len())).size(12.5).color(if on { BG() } else { task_color(*status) });
+                    let text = RichText::new(format!("{} {}", lane_label(*status), cards.len())).size(12.5).color(if on { BG() } else { task_color(*status) });
                     let b = egui::Button::new(text)
                         .fill(if on { task_color(*status) } else { LANE() })
                         .stroke(egui::Stroke::new(1.0_f32, if on { task_color(*status) } else { BORDER() }))
-                        .corner_radius(egui::CornerRadius::same(16));
+                        .corner_radius(egui::CornerRadius::same(2));
                     if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.board_lane = *status;
                     }
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(3.0);
             let lane = self.board_lane;
             let cards: Vec<&TaskCard> = cols.iter().find(|(s, _)| *s == lane).map(|(_, c)| c.clone()).unwrap_or_default();
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("lane_narrow").auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.spacing_mut().item_spacing.y = gap;
+                let (lo, hi) = self.lane_pager(ui, lane, cards.len());
                 if cards.is_empty() {
-                    ui.add_space(20.0);
+                    ui.add_space(8.0);
                     ui.vertical_centered(|ui| ui.label(dim(format!("No tasks in {}", lane.label()))));
                 }
-                for c in cards {
-                    self.card_ui(ui, c);
-                }
+                let w = ui.available_width() - 2.0;
+                self.lane_cards(ui, &cards[lo..hi], 1, w, gap);
             });
             self.pd = Some(pd);
             return;
         }
         let avail = ui.available_width();
-        let wide = avail >= cols.len() as f32 * 255.0 + (cols.len() as f32 - 1.0) * 12.0 + 8.0;
+        let min_col = 235.0_f32;
+        let wide = avail >= cols.len() as f32 * min_col + (cols.len() as f32 - 1.0) * gap + 4.0;
         let height = ui.available_height();
         if wide {
             // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
-            let col_w = ((avail - (cols.len() as f32 - 1.0) * 12.0 - 8.0) / cols.len() as f32).clamp(255.0, 420.0);
+            let col_w = ((avail - (cols.len() as f32 - 1.0) * gap - 4.0) / cols.len() as f32).clamp(min_col, 420.0);
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.spacing_mut().item_spacing.x = gap;
                     for (status, cards) in cols.iter() {
                         ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
                             ui.set_width(col_w);
-                            egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                                ui.set_width(col_w - 20.0);
-                                ui.set_min_height(height - 24.0);
-                                self.lane_header(ui, *status, cards.len());
-                                ui.add_space(4.0);
-                                ui.spacing_mut().item_spacing.y = 10.0;
+                            egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(3)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                                ui.set_width(col_w - 8.0);
+                                ui.set_min_height((height - 10.0).max(0.0));
+                                ui.spacing_mut().item_spacing.y = gap;
+                                let (lo, hi) = self.lane_pager(ui, *status, cards.len());
                                 if cards.is_empty() {
-                                    ui.add_space(14.0);
-                                    ui.vertical_centered(|ui| ui.label(dim("No tasks")));
+                                    ui.label(dim("No tasks"));
                                 }
-                                for c in cards {
-                                    self.card_ui(ui, c);
-                                }
+                                let w = ui.available_width();
+                                self.lane_cards(ui, &cards[lo..hi], 1, w, gap);
                             });
                         });
                     }
@@ -293,72 +290,86 @@ impl App {
             });
         } else {
             // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
-            let usable = avail - 44.0;
-            let per_row = ((usable + 10.0) / 290.0).floor().max(1.0) as usize;
-            let card_w = ((usable + 10.0) / per_row as f32 - 10.0).max(240.0);
+            let usable = avail - 14.0;
+            let per_row = 3; // half width: rows of three, 9 cards (three rows) per page
+            let card_w = (usable - (per_row as f32 - 1.0) * gap) / per_row as f32;
             egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(avail - 8.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for (status, cards) in cols.iter() {
                     if cards.is_empty() {
                         // empty lanes shrink to one slim line
                         ui.horizontal(|ui| {
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
                             self.lane_header(ui, *status, 0);
                             ui.label(dim("no tasks"));
                         });
-                        ui.add_space(4.0);
                         continue;
                     }
-                    egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                        ui.set_width(avail - 28.0);
-                        let page_size = per_row * 2;
-                        let paged = cards.len() > page_size;
-                        let pages = (cards.len() + page_size - 1) / page_size;
-                        let key = status.as_str();
-                        let page = (*self.lane_page.get(key).unwrap_or(&0)).min(pages.saturating_sub(1));
-                        let mut new_page = page;
-                        ui.horizontal(|ui| {
-                            self.lane_header(ui, *status, cards.len());
-                            if paged {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    no_select(ui, |ui| {
-                                        let next = ui.add_enabled(page + 1 < pages, egui::Button::new(RichText::new(ic(I_NEXT).to_string() + if ic(I_NEXT).is_empty() { ">" } else { "" })).fill(LANE()));
-                                        if next.clicked() { new_page = page + 1; }
-                                        let lo = page * page_size + 1;
-                                        let hi = ((page + 1) * page_size).min(cards.len());
-                                        ui.label(dim(format!("{lo}-{hi} of {}", cards.len())));
-                                        let prev = ui.add_enabled(page > 0, egui::Button::new(RichText::new(ic(I_BACK).to_string() + if ic(I_BACK).is_empty() { "<" } else { "" })).fill(LANE()));
-                                        if prev.clicked() { new_page = page - 1; }
-                                    });
-                                });
-                            }
-                        });
-                        if new_page != page {
-                            self.lane_page.insert(key, new_page);
-                        }
-                        ui.add_space(4.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        let shown: &[&TaskCard] = if paged { &cards[page * page_size..((page + 1) * page_size).min(cards.len())] } else { &cards[..] };
-                        for row in shown.chunks(per_row) {
-                            ui.horizontal_top(|ui| {
-                                for c in row {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(card_w);
-                                        self.card_ui(ui, c);
-                                    });
-                                }
-                            });
-                        }
+                    egui::Frame::new().fill(LANE()).corner_radius(egui::CornerRadius::same(3)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                        ui.set_width(avail - 16.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                        let (lo, hi) = self.lane_pager(ui, *status, cards.len());
+                        self.lane_cards(ui, &cards[lo..hi], per_row, card_w, gap);
                     });
-                    ui.add_space(8.0);
                 }
             });
         }
         self.pd = Some(pd);
     }
 
+    /// Cards in a grid of `per_row` columns, each `card_w` wide.
+    fn lane_cards(&mut self, ui: &mut egui::Ui, cards: &[&TaskCard], per_row: usize, card_w: f32, gap: f32) {
+        for row in cards.chunks(per_row) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for c in row {
+                    ui.vertical(|ui| {
+                        ui.set_width(card_w);
+                        self.card_ui(ui, c);
+                    });
+                }
+            });
+        }
+    }
+
+    /// Lane header with the block pager (6 cards per page, arrows instead of a scroll area).
+    /// Returns the range of cards to show.
+    fn lane_pager(&mut self, ui: &mut egui::Ui, status: TaskStatus, n: usize) -> (usize, usize) {
+        let pages = n.div_ceil(LANE_PAGE).max(1);
+        let key = status.as_str();
+        let page = (*self.lane_page.get(key).unwrap_or(&0)).min(pages - 1);
+        let mut new_page = page;
+        ui.horizontal(|ui| {
+            self.lane_header(ui, status, n);
+            if pages > 1 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    no_select(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let arrow = |ui: &mut egui::Ui, glyph: &'static str, fallback: &str, on: bool| {
+                            let text = if ic(glyph).is_empty() { fallback.to_string() } else { ic(glyph).to_string() };
+                            ui.add_enabled(on, egui::Button::new(RichText::new(text).size(13.0)).min_size(egui::vec2(20.0, 16.0)).fill(LANE())).on_hover_cursor(egui::CursorIcon::PointingHand)
+                        };
+                        if arrow(ui, I_NEXT, ">", page + 1 < pages).clicked() {
+                            new_page = page + 1;
+                        }
+                        ui.label(dim(format!("{}-{} of {n}", page * LANE_PAGE + 1, ((page + 1) * LANE_PAGE).min(n))));
+                        if arrow(ui, I_BACK, "<", page > 0).clicked() {
+                            new_page = page - 1;
+                        }
+                    });
+                });
+            }
+        });
+        if new_page != page {
+            self.lane_page.insert(key, new_page);
+        }
+        (page * LANE_PAGE, ((page + 1) * LANE_PAGE).min(n))
+    }
+
     fn lane_header(&self, ui: &mut egui::Ui, status: TaskStatus, n: usize) {
         no_select(ui, |ui| ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
             dot(ui, task_color(status));
             ui.label(RichText::new(lane_label(status)).family(bold_family()).size(13.5).color(CREAM()));
             ui.label(RichText::new(n.to_string()).color(MUTED()));
@@ -367,7 +378,7 @@ impl App {
 
     fn view_overview(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
         egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
-            let wide = ui.available_width() > 900.0;
+            let wide = ui.available_width() > 820.0;
             let section = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
                 panel_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -379,23 +390,23 @@ impl App {
             panel_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 28.0;
+                    ui.spacing_mut().item_spacing.x = 14.0;
                     for (s, col) in [(TaskStatus::Backlog, MUTED()), (TaskStatus::Ready, BLUE()), (TaskStatus::InProgress, AMBER()), (TaskStatus::Review, PURPLE()), (TaskStatus::Blocked, RED()), (TaskStatus::Done, GREEN())] {
                         stat(ui, pd.cards.iter().filter(|c| c.task.status == s).count(), s.label(), col);
                     }
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(5.0);
             ui.columns(if wide { 2 } else { 1 }, |cols| {
                 let (left, right) = if wide { let (a, b) = cols.split_at_mut(1); (&mut a[0], Some(&mut b[0])) } else { (&mut cols[0], None) };
                 section(left, "Goal", &mut |ui| {
                     copyable(ui, if pd.project.goal.trim().is_empty() { "Not set. Use Project > Edit goal & architecture.".to_string() } else { pd.project.goal.clone() });
                 });
-                left.add_space(10.0);
+                left.add_space(5.0);
                 section(left, "Architecture", &mut |ui| {
                     copyable(ui, if pd.project.architecture.trim().is_empty() { "Not set.".to_string() } else { pd.project.architecture.clone() });
                 });
-                left.add_space(10.0);
+                left.add_space(5.0);
                 section(left, "Where the work happens", &mut |ui| {
                     if pd.repos.is_empty() && pd.folders.is_empty() {
                         ui.label(dim("No repository or folder registered. Tasks then use an empty private workspace."));
@@ -417,7 +428,7 @@ impl App {
                     }
                 });
                 let right = right.unwrap_or(left);
-                if wide { right.add_space(0.0); } else { right.add_space(10.0); }
+                if wide { right.add_space(0.0); } else { right.add_space(5.0); }
                 section(right, "Decisions", &mut |ui| {
                     if pd.decisions.is_empty() {
                         ui.label(dim("No decisions recorded yet."));
@@ -436,7 +447,7 @@ impl App {
                         }
                     }
                 });
-                right.add_space(10.0);
+                right.add_space(5.0);
                 section(right, "Agents", &mut |ui| {
                     let live: Vec<&Run> = pd.runs.iter().filter(|r| r.status.is_active()).collect();
                     if live.is_empty() {
@@ -455,7 +466,7 @@ impl App {
                         });
                     }
                 });
-                right.add_space(10.0);
+                right.add_space(5.0);
                 section(right, "Recent activity", &mut |ui| {
                     for e in &pd.events {
                         ui.horizontal_wrapped(|ui| {
@@ -467,73 +478,6 @@ impl App {
                 });
             });
         });
-    }
-
-    fn board_header(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
-        if width_class(ui.ctx()) == Width::Narrow {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(one_line(&pd.project.name)).size(22.0).family(bold_family()).color(CREAM()));
-            });
-            if !pd.project.goal.trim().is_empty() {
-                ui.label(RichText::new(clip(&one_line(&pd.project.goal), 120)).color(GRAY()));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if primary(ui, &it(I_PLUS, "Task")).clicked() {
-                    self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
-                }
-                self.project_menu(ui, pd);
-            });
-            return;
-        }
-        if short_height(ui.ctx()) {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(one_line(&pd.project.name)).size(20.0).family(bold_family()).color(CREAM()));
-                if !pd.project.goal.trim().is_empty() {
-                    ui.label(RichText::new(clip(&one_line(&pd.project.goal), 70)).color(MUTED())).on_hover_text(pd.project.goal.clone());
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary(ui, &it(I_PLUS, "Task")).on_hover_text("New task (N)").clicked() {
-                        self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
-                    }
-                    self.project_menu(ui, pd);
-                });
-            });
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(one_line(&pd.project.name)).size(26.0).family(bold_family()).color(CREAM()));
-                    dim_id(ui, &pd.project.id);
-                });
-                let goal = if pd.project.goal.trim().is_empty() { "No goal set. Use Edit to describe what this project should achieve.".to_string() } else { clip(&one_line(&pd.project.goal), 140) };
-                ui.label(RichText::new(goal).color(GRAY()));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, &it(I_PLUS, "New task")).on_hover_text("N").clicked() {
-                    self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
-                }
-                self.project_menu(ui, pd);
-                ui.add_space(8.0);
-                // where the work happens
-                let mut where_ = vec![];
-                for r in &pd.repos {
-                    let exists = std::path::Path::new(&r.path).exists();
-                    where_.push((it(I_BRANCH, &r.label), if exists { MUTED() } else { RED() }, r.path.clone()));
-                }
-                for f in &pd.folders {
-                    where_.push((it(I_FOLDER, std::path::Path::new(&f.path).file_name().and_then(|s| s.to_str()).unwrap_or("folder")), MUTED(), f.path.clone()));
-                }
-                for (label, col, path) in where_.into_iter().rev() {
-                    ui.label(RichText::new(label).color(col).size(12.5)).on_hover_text(path);
-                }
-            });
-        });
-        if !pd.project.architecture.trim().is_empty() {
-            egui::CollapsingHeader::new(RichText::new("Architecture").color(MUTED()).size(12.5)).show(ui, |ui| {
-                ui.label(pd.project.architecture.clone());
-            });
-        }
     }
 
     fn project_menu(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
@@ -594,7 +538,7 @@ impl App {
             }
         }
         ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.spacing_mut().item_spacing.y = 3.0;
             let more_req = pd.requests.len().saturating_sub(2);
             let more_dec = open.len().saturating_sub(2);
             for r in pd.requests.iter().take(2) {
@@ -682,6 +626,7 @@ impl App {
         if let Some((ci, ri)) = next {
             if let Some(c) = cols[ci].1.get(ri) {
                 self.sel_task = Some(c.task.id.clone());
+                self.lane_page.insert(cols[ci].0.as_str(), ri / LANE_PAGE);
             }
         }
         if enter && cur.is_some() {
@@ -705,7 +650,7 @@ impl App {
         let selected = self.sel_task.as_deref() == Some(&t.id);
         let mut frame = card_frame();
         if selected {
-            frame = frame.fill(CARD_HOVER()).stroke(egui::Stroke::new(1.5_f32, ACCENT()));
+            frame = frame.fill(CARD_HOVER()).stroke(egui::Stroke::new(1.0_f32, ACCENT()));
         }
         // accent = the most important signal on the card
         let accent = match (&c.run, t.status) {
@@ -714,18 +659,16 @@ impl App {
             _ if c.report_state == ReportState::Missing => RED(),
             _ => task_color(t.status),
         };
-        let min_h = (self.card_h - 24.0).max(0.0);
         let resp = frame.show(ui, |ui| {
-            ui.style_mut().interaction.selectable_labels = false; // cards are clickable chrome
+            ui.style_mut().interaction.selectable_labels = false; // chrome on cards is clickable; real content opts in below
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
             ui.set_width(ui.available_width());
-            ui.set_min_height(min_h);
-            // row 1: type + flags
+            // row 1: type + flags + age
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(mono(t.task_type.as_str().to_uppercase()).size(10.5));
-                match t.status {
-                    TaskStatus::Blocked => { chip(ui, "BLOCKED", RED()); }
-                    _ => {}
+                if t.status == TaskStatus::Blocked {
+                    chip(ui, "BLOCKED", RED());
                 }
                 if !c.blocked_dependencies.is_empty() {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
@@ -737,23 +680,24 @@ impl App {
                     ui.label(dim(ago(&t.status_changed_at))).on_hover_text("time of the last recorded status change");
                 });
             });
-            // title
-            let title = ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).wrap().sense(egui::Sense::click()));
+            // title: real content, selectable; click selects the card, double-click opens it
+            let title = ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).selectable(true).sense(egui::Sense::click()));
             if title.double_clicked() {
                 self.acts.push(Action::OpenTask(t.id.clone()));
             } else if title.clicked() {
                 self.sel_task = Some(t.id.clone());
             }
-            // agent / run line: assignment + technical status + cage
+            // agent / run line: technical status + cage + report
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 1.0);
                 match &c.run {
                     Some(r) => {
                         dot(ui, run_color(r.status));
                         ui.label(RichText::new(format!("Pi: {}", run_label(r.status))).size(12.5).color(run_color(r.status)));
-                        ui.label(RichText::new(format!(" {} ", if r.caged { ic(I_LOCK) } else { ic(I_UNLOCK) })).color(if r.caged { MUTED() } else { RED() })).on_hover_text(if r.caged { "caged run" } else { "UNCAGED run" });
-                        if !r.caged {
-                            ui.label(RichText::new("uncaged").size(12.0).color(RED()));
+                        if r.caged {
+                            ui.label(RichText::new(it(I_LOCK, "caged")).size(12.0).color(GRAY())).on_hover_text("caged run");
+                        } else {
+                            chip(ui, &it(I_UNLOCK, "UNCAGED"), RED()).on_hover_text("UNCAGED run: Pi is not isolated");
                         }
                     }
                     None => {
@@ -770,25 +714,27 @@ impl App {
                     }).size(12.0).color(report_color(c.report_state)));
                 }
             });
-            // what needs attention
+            // what needs attention: one line, full text on hover and selectable
+            let one = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
+                ui.add(egui::Label::new(RichText::new(text.clone()).size(12.5).color(col)).truncate().selectable(true)).on_hover_text(text);
+            };
             if t.status == TaskStatus::Blocked && !t.blocked_reason.is_empty() {
-                ui.label(RichText::new(it(I_BAN, &clip(&one_line(&t.blocked_reason), 90))).size(12.5).color(RED()));
+                one(ui, it(I_BAN, &one_line(&t.blocked_reason)), RED());
             } else if let Some(a) = &c.attention {
-                ui.label(RichText::new(it(I_WARN, &clip(&one_line(a), 90))).size(12.5).color(AMBER()));
+                one(ui, it(I_WARN, &one_line(a)), AMBER());
             }
             if t.status == TaskStatus::Review && !c.issues.is_empty() {
-                ui.label(RichText::new(format!("{} open evidence issue(s)", c.issues.len())).size(12.5).color(AMBER()));
+                one(ui, format!("{} open evidence issue(s)", c.issues.len()), AMBER());
             }
-            // actions: one primary, rest in a menu
-            ui.add_space(2.0);
+            // actions: contextual ones inline, moves in a menu
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let active = c.run.as_ref().map(|r| r.status.is_active()).unwrap_or(false);
-                if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Define with Hermes")).clicked() {
+                if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Hermes")).on_hover_text("Define this idea with Hermes").clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Start Pi")).clicked() {
+                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Start Pi on this task").clicked() {
                         self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
                     }
                 }
@@ -814,19 +760,18 @@ impl App {
             });
         });
         accent_bar(ui, resp.response.rect, accent);
-        self.card_h_next = self.card_h_next.max(resp.response.rect.height());
     }
 
     // ---------------------------------------------------------------- agents
     pub fn view_agents(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| page_header(ui, "Agents", "Each entry is one Pi session. Closing its terminal window does NOT stop it: use \"...\" > Stop run. Idle sessions cost nothing."));
+        ui.horizontal(|ui| {
+            page_header(ui, "Agents", "");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.checkbox(&mut self.show_done, "Show ended runs");
             });
         });
-        ui.add_space(10.0);
+        ui.label(dim("One entry per Pi session. Closing its terminal window does NOT stop it: use \"...\" > Stop run. Idle sessions cost nothing."));
+        ui.add_space(3.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
         egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
@@ -844,7 +789,7 @@ impl App {
                 });
             }
             if runs.is_empty() {
-                ui.add_space(40.0);
+                ui.add_space(16.0);
                 ui.vertical_centered(|ui| ui.label(dim("No runs yet. Start one from a task card.")));
             }
             let show_done = self.show_done;
@@ -936,7 +881,7 @@ impl App {
             self.permissions_ui(ui, r);
         });
         accent_bar(ui, resp.response.rect, run_color(r.status));
-        ui.add_space(6.0);
+        ui.add_space(3.0);
     }
 
     pub fn run_controls(&mut self, ui: &mut egui::Ui, r: &Run) {
@@ -966,7 +911,7 @@ impl App {
                 ui.label("permissions not recorded");
                 return;
             };
-            egui::Grid::new(("permgrid", &r.id)).num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+            egui::Grid::new(("permgrid", &r.id)).num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, k: &str, v: String, col: egui::Color32| {
                     ui.label(dim(k));
                     ui.label(RichText::new(v).color(col).size(12.5));
@@ -1001,9 +946,8 @@ impl App {
 
     // -------------------------------------------------------------- settings
     pub fn view_settings(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| page_header(ui, "Settings & environment", "Read-only checks. AgentBoard never changes system security settings for you."));
+        ui.horizontal(|ui| {
+            page_header(ui, "Settings & environment", "");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, &it(I_REFRESH, "Re-run checks")).clicked() {
                     self.acts.push(Action::RunDoctor);
@@ -1013,12 +957,13 @@ impl App {
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.label(dim("Read-only checks. AgentBoard never changes system security settings for you."));
+        ui.add_space(3.0);
         egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             panel_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 caption(ui, "Locations");
-                egui::Grid::new("paths").num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
+                egui::Grid::new("paths").num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
                     for (k, v) in [
                         ("Config file", self.cfg.source.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
                         ("Database", self.cfg.db_path().display().to_string()),
@@ -1033,7 +978,7 @@ impl App {
                     }
                 });
                 caption(ui, "Policy");
-                egui::Grid::new("policy").num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
+                egui::Grid::new("policy").num_columns(2).spacing([10.0, 2.0]).show(ui, |ui| {
                     let row = |ui: &mut egui::Ui, k: &str, v: bool, good_when: bool| {
                         ui.label(dim(k));
                         ui.label(RichText::new(if v { "yes" } else { "no" }).color(if v == good_when { GREEN() } else { AMBER() }));
@@ -1043,19 +988,19 @@ impl App {
                     row(ui, "Network inside the cage", self.cfg.cage.network, false);
                     row(ui, "Agents may start runs without asking", self.cfg.permissions.allow_noninteractive_start, false);
                 });
-                ui.add_space(6.0);
+                ui.add_space(3.0);
                 let mut on = self.cfg.permissions.allow_noninteractive_start;
                 if ui.checkbox(&mut on, "Let Hermes start caged Pi runs without asking me").changed() {
                     self.acts.push(Action::SetStandingStart(on));
                 }
                 ui.label(dim("Off: every start needs your OK in this window. On: Hermes starts runs of well-defined tasks on his own, still isolated (cage). Uncaged starts always need you. Merging and 'done' always need you."));
             });
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             if let Some(checks) = &self.doctor {
                 panel_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     caption(ui, "Environment checks");
-                    egui::Grid::new("checks").num_columns(3).spacing([14.0, 7.0]).show(ui, |ui| {
+                    egui::Grid::new("checks").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
                         for c in checks {
                             let (mark, col) = match c.status {
                                 "ok" => (ic(I_CHECK), GREEN()),
