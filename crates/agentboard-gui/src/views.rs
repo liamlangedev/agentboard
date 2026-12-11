@@ -682,9 +682,9 @@ impl App {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
                 if c.open_decisions > 0 {
-                    // plain text; the open question(s) show on hover
+                    // same chip as "waits for"; the open question(s) show on hover
                     let tip = if c.decision_titles.is_empty() { "open decision".to_string() } else { c.decision_titles.join("\n") };
-                    ui.label(RichText::new(format!("{} decision", ic(I_GAVEL))).size(12.5).family(bold_family()).color(AMBER())).on_hover_text(tip);
+                    chip(ui, &it(I_GAVEL, "decision"), AMBER()).on_hover_text(tip);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(dim(ago(&t.status_changed_at))).on_hover_text("time of the last recorded status change");
