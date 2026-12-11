@@ -445,6 +445,20 @@ impl Board {
         keep.remove("packages");
         keep.remove("extensions");
         write_atomic(&pi_dir.join("settings.json"), serde_json::to_string_pretty(&serde_json::Value::Object(keep))?.as_bytes())?;
+        // Pi looks for its helper tools (fd, ripgrep) in <agent dir>/bin and downloads them when
+        // missing. The per-run agent dir starts empty, so hand over the ones the user already has
+        // (hard link, else copy) instead of downloading them again in every run.
+        let host_bin = self.cfg.pi.agent_dir.join("bin");
+        for tool in ["fd", "rg"] {
+            let from = host_bin.join(tool);
+            let to = pi_dir.join("bin").join(tool);
+            if from.is_file() && !to.exists() {
+                std::fs::create_dir_all(pi_dir.join("bin"))?;
+                if std::fs::hard_link(&from, &to).is_err() {
+                    std::fs::copy(&from, &to)?;
+                }
+            }
+        }
         if !pv.caged {
             for f in &self.cfg.pi.credential_files {
                 let host = self.cfg.pi.agent_dir.join(f);
