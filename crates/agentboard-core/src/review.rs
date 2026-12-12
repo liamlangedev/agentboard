@@ -63,17 +63,33 @@ pub struct ReviewInfo {
     pub proposals: Vec<crate::proposals::ProposalRow>,
     /// Challenge notes and other notes on the task.
     pub notes: Vec<TaskNote>,
+    /// Recipe attempts on this task (independent recomputations), oldest first. `current` marks the ones
+    /// that measured the candidate this review is bound to.
+    pub attempts: Vec<AttemptRef>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttemptRef {
+    #[serde(flatten)]
+    pub brief: crate::evidence::AttemptBrief,
+    /// The attempt measured exactly the candidate this review looks at (a changed candidate makes older
+    /// attempts history, they stay listed).
+    pub current: bool,
 }
 
 /// A test entry of the final report as written, plus whether the file it points at exists.
 #[derive(Debug, Clone, Serialize)]
 pub struct TestCheck {
+    /// Position of the entry in the final report (links to recipe attempts use it).
+    pub index: usize,
     pub command_or_description: String,
     pub result: TestResult,
     pub evidence_reference: Option<String>,
     /// `Some(true)`: the reference names a file in the run's artifacts and it exists. `Some(false)`: it
     /// names the artifacts directory and the file is not there. `None`: not checked.
     pub evidence_present: Option<bool>,
+    /// The owner's link from this reported test to a recipe attempt (the independent result), if any.
+    pub link: Option<crate::evidence::TestLink>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -151,11 +167,12 @@ pub fn read_run_artifact(board: &Board, run_id: &str, rel: &str, max_bytes: u64)
 }
 
 fn test_checks(board: &Board, final_report: Option<&Report>, artifacts: &[ArtifactInfo]) -> Vec<TestCheck> {
-    let _ = board;
     let Some(b) = final_report.and_then(|r| r.body.as_ref()) else { return vec![] };
+    let links = final_report.map(|r| board.test_links_for(&r.id).unwrap_or_default()).unwrap_or_default();
     b.tests
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(index, t)| {
             let evidence_present = t.evidence_reference.as_deref().and_then(|e| {
                 let e = e.trim();
                 let rel = e.strip_prefix("/agentboard/artifacts/").map(|r| (r, true)).or_else(|| e.strip_prefix("artifacts/").map(|r| (r, false))).unwrap_or((e, false));
@@ -168,7 +185,7 @@ fn test_checks(board: &Board, final_report: Option<&Report>, artifacts: &[Artifa
                     None
                 }
             });
-            TestCheck { command_or_description: t.command_or_description.clone(), result: t.result, evidence_reference: t.evidence_reference.clone(), evidence_present }
+            TestCheck { index, command_or_description: t.command_or_description.clone(), result: t.result, evidence_reference: t.evidence_reference.clone(), evidence_present, link: links.iter().find(|l| l.index == index).cloned() }
         })
         .collect()
 }
@@ -322,6 +339,8 @@ pub fn review_info_for(board: &Board, task_id: &str, selected_final: Option<&str
         Some(r) => board.list_reports_for_run(r)?,
         None => vec![],
     };
+    let candidate_digest = binding.candidate_digest().map(str::to_string);
+    let attempts = board.attempt_briefs(task_id)?.into_iter().map(|brief| AttemptRef { current: candidate_digest.as_deref() == Some(brief.candidate_digest.as_str()), brief }).collect();
     Ok(ReviewInfo {
         task_id: task.id.clone(),
         status: task.status,
@@ -335,6 +354,7 @@ pub fn review_info_for(board: &Board, task_id: &str, selected_final: Option<&str
         artifacts,
         proposals: board.list_proposals(None, Some(task_id), None, true)?,
         notes: board.list_task_notes(task_id)?,
+        attempts,
         binding,
     })
 }

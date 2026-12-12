@@ -358,6 +358,131 @@ pub fn advisory_plan(inp: &AdvisoryPlanInput) -> AbResult<CagePlan> {
     })
 }
 
+pub const RECIPE_CANDIDATE: &str = "/agentboard/candidate";
+pub const RECIPE_DIR: &str = "/agentboard/recipe";
+pub const RECIPE_IN: &str = "/agentboard/in";
+pub const RECIPE_OUT: &str = "/agentboard/out";
+pub const RECIPE_SCRATCH: &str = "/agentboard/scratch";
+
+/// What a recipe run gets (all host paths): the candidate's folder and the staged recipe read-only, its
+/// parameters read-only, an output directory and a private scratch directory writable.
+pub struct RecipePlanInput<'a> {
+    pub cfg: &'a Config,
+    pub candidate_root: &'a Path,
+    pub recipe_dir: &'a Path,
+    pub in_dir: &'a Path,
+    pub out_dir: &'a Path,
+    pub scratch_dir: &'a Path,
+}
+
+/// Cage plan of a recipe run. Fixed, whatever the configuration says for agent runs: no network, no
+/// hardware devices, no agent program, no credentials of any kind, no git metadata and no board
+/// database. Nothing but the listed mounts exists inside.
+pub fn recipe_plan(inp: &RecipePlanInput) -> CagePlan {
+    let mut mounts = vec![m("/usr", "/usr", false, "system programs and libraries")];
+    for p in ["/etc/ld.so.cache", "/etc/alternatives", "/etc/localtime", "/etc/passwd", "/etc/group", "/etc/fonts"] {
+        let mut mm = m(p, p, false, "system configuration (no DNS, no certificates)");
+        mm.optional = true;
+        mounts.push(mm);
+    }
+    mounts.push(m(inp.candidate_root, RECIPE_CANDIDATE, false, "the candidate's work folder (read-only)"));
+    mounts.push(m(inp.recipe_dir, RECIPE_DIR, false, "the pinned recipe files (read-only copy)"));
+    mounts.push(m(inp.in_dir, RECIPE_IN, false, "parameters of this attempt (read-only)"));
+    mounts.push(m(inp.out_dir, RECIPE_OUT, true, "results.jsonl and artifacts of this attempt (size is limited)"));
+    mounts.push(m(inp.scratch_dir, RECIPE_SCRATCH, true, "private scratch space, deleted after the attempt"));
+    let hidden = hidden_paths(inp.cfg, &mounts);
+    CagePlan {
+        caged: true,
+        network: false,
+        workdir: RECIPE_DIR.into(),
+        mounts,
+        git_metadata: "none".into(),
+        devices: "none: minimal /dev (null, zero, random, urandom, tty, own pts and shm)".into(),
+        processes: "own PID namespace; all are killed when the attempt ends; the number is limited by the recipe".into(),
+        env_passed: vec!["PATH".into(), "HOME".into(), "LANG".into(), "TZ".into(), "AB_CANDIDATE".into(), "AB_RECIPE".into(), "AB_PARAMS".into(), "AB_OUT".into(), "AB_SCRATCH".into(), "MPLBACKEND".into(), "MPLCONFIGDIR".into(), "MATPLOTLIBRC".into(), "PYTHONDONTWRITEBYTECODE".into(), "PYTHONHASHSEED".into()],
+        needs_user_approval: vec![],
+        warnings: vec![],
+        must_be_hidden: hidden,
+        device_nodes: vec![],
+        agent: None,
+        env_extra: vec![],
+    }
+}
+
+/// bwrap argv of a recipe run: the plan's namespaces and mounts plus a small fixed environment.
+pub fn recipe_bwrap_args(plan: &CagePlan) -> Vec<OsString> {
+    let mut a = namespace_args(plan);
+    a.push("--clearenv".into());
+    let envs: [(&str, &str); 14] = [
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        ("HOME", "/agentboard/scratch"),
+        ("LANG", "C.UTF-8"),
+        ("TZ", "UTC"),
+        ("AB_CANDIDATE", RECIPE_CANDIDATE),
+        ("AB_RECIPE", RECIPE_DIR),
+        ("AB_PARAMS", "/agentboard/in/params.json"),
+        ("AB_OUT", RECIPE_OUT),
+        ("AB_SCRATCH", RECIPE_SCRATCH),
+        ("MPLBACKEND", "Agg"),
+        ("MPLCONFIGDIR", "/agentboard/scratch/mpl"),
+        ("MATPLOTLIBRC", "/agentboard/scratch"),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("PYTHONHASHSEED", "0"),
+    ];
+    for (k, v) in envs {
+        a.push("--setenv".into());
+        a.push(k.into());
+        a.push(v.into());
+    }
+    a
+}
+
+/// Isolation probe of a recipe cage, run before the recipe in an identical cage. Fail-closed.
+const RECIPE_PROBE: &str = r#"
+fail=0
+for n in $(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '); do
+  [ "$n" = lo ] || { echo "PROBE-FAIL network interface $n"; fail=1; }
+done
+for d in /agentboard/candidate /agentboard/recipe /agentboard/in /usr; do
+  if ( : > "$d/.agentboard-probe" ) 2>/dev/null; then echo "PROBE-FAIL $d is writable"; rm -f "$d/.agentboard-probe"; fail=1; fi
+done
+for d in /agentboard/out /agentboard/scratch; do
+  if ! ( : > "$d/.agentboard-probe" ) 2>/dev/null; then echo "PROBE-FAIL $d is not writable"; fail=1; else rm -f "$d/.agentboard-probe"; fi
+done
+for p in "$@"; do
+  if [ -e "$p" ]; then echo "PROBE-FAIL visible: $p"; fail=1; fi
+done
+for n in $(ls -A /dev); do
+  case " @OWN@ " in *" $n "*) continue ;; esac
+  echo "PROBE-FAIL unexpected entry in /dev: $n"; fail=1
+done
+if [ -n "$(find /dev -type b 2>/dev/null | head -n 1)" ]; then echo "PROBE-FAIL a block device is visible"; fail=1; fi
+for v in $(env | cut -d= -f1); do
+  case "$v" in PATH|HOME|LANG|TZ|PWD|SHLVL|_|AB_CANDIDATE|AB_RECIPE|AB_PARAMS|AB_OUT|AB_SCRATCH|MPLBACKEND|MPLCONFIGDIR|MATPLOTLIBRC|PYTHONDONTWRITEBYTECODE|PYTHONHASHSEED|OLDPWD) ;; *) echo "PROBE-FAIL unexpected environment variable $v"; fail=1 ;; esac
+done
+[ "$fail" = 0 ] && echo PROBE-OK
+exit $fail
+"#;
+
+/// Run the recipe isolation probe inside a cage built from `plan`.
+pub fn recipe_preflight(cfg: &Config, plan: &CagePlan) -> ProbeResult {
+    let mut c = Command::new(&cfg.cage.bwrap);
+    c.args(recipe_bwrap_args(plan));
+    c.arg("/bin/sh").arg("-c").arg(RECIPE_PROBE.replace("@OWN@", &devices::CAGE_OWN_DEV.join(" "))).arg("agentboard-probe");
+    for p in &plan.must_be_hidden {
+        c.arg(p);
+    }
+    match c.output() {
+        Err(e) => ProbeResult { ok: false, output: format!("cannot execute bwrap ({}): {e}", cfg.cage.bwrap.display()) },
+        Ok(o) => {
+            let mut text = String::from_utf8_lossy(&o.stdout).to_string();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            let ok = o.status.success() && text.lines().any(|l| l.trim() == "PROBE-OK") && !text.contains("PROBE-FAIL");
+            ProbeResult { ok, output: text.trim().to_string() }
+        }
+    }
+}
+
 /// Host paths that must not be visible inside a cage (checked by the preflight probe), minus the ones
 /// the plan mounts on purpose.
 fn hidden_paths(cfg: &Config, mounts: &[Mount]) -> Vec<String> {
@@ -407,8 +532,8 @@ pub fn uncaged_plan(workdir: &Path, agent: Option<AgentPlan>) -> CagePlan {
     }
 }
 
-/// bwrap argv (without the command to run).
-pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, git_identity: (&str, &str)) -> Vec<OsString> {
+/// The namespace, filesystem and device part of a bwrap argv, up to and including `--chdir`.
+fn namespace_args(plan: &CagePlan) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![];
     let mut push = |s: &str| a.push(OsString::from(s));
     push("--unshare-all");
@@ -450,6 +575,13 @@ pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, gi
     }
     a.push("--chdir".into());
     a.push(OsString::from(&plan.workdir));
+    a
+}
+
+/// bwrap argv (without the command to run).
+pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, git_identity: (&str, &str)) -> Vec<OsString> {
+    let mut a = namespace_args(plan);
+    let h = home();
     a.push("--clearenv".into());
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into());
     let omp_mode = plan.harness() == Harness::Omp;

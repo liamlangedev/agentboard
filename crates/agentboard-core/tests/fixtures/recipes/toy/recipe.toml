@@ -1,0 +1,46 @@
+# Domain-neutral example: recompute |measured - reference| per case. The reference values are the
+# declared input (fixed); data/measured.csv is the candidate's raw output.
+name = "toy-error"
+version = "1"
+entry = ["python3", "run.py"]
+inputs = ["data/reference.csv"]
+
+[[param]]
+name = "scale"
+type = "float"
+unit = ""
+min = 0.1
+max = 10
+default = 1.0
+
+[[param]]
+name = "tolerance"
+type = "float"
+unit = "m"
+min = 0
+max = 10
+default = 0.5
+
+# Fault injection for the tests of the validator and the limits. "none" is the real measurement.
+[[param]]
+name = "fault"
+type = "string"
+default = "none"
+choices = ["none", "missing", "duplicate", "wrong_id", "nan", "wrong_unit", "huge", "exit1", "hang", "garbage_line", "bad_status", "extra_value", "path_escape"]
+
+[cases]
+prefix = "c"
+start = 1
+count = 6
+pad = 0
+
+[[value]]
+name = "error"
+unit = "m"
+
+[limits]
+wall_seconds = 4
+cpu_seconds = 10
+memory_mb = 512
+processes = 16
+max_output_mb = 1

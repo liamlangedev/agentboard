@@ -305,6 +305,98 @@ const MIGRATIONS: &[&str] = &[
         event_id INTEGER NOT NULL
     );
     "#,
+    // v8: offline recipes and their evidence. Pins (the owner approved exactly these recipe files),
+    // attempts (one deliberate run of a recipe on one candidate), one row per expected case, stored
+    // artifacts (content addressed, files live below the data dir), the owner's links from a reported
+    // test to an attempt, and source claims. Additive: nothing existing is touched.
+    r#"
+    CREATE TABLE recipe_pins (
+        digest TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        path TEXT NOT NULL,
+        entry TEXT NOT NULL,
+        approved_at TEXT NOT NULL,
+        approved_by TEXT NOT NULL
+    );
+    CREATE TABLE recipe_attempts (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        run_id TEXT NOT NULL REFERENCES runs(id),
+        candidate_id TEXT NOT NULL REFERENCES candidates(id),
+        candidate_digest TEXT NOT NULL,
+        recipe_name TEXT NOT NULL,
+        recipe_version TEXT NOT NULL,
+        recipe_digest TEXT NOT NULL,
+        recipe_path TEXT NOT NULL,
+        entry TEXT NOT NULL,
+        parameters TEXT NOT NULL,
+        inputs TEXT NOT NULL,
+        inputs_digest TEXT NOT NULL,
+        inventory TEXT NOT NULL,
+        inventory_digest TEXT NOT NULL,
+        limits TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running','complete','incomplete','unknown')),
+        reason TEXT NOT NULL DEFAULT '',
+        exit_code INTEGER,
+        anomalies TEXT NOT NULL DEFAULT '[]',
+        log TEXT NOT NULL DEFAULT '',
+        dir TEXT NOT NULL,
+        started_by TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        pid INTEGER,
+        pid_starttime INTEGER,
+        boot_id TEXT
+    );
+    CREATE INDEX recipe_attempts_task ON recipe_attempts(task_id, started_at);
+    CREATE TABLE recipe_cases (
+        attempt_id TEXT NOT NULL REFERENCES recipe_attempts(id),
+        case_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok','failed','missing','invalid','duplicate')),
+        vals TEXT NOT NULL DEFAULT '{}',
+        artifacts TEXT NOT NULL DEFAULT '[]',
+        note TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (attempt_id, case_id)
+    );
+    CREATE TABLE evidence_blobs (
+        sha256 TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        format TEXT NOT NULL,
+        stored_at TEXT NOT NULL
+    );
+    CREATE TABLE test_links (
+        report_id TEXT NOT NULL REFERENCES reports(id),
+        idx INTEGER NOT NULL,
+        attempt_id TEXT NOT NULL REFERENCES recipe_attempts(id),
+        disposition TEXT NOT NULL DEFAULT 'open' CHECK (disposition IN ('open','accepted','disputed')),
+        linked_by TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        PRIMARY KEY (report_id, idx)
+    );
+    CREATE TABLE source_claims (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        claim TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        locator TEXT NOT NULL DEFAULT '',
+        revision TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        passage TEXT NOT NULL DEFAULT '',
+        conditions TEXT NOT NULL DEFAULT '',
+        conflicting TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'not_checked' CHECK (state IN ('not_checked','reachable','supported','contradicted')),
+        state_by TEXT,
+        state_at TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX source_claims_task ON source_claims(task_id, created_at);
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

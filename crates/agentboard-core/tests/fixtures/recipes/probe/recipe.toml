@@ -1,0 +1,18 @@
+# Reports from inside the recipe cage what the cage lets a recipe do. ok = isolation holds.
+name = "cage-probe"
+version = "1"
+entry = ["python3", "probe.py"]
+
+[cases]
+ids = ["no_network", "no_credentials", "no_database", "no_devices", "candidate_read_only", "scratch_writable"]
+
+[[value]]
+name = "violations"
+unit = ""
+
+[limits]
+wall_seconds = 10
+cpu_seconds = 10
+memory_mb = 256
+processes = 16
+max_output_mb = 1

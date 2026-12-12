@@ -1,0 +1,19 @@
+# Writes a PNG plot of the candidate's numbers (Matplotlib when present, a hand-written PNG otherwise).
+name = "plot-error"
+version = "1"
+entry = ["python3", "plot.py"]
+inputs = ["data/reference.csv"]
+
+[cases]
+ids = ["plot"]
+
+[[value]]
+name = "points"
+unit = ""
+
+[limits]
+wall_seconds = 30
+cpu_seconds = 30
+memory_mb = 1024
+processes = 16
+max_output_mb = 4
