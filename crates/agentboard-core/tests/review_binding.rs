@@ -58,7 +58,7 @@ fn agent_report(b: &Board, run: &Run, file: &str, mut body: Value) -> String {
     body["run_id"] = json!(run.id);
     body["task_id"] = json!(run.task_id);
     std::fs::write(dir.join(file), body.to_string()).unwrap();
-    b.ingest_run_output(&run).unwrap();
+    b.ingest_run_output(run).unwrap();
     b.list_reports_for_run(&run.id).unwrap().into_iter().find(|r| r.source_file.as_deref() == Some(file)).map(|r| r.id).expect("report stored")
 }
 fn final_v1(tests: Value) -> Value {
@@ -277,13 +277,13 @@ fn a_user_final_after_the_latest_run_counts_a_user_final_before_it_does_not() {
     assert!(b.default_final(&t.id).unwrap().is_none(), "a user final from before the run is history");
     let late = b.submit_user_report(&user(), &t.id, &body, confirm(&b, "report.submit", &t.id, json!({"body": body}))).unwrap();
     // received_at is "now" which is before the year 2999 created_at of the run
-    assert!(late.received_at < "2999".to_string());
+    assert!(late.received_at.as_str() < "2999");
     b.conn.execute("UPDATE runs SET created_at='2000-01-01T00:00:00.000Z' WHERE id='r-aaaaaaaaaa'", []).unwrap();
     assert_eq!(b.default_final(&t.id).unwrap().unwrap().id, late.id);
 }
 
 #[test]
-fn approval_is_invalidated_when_the_work_a_final_or_a_decision_changes() {
+fn approval_says_review_is_stale_when_the_work_a_final_or_a_decision_changes() {
     let d = tempfile::tempdir().unwrap();
     let repo = new_repo(d.path());
     let b = board(d.path());
@@ -295,45 +295,42 @@ fn approval_is_invalidated_when_the_work_a_final_or_a_decision_changes() {
     set_status(&b, &run.id, "exited");
     b.seal_run_candidate(&run.id, "run_end");
     to_review(&b, &t);
-    let details = Board::approve_details("ok", true, None);
+    let details = json!({"note": "ok", "acknowledge_open_issues": true});
+    let stamp = |b: &Board| b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap().stamp();
+    let approve = |expected: &agentboard_core::binding::ReviewStamp| {
+        b.approve_done_selected(&user(), &t.id, "ok", true, None, Some(expected), confirm(&b, "task.approve_done", &t.id, details.clone()))
+    };
 
     let bind = b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap();
     assert!(bind.bound, "{:?}", bind.unbound_reason);
     assert!(bind.issues.is_empty(), "{:?}", bind.issues);
     assert_eq!(bind.final_id.as_deref(), Some(fin.as_str()));
 
-    // 1. a changed file after the preview
-    let preview = b.confirmation_preview("task.approve_done", &t.id, details.clone()).unwrap();
-    assert!(preview.summary().iter().any(|l| l.starts_with("Final report:")), "{:?}", preview.summary());
-    assert!(preview.summary().iter().any(|l| l.starts_with("Work state (candidate):")));
+    // 1. a changed file after the owner looked
+    let seen = stamp(&b);
     std::fs::write(repo.join("work.txt"), "w2").unwrap();
-    assert!(matches!(b.approve_done(&user(), &t.id, "ok", true, Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(m)) if m.contains("stale")));
-    // (the changed work is an issue of its own)
+    assert!(matches!(approve(&seen), Err(AbError::Conflict(m)) if m.contains("review is stale")));
     let issues = b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap().issues;
     assert!(issues.iter().any(|i| i.contains("the work changed after run")), "{issues:?}");
-
     // 2. a deleted file
     std::fs::write(repo.join("work.txt"), "w").unwrap();
-    let preview = b.confirmation_preview("task.approve_done", &t.id, details.clone()).unwrap();
+    let seen = stamp(&b);
     std::fs::remove_file(repo.join("work.txt")).unwrap();
-    assert!(matches!(b.approve_done(&user(), &t.id, "ok", true, Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(m)) if m.contains("stale")));
+    assert!(matches!(approve(&seen), Err(AbError::Conflict(m)) if m.contains("review is stale")));
     std::fs::write(repo.join("work.txt"), "w").unwrap();
-
-    // 3. a decision added after the preview
-    let preview = b.confirmation_preview("task.approve_done", &t.id, details.clone()).unwrap();
+    // 3. a decision added after
+    let seen = stamp(&b);
     b.add_decision(&hermes(), &p.id, Some(&t.id), "Late question", "", None, None).unwrap();
-    assert!(matches!(b.approve_done(&user(), &t.id, "ok", true, Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(m)) if m.contains("stale")));
+    assert!(matches!(approve(&seen), Err(AbError::Conflict(m)) if m.contains("review is stale")));
     let dec = b.list_decisions(&p.id, Some(DecisionStatus::Open)).unwrap().remove(0);
     b.decide(&user(), &dec.id, "answered", confirm(&b, "decision.decide", &dec.id, json!({"outcome": "answered"}))).unwrap();
-
-    // 4. a new final after the preview (even from a later report of the same run)
-    let preview = b.confirmation_preview("task.approve_done", &t.id, details.clone()).unwrap();
+    // 4. a new final after
+    let seen = stamp(&b);
     agent_report(&b, &run, "2.json", final_v1(passed()));
-    assert!(matches!(b.approve_done(&user(), &t.id, "ok", true, Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(m)) if m.contains("stale")));
-
-    // 5. unchanged state: the approval goes through and the history carries the binding
-    let preview = b.confirmation_preview("task.approve_done", &t.id, details).unwrap();
-    let out = b.approve_done(&user(), &t.id, "ok", true, Some(preview.confirm_gui())).unwrap();
+    assert!(matches!(approve(&seen), Err(AbError::Conflict(m)) if m.contains("review is stale")));
+    // 5. unchanged: goes through, history carries the binding
+    let seen = stamp(&b);
+    let out = approve(&seen).unwrap();
     assert_eq!(out.task.status, TaskStatus::Done);
     let ev = b.list_events(None, Some(&t.id), None, 100, 0).unwrap().into_iter().find(|e| e.kind == "task.approved_done").unwrap();
     assert_eq!(ev.data["binding"]["bound"], json!(true));
@@ -359,8 +356,7 @@ fn legacy_history_without_a_candidate_is_unbound_but_can_still_be_approved() {
     assert!(info.binding.candidate.is_some());
     assert!(b.sealed_candidate(&run.id).unwrap().is_none());
     assert_eq!(b.list_candidates(&run.id).unwrap().len(), 1, "opening the review stored a candidate");
-    let preview = b.confirmation_preview("task.approve_done", &t.id, Board::approve_details("", false, None)).unwrap();
-    assert!(preview.summary().iter().any(|l| l.starts_with("UNBOUND")), "{:?}", preview.summary());
+    let preview = b.confirmation_preview("task.approve_done", &t.id, json!({"note": "", "acknowledge_open_issues": false})).unwrap();
     let out = b.approve_done(&user(), &t.id, "", false, Some(preview.confirm_gui())).unwrap();
     assert!(out.warnings.iter().any(|w| w.starts_with("UNBOUND approval")));
     let ev = b.list_events(None, Some(&t.id), None, 100, 0).unwrap().into_iter().find(|e| e.kind == "task.approved_done").unwrap();
@@ -369,7 +365,7 @@ fn legacy_history_without_a_candidate_is_unbound_but_can_still_be_approved() {
 }
 
 #[test]
-fn approving_a_selected_older_final_is_bound_to_that_selection() {
+fn approving_a_selected_older_final_is_checked_against_that_selection() {
     let d = tempfile::tempdir().unwrap();
     let repo = new_repo(d.path());
     let b = board(d.path());
@@ -380,11 +376,15 @@ fn approving_a_selected_older_final_is_bound_to_that_selection() {
     let rb = insert_run(&b, &t, "r-bbbbbbbbbb", "exited", &repo, "2026-01-02T00:00:00.000Z");
     agent_report(&b, &rb, "1.json", final_v1(passed()));
     to_review(&b, &t);
-    let preview_default = b.confirmation_preview("task.approve_done", &t.id, Board::approve_details("", true, None)).unwrap();
-    // a confirmation for the default selection cannot approve the explicit other final, and vice versa
-    assert!(matches!(b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(preview_default.confirm_gui())), Err(AbError::ApprovalRequired(_))));
-    let preview_a = b.confirmation_preview("task.approve_done", &t.id, Board::approve_details("", true, Some(&fa))).unwrap();
-    let out = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(preview_a.confirm_gui())).unwrap();
+    let task = b.get_task(&t.id).unwrap();
+    let default_stamp = b.review_binding(&task, None).unwrap().stamp();
+    let details = json!({"note": "", "acknowledge_open_issues": true});
+    // what the owner saw for the default selection is not what approving the other final would mean
+    let r = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(&default_stamp), confirm(&b, "task.approve_done", &t.id, details.clone()));
+    assert!(matches!(r, Err(AbError::Conflict(m)) if m.contains("review is stale")));
+    let stamp_a = b.review_binding(&task, Some(&fa)).unwrap().stamp();
+    assert_eq!(stamp_a.final_id.as_deref(), Some(fa.as_str()));
+    let out = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(&stamp_a), confirm(&b, "task.approve_done", &t.id, details)).unwrap();
     assert!(out.warnings.iter().any(|w| w.contains("is not the default")));
 }
 
@@ -469,14 +469,10 @@ fn keep_creates_one_linked_backlog_task_and_dismiss_is_recorded() {
     let run = insert_run(&b, &t, "r-aaaaaaaaaa", "running", d.path(), "2026-01-01T00:00:00.000Z");
     let rep = proposal_report(&b, &t, &run, "1.json", 3);
     assert_eq!(b.list_proposals(Some(&p.id), None, None, true).unwrap().len(), 3);
-    // not without the owner
-    assert!(matches!(b.keep_proposal(&hermes(), &rep, 1, None), Err(AbError::ApprovalRequired(_))));
-    // a confirmation made for another proposal does not fit
-    let wrong = confirm(&b, "proposal.keep", &rep, json!({"index": 2}));
-    assert!(matches!(b.keep_proposal(&user(), &rep, 1, wrong), Err(AbError::ApprovalRequired(_))));
-    let preview = b.confirmation_preview("proposal.keep", &rep, json!({"index": 1})).unwrap();
-    assert!(preview.summary().iter().any(|l| l.contains("Keep as idea")));
-    let task = b.keep_proposal(&user(), &rep, 1, Some(preview.confirm_gui())).unwrap();
+    // an agent actor cannot decide
+    assert!(matches!(b.keep_proposal(&hermes(), &rep, 1), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.dismiss_proposal(&hermes(), &rep, 1, ""), Err(AbError::ApprovalRequired(_))));
+    let task = b.keep_proposal(&user(), &rep, 1).unwrap();
     assert_eq!(task.status, TaskStatus::Backlog);
     assert_eq!(task.title, "Idea 1");
     assert!(task.description.contains("proposal 1 of report") && task.description.contains("try it"));
@@ -484,7 +480,7 @@ fn keep_creates_one_linked_backlog_task_and_dismiss_is_recorded() {
     let notes = b.list_task_notes(&task.id).unwrap();
     assert!(notes.iter().any(|n| n.kind == "proposal" && n.source_id.as_deref() == Some(rep.as_str()) && n.body.contains(&t.id)));
     // keeping again (a double click, another window) creates nothing
-    let again = b.keep_proposal(&user(), &rep, 1, confirm(&b, "proposal.keep", &rep, json!({"index": 1})));
+    let again = b.keep_proposal(&user(), &rep, 1);
     assert!(matches!(again, Err(AbError::Conflict(_))), "{again:?}");
     // re-ingestion does not duplicate the report, so no second proposal either
     b.ingest_run_output(&run).unwrap();
@@ -492,11 +488,11 @@ fn keep_creates_one_linked_backlog_task_and_dismiss_is_recorded() {
     let tasks_with_idea = b.list_tasks(&p.id, None).unwrap().into_iter().filter(|x| x.title == "Idea 1").count();
     assert_eq!(tasks_with_idea, 1);
     // dismiss
-    b.dismiss_proposal(&user(), &rep, 2, "not now", confirm(&b, "proposal.dismiss", &rep, json!({"index": 2, "note": "not now"}))).unwrap();
+    b.dismiss_proposal(&user(), &rep, 2, "not now").unwrap();
     let row = b.get_proposal(&rep, 2).unwrap();
     assert_eq!(row.decision.as_ref().map(|d| d.decision.as_str()), Some("dismissed"));
     assert_eq!(row.decision.unwrap().note, "not now");
-    assert!(matches!(b.keep_proposal(&user(), &rep, 2, confirm(&b, "proposal.keep", &rep, json!({"index": 2}))), Err(AbError::Conflict(_))), "a dismissed proposal is decided");
+    assert!(matches!(b.keep_proposal(&user(), &rep, 2), Err(AbError::Conflict(_))), "a dismissed proposal is decided");
     let open = b.list_proposals(Some(&p.id), None, None, true).unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].index, 3);
@@ -519,8 +515,7 @@ fn concurrent_keeps_from_two_processes_create_one_task() {
                 let dir = d.path().to_path_buf();
                 s.spawn(move || {
                     let other = board(&dir); // its own connection, like a second process
-                    let c = other.confirmation_preview("proposal.keep", &rep, json!({"index": 1})).unwrap().confirm_gui();
-                    other.keep_proposal(&user(), &rep, 1, Some(c)).is_ok()
+                    other.keep_proposal(&user(), &rep, 1).is_ok()
                 })
             })
             .collect();
@@ -632,6 +627,6 @@ fn migration_v6_keeps_old_reports_and_their_order_and_reads_them_as_unbound() {
     let bind = b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap();
     assert!(!bind.bound);
     assert!(bind.issues.is_empty(), "{:?}", bind.issues);
-    let preview = b.confirmation_preview("task.approve_done", &t.id, Board::approve_details("", false, None)).unwrap();
+    let preview = b.confirmation_preview("task.approve_done", &t.id, json!({"note": "", "acknowledge_open_issues": false})).unwrap();
     b.approve_done(&user(), &t.id, "", false, Some(preview.confirm_gui())).unwrap();
 }

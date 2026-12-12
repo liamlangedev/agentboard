@@ -26,6 +26,8 @@ pub struct ProjectData {
     pub runs: Vec<Run>,
     pub requests: Vec<StartRequest>,
     pub events: Vec<Event>,
+    /// What waits for the owner in this project (derived from the database on every load).
+    pub needs_you: Vec<agentboard_core::needsyou::NeedsItem>,
 }
 
 pub struct TaskData {
@@ -71,6 +73,7 @@ pub fn load_project(b: &Board, id: &str) -> AbResult<ProjectData> {
         runs: b.list_runs(Some(id), false)?,
         requests: b.list_start_requests(Some(id), true)?,
         events: b.list_events(Some(id), None, None, 14, 0)?,
+        needs_you: agentboard_core::needsyou::needs_you(b, Some(id))?,
     })
 }
 
@@ -133,14 +136,14 @@ impl Jobs {
         });
     }
 
-    pub fn spawn_review(&mut self, cfg: &Config, task: String, ctx: eframe::egui::Context) {
+    pub fn spawn_review(&mut self, cfg: &Config, task: String, selected_final: Option<String>, ctx: eframe::egui::Context) {
         if self.review_running {
             return;
         }
         self.review_running = true;
         let (tx, cfg) = (self.tx.clone(), cfg.clone());
         std::thread::spawn(move || {
-            let r = Board::open(cfg).and_then(|b| review::review_info(&b, &task));
+            let r = Board::open(cfg).and_then(|b| review::review_info_for(&b, &task, selected_final.as_deref()));
             let _ = tx.send(JobResult::Review(task, r));
             ctx.request_repaint();
         });

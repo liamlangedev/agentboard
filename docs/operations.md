@@ -76,6 +76,8 @@ allow_noninteractive_start = false   # legacy, ignored: every start needs a huma
 
 Schema version lives in `PRAGMA user_version`. New versions only add migrations; data is never deleted by an update. A database written by a newer AgentBoard is refused, not modified.
 
+Schema v6 (step 4) adds `reports.raw_body`, `candidates` and `proposal_decisions`; old reports keep their order and are read as report schema 1; history from before it reads as unbound in a review.
+
 ## Crash recovery
 
 | situation | what happens |

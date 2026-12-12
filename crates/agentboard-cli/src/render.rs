@@ -345,6 +345,19 @@ pub fn review(i: &ReviewInfo) -> String {
     s
 }
 
+/// The binding of a review in a few lines (also printed before an approval is confirmed).
+pub fn binding_lines(bd: &agentboard_core::binding::ReviewBinding) -> String {
+    let mut s = format!("Final report: {} (run {})\n", bd.final_id.clone().unwrap_or_else(|| "none".into()), bd.run_id.clone().unwrap_or_else(|| "none".into()));
+    match &bd.unbound_reason {
+        Some(why) => s.push_str(&format!("UNBOUND: not tied to a state of the work: {why}\n")),
+        None => s.push_str(&format!("Work state (candidate): {}\n", bd.candidate_digest().unwrap_or(""))),
+    }
+    for i in &bd.issues {
+        s.push_str(&format!("Open issue: {i}\n"));
+    }
+    s
+}
+
 pub fn proposals(v: &[agentboard_core::proposals::ProposalRow]) -> String {
     if v.is_empty() {
         return "no proposals\n".into();

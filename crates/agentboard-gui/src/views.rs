@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::theme::*;
 use agentboard_core::model::*;
 use agentboard_core::overview::{ReportState, TaskCard};
-use agentboard_core::util::{ago, clip, one_line};
+use agentboard_core::util::{ago, clip, one_line, sanitize_display};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 
 pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
@@ -543,8 +543,7 @@ impl App {
         if let Some(e) = &self.load_error {
             banner(ui, RED(), |ui| ui.label(format!("Could not read: {e}")));
         }
-        let open: Vec<&Decision> = pd.decisions.iter().filter(|d| d.status == DecisionStatus::Open).collect();
-        let n_items = pd.requests.len() + open.len() + self.overlaps.len();
+        let n_items = pd.needs_you.len() + self.overlaps.len();
         if n_items == 0 {
             return;
         }
@@ -553,9 +552,15 @@ impl App {
             let col = if conflicts > 0 { RED() } else { AMBER() };
             let mut toggle = false;
             banner(ui, col, |ui| {
-                ui.label(RichText::new(it(I_WARN, "Needs attention")).color(col).strong());
-                if !pd.requests.is_empty() { chip(ui, &format!("{} start request", pd.requests.len()), AMBER()); }
-                if !open.is_empty() { chip(ui, &format!("{} decision", open.len()), AMBER()); }
+                ui.label(RichText::new(it(I_WARN, "Needs you")).color(col).strong());
+                for cat in ["start_request", "challenge_request", "question", "decision", "review", "run_problem", "message"] {
+                    let n = pd.needs_you.iter().filter(|i| i.category == cat).count();
+                    if n > 0 {
+                        if let Some(first) = pd.needs_you.iter().find(|i| i.category == cat) {
+                            chip(ui, &format!("{n} {}", first.category_label().to_lowercase()), AMBER());
+                        }
+                    }
+                }
                 if conflicts > 0 { chip(ui, &format!("{conflicts} merge conflict"), RED()); }
                 let ov = self.overlaps.len() - conflicts;
                 if ov > 0 { chip(ui, &format!("{ov} same-file"), ORANGE()); }
@@ -572,35 +577,46 @@ impl App {
         }
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            let more_req = pd.requests.len().saturating_sub(2);
-            let more_dec = open.len().saturating_sub(2);
-            for r in pd.requests.iter().take(2) {
-                let title = pd.cards.iter().find(|c| c.task.id == r.task_id).map(|c| c.task.title.clone()).unwrap_or_default();
+            // the same items, order and one-line text as `agentboard needs-you` (derived from the database)
+            for item in &pd.needs_you {
                 banner(ui, AMBER(), |ui| {
-                    ui.label(RichText::new(it(I_PLAY, "Start request")).color(AMBER()).strong());
-                    ui.label(format!("{} wants to start an agent run for \"{}\"", r.requested_by, clip(&one_line(&title), 48)));
-                    if primary(ui, "Review & approve").clicked() {
-                        self.acts.push(Action::PrepareStart { task_id: r.task_id.clone(), request: Some(r.id.clone()) });
+                    ui.label(RichText::new(item.category_label()).color(AMBER()).strong());
+                    ui.add(egui::Label::new(clip(&one_line(&item.line()[item.category_label().len() + 2..]), 150)).truncate()).on_hover_text(sanitize_display(&item.line()));
+                    match item.category.as_str() {
+                        "start_request" => {
+                            if primary(ui, "Review & approve").clicked() {
+                                if let Some(t) = &item.task_id {
+                                    self.acts.push(Action::PrepareStart { task_id: t.clone(), request: Some(item.ref_id.clone()) });
+                                }
+                            }
+                            if link_btn(ui, "Reject").clicked() {
+                                self.acts.push(Action::RejectRequest(item.ref_id.clone()));
+                            }
+                        }
+                        "challenge_request" => {
+                            if ghost(ui, "Open Agents").clicked() {
+                                self.acts.push(Action::Go(View::Agents));
+                            }
+                        }
+                        "decision" => {
+                            if ghost(ui, "Decide").clicked() {
+                                self.dialog = Some(Dialog::Decide { id: item.ref_id.clone(), title: item.title.clone(), outcome: String::new() });
+                            }
+                        }
+                        _ => {
+                            if let Some(t) = &item.task_id {
+                                if ghost(ui, "Open task").clicked() {
+                                    self.acts.push(Action::OpenTask(t.clone()));
+                                }
+                            }
+                        }
                     }
-                    if link_btn(ui, "Reject").clicked() {
-                        self.acts.push(Action::RejectRequest(r.id.clone()));
+                    #[cfg(test)]
+                    {
+                        let r = ui.min_rect();
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("needs_item", item.ref_id.clone())), r));
                     }
                 });
-            }
-            if more_req > 0 {
-                ui.label(dim(format!("+ {more_req} more start request(s) - see Agents")));
-            }
-            for d in open.iter().take(2) {
-                banner(ui, AMBER(), |ui| {
-                    ui.label(RichText::new(it(I_GAVEL, "Decision needed")).color(AMBER()).strong());
-                    ui.label(clip(&one_line(&d.title), 90));
-                    if ghost(ui, "Decide").clicked() {
-                        self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });
-                    }
-                });
-            }
-            if more_dec > 0 {
-                ui.label(dim(format!("+ {more_dec} more open decision(s)")));
             }
             let more = self.overlaps.len().saturating_sub(2);
             for o in self.overlaps.iter().take(2) {

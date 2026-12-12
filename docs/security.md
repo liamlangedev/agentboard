@@ -84,6 +84,10 @@ Tested for omp 19.4.11 without any model call (`cargo test --workspace`; the tes
 
 Actor names are audit labels, not authority. Privileged actions (also registering repositories and folders, starting or continuing an orchestrator session, starting a Challenge and starting several runs at once) require a GUI confirmation or an answer on the controlling terminal; flags, environment variables, JSON, reports and `--yes` cannot provide it. Confirmation is bound to the displayed action and its relevant state, is single-use, and must be repeated if that state changes. Start requests remain available to agents, but do not grant permission to start. In the GUI, the start and completion dialogs already show everything the confirmation covers, so their button is the confirmation; it only counts if the board still matches what the dialog shows. Other actions open a short review dialog first. Used confirmation ids are kept for 30 days.
 
+## Candidates and proposals (step 4)
+
+Work folders are agent-written. The candidate capture reads them without following symlinks (the opened descriptor is checked against the tree), records a link out of the tree as rejected and never copies contents. Proposals are text from the agent: they become backlog tasks only through the owner's `proposal keep`; agent actors are refused.
+
 ## Known limits (honest list)
 
 1. **Credentials + network.** The agent needs your provider login and network. Whatever is readable inside the cage could be sent out by a malicious or manipulated agent. The cage reduces *what* is readable; it does not prevent exfiltration of that. For Pi that is `models.json` with the provider API key. For omp it is one access token (see "omp login" below). There is no auth proxy and no network-isolated mode in this version.

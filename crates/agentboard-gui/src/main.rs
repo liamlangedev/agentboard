@@ -98,8 +98,8 @@ impl App {
                     s if s.starts_with("confirm-stop:") => self.acts.push(Action::StopRun(s[13..].to_string())),
                     s if s.starts_with("confirm-approve:") => {
                         let id = s[16..].to_string();
-                        let issues = self.board.get_task(&id).and_then(|t| self.board.evidence_issues(&t)).unwrap_or_default();
-                        self.dialog = Some(Dialog::Approve { task_id: id, note: String::new(), ack: true, issues, integration: None });
+                        let Ok((issues, integration, shown, stamp)) = self.approval_view(&id, None) else { return };
+                        self.dialog = Some(Dialog::Approve { task_id: id, note: String::new(), ack: true, issues, integration, final_id: None, shown, stamp });
                     }
                     s if s.starts_with("task:") => self.acts.push(Action::OpenTask(s[5..].to_string())),
                     s if s.starts_with("board:") => self.acts.push(Action::OpenProject(s[6..].to_string())),

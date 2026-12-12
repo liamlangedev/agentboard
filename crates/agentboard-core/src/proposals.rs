@@ -3,10 +3,9 @@
 //! A proposal is data. It becomes a backlog task only when the owner keeps it, and then at most once
 //! per (report, proposal number): the primary key of `proposal_decisions` makes a second keep (a
 //! double click, a re-ingested report, the GUI and the CLI at the same time) fail instead of creating
-//! a second task. Dismissing records the owner's decision and nothing else. Both are privileged
-//! actions with a human confirmation, like every change the owner decides.
+//! a second task. Dismissing records the owner's decision and nothing else. Both are owner actions
+//! (one click, one command); an agent actor is refused.
 
-use crate::authority::HumanConfirmation;
 use crate::board::{log_event, Board};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
@@ -97,20 +96,21 @@ impl Board {
     }
 
     /// Keep a proposal as an idea: one backlog task, linked to the source task and report.
-    pub fn keep_proposal(&self, actor: &Actor, report_id: &str, index: usize, confirmation: Option<HumanConfirmation>) -> AbResult<Task> {
-        self.decide_proposal(actor, report_id, index, true, "", confirmation).map(|t| t.expect("keep creates a task"))
+    pub fn keep_proposal(&self, actor: &Actor, report_id: &str, index: usize) -> AbResult<Task> {
+        self.decide_proposal(actor, report_id, index, true, "").map(|t| t.expect("keep creates a task"))
     }
 
-    pub fn dismiss_proposal(&self, actor: &Actor, report_id: &str, index: usize, note: &str, confirmation: Option<HumanConfirmation>) -> AbResult<()> {
-        self.decide_proposal(actor, report_id, index, false, note, confirmation).map(|_| ())
+    pub fn dismiss_proposal(&self, actor: &Actor, report_id: &str, index: usize, note: &str) -> AbResult<()> {
+        self.decide_proposal(actor, report_id, index, false, note).map(|_| ())
     }
 
-    fn decide_proposal(&self, actor: &Actor, report_id: &str, index: usize, keep: bool, note: &str, confirmation: Option<HumanConfirmation>) -> AbResult<Option<Task>> {
+    fn decide_proposal(&self, actor: &Actor, report_id: &str, index: usize, keep: bool, note: &str) -> AbResult<Option<Task>> {
+        if !actor.is_user() {
+            return Err(AbError::ApprovalRequired("keeping or dismissing a proposal is the owner's decision".into()));
+        }
         check_id(IdKind::Report, report_id)?;
         let row = self.get_proposal(report_id, index)?;
         let source = self.get_task(&row.task_id)?;
-        let action = if keep { "proposal.keep" } else { "proposal.dismiss" };
-        let details = if keep { json!({"index": index}) } else { json!({"index": index, "note": note}) };
         let new_task = new_id(IdKind::Task);
         let ts = now();
         with_tx(&self.conn, |c| {
@@ -118,7 +118,6 @@ impl Board {
             if let Some(d) = c.query_row("SELECT decision, task_id FROM proposal_decisions WHERE report_id=? AND idx=?", params![report_id, index as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
                 return Err(conflict!("proposal {index} of report {report_id} was already {}{}", d.0, d.1.map(|t| format!(" (task {t})")).unwrap_or_default()));
             }
-            self.consume_confirmation(c, confirmation, action, report_id, details)?;
             if keep {
                 let title = crate::util::clip(row.proposal.title.trim(), 200);
                 c.execute(

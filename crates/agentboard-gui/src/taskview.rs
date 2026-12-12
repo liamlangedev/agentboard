@@ -187,15 +187,18 @@ impl App {
             }
             // ---- verification first: this is what decides about done
             let started = !td.runs.is_empty() || !td.reports.is_empty() || t.status == TaskStatus::Review;
+            // the issues of the selected final plus the candidate checks (what the approval is bound to);
+            // until the review has loaded, the default list
+            let shown_issues: Vec<String> = self.review.as_ref().filter(|r| r.task_id == t.id).map(|r| r.evidence_issues.clone()).unwrap_or_else(|| td.issues.clone());
             if t.status != TaskStatus::Done && started {
-                let col = if td.issues.is_empty() { GREEN() } else { AMBER() };
+                let col = if shown_issues.is_empty() { GREEN() } else { AMBER() };
                 let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(it(I_EYE, "Before you approve")).family(bold_family()).color(col));
-                    if td.issues.is_empty() {
+                    if shown_issues.is_empty() {
                         ui.label(dim("No open evidence issues recorded. Reports are agent statements, not proof: check the diff yourself."));
                     } else {
-                        for i in &td.issues {
+                        for i in &shown_issues {
                             copyable(ui, RichText::new(format!("\u{2022}  {i}")).size(13.0));
                         }
                     }
@@ -247,15 +250,8 @@ impl App {
             for r in td.runs.iter().rev() {
                 self.task_run_ui(ui, r, &td);
             }
-            // answers of Challenge sessions: agent output, never a verdict
-            for n in &td.notes {
-                let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(it(I_BOLT, &sanitize_display(&n.label))).color(PURPLE()));
-                    copyable(ui, sanitize_display(n.body.trim()));
-                    ui.label(dim(format!("stored {}", ago(&n.created_at))));
-                });
-                accent_bar(ui, resp.response.rect, PURPLE());
+            if !started {
+                notes_ui(ui, &td.notes);
             }
             if started {
             // review: changes
@@ -323,12 +319,15 @@ impl App {
                     }
                 }
             }
+            self.binding_ui(ui, &t.id);
             // reports
             caption(ui, &format!("Reports ({})", td.reports.len()));
             ui.label(dim("A report is a statement by the agent (or by you), not proof."));
             for rep in td.reports.iter().rev() {
-                self.report_ui(ui, rep);
+                self.report_ui(ui, rep, "all");
             }
+            // answers of Challenge sessions, next to the reports they dispute: agent output, never a verdict
+            notes_ui(ui, &td.notes);
             }
             // decisions
             if td.decisions.iter().any(|d| d.status != DecisionStatus::Open) {
@@ -402,11 +401,11 @@ impl App {
         });
     }
 
-    fn report_ui(&mut self, ui: &mut egui::Ui, rep: &Report) {
+    fn report_ui(&mut self, ui: &mut egui::Ui, rep: &Report, salt: &str) {
         match (&rep.body, rep.valid) {
             (Some(b), true) => {
                 let title = format!("[{}] {} - {} ({})", b.report_type, clip(&one_line(&b.summary), 90), ago(&rep.received_at), rep.source);
-                egui::CollapsingHeader::new(title).id_salt(&rep.id).show(ui, |ui| {
+                egui::CollapsingHeader::new(title).id_salt((salt, &rep.id)).default_open(!rep.body.as_ref().map(|b| b.proposals.is_empty()).unwrap_or(true) && self.board.list_proposals(None, Some(&rep.task_id), Some(&rep.id), true).map(|v| !v.is_empty()).unwrap_or(false)).show(ui, |ui| {
                     copyable(ui, sanitize_display(&b.summary));
                     for (name, list) in [("Changes", &b.changes), ("Open items", &b.open_items), ("Decisions needed", &b.decisions_needed), ("Risks", &b.risks)] {
                         if !list.is_empty() {
@@ -435,7 +434,50 @@ impl App {
                             }
                         });
                     }
-                    ui.label(dim(format!("architecture impact: {} | report {}", b.architecture_impact, rep.id)));
+                    if !b.proposals.is_empty() {
+                        ui.label(RichText::new(format!("Proposals ({}): ideas of the worker, nothing happens unless you keep one", b.proposals.len())).strong());
+                    }
+                    for (n, p) in b.proposals.iter().enumerate() {
+                        let index = n + 1;
+                        let decision = self.board.proposal_decision(&rep.id, index).ok().flatten();
+                        panel_frame().inner_margin(egui::Margin::same(5)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("#{index}")).monospace());
+                                copyable(ui, RichText::new(sanitize_display(p.title.trim())).color(CREAM()));
+                            });
+                            for (label, v) in [("Observation", &p.observation), ("Proposed experiment", &p.proposed_experiment), ("Expected benefit", &p.expected_benefit), ("Cost or downside", &p.cost_or_downside), ("Evidence", &p.evidence_ref), ("Scope", &p.scope)] {
+                                if !v.trim().is_empty() {
+                                    copyable(ui, format!("{label}: {}", sanitize_display(v.trim())));
+                                }
+                            }
+                            match &decision {
+                                Some(d) if d.decision == "kept" => {
+                                    chip(ui, &format!("kept as idea {}", d.task_id.clone().unwrap_or_default()), GREEN());
+                                }
+                                Some(d) => {
+                                    chip(ui, &d.decision, GRAY());
+                                }
+                                None => {
+                                    ui.horizontal(|ui| {
+                                        let keep = primary(ui, "Keep as idea");
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("keep_proposal", rep.id.clone(), index)), keep.rect));
+                                        if keep.on_hover_text("Creates one backlog task from this proposal (asks you to confirm)").clicked() {
+                                            self.acts.push(Action::ProposalDecision { report_id: rep.id.clone(), index, keep: true });
+                                        }
+                                        let dismiss = ghost(ui, "Dismiss");
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("dismiss_proposal", rep.id.clone(), index)), dismiss.rect));
+                                        if dismiss.clicked() {
+                                            self.acts.push(Action::ProposalDecision { report_id: rep.id.clone(), index, keep: false });
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    ui.label(dim(format!("schema v{} | architecture impact: {} | report {}", b.schema_version, b.architecture_impact, rep.id)));
                     if ui.button(it(I_BOLT, "Challenge a claim of this report...")).on_hover_text("A fresh read-only session that sees only the claim and the evidence").clicked() {
                         self.dialog = Some(Dialog::NewChallenge { task_id: rep.task_id.clone(), report_id: Some(rep.id.clone()), claim: String::new() });
                     }
@@ -445,5 +487,180 @@ impl App {
                 ui.colored_label(RED(), format!("REJECTED report {} ({}): {}", rep.id, rep.source_file.clone().unwrap_or_default(), one_line(rep.rejection_reason.as_deref().unwrap_or(""))));
             }
         }
+    }
+
+    /// The review panel's raw material, next to the selected final: what the review is bound to, the files
+    /// of the work, the artifacts, the tests as reported and the reports of the run in order. Nothing here
+    /// is summarised by the board.
+    fn binding_ui(&mut self, ui: &mut egui::Ui, task_id: &str) {
+        let Some(info) = self.review.clone().filter(|r| r.task_id == task_id) else { return };
+        let bd = &info.binding;
+        ui.separator();
+        caption(ui, "Review is bound to");
+        panel_frame().inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Selected final report:");
+                match &bd.final_id {
+                    Some(f) => copyable(ui, mono(f)),
+                    None => chip(ui, "none", AMBER()),
+                };
+                ui.label(dim(if bd.explicit { "(picked by you)" } else { "(default: latest valid final of the latest run)" }));
+                if let Some(r) = &bd.run_id {
+                    ui.label(dim(format!("run {r}")));
+                }
+            });
+            if bd.finals.len() > 1 || bd.explicit {
+                ui.label(dim("Final reports of this task (you can review another one):"));
+                for f in &bd.finals {
+                    ui.horizontal_wrapped(|ui| {
+                        let selected = bd.final_id.as_deref() == Some(f.report_id.as_str());
+                        copyable(ui, mono(&f.report_id));
+                        ui.label(dim(format!("{} {}{}", f.run_id.clone().unwrap_or_else(|| format!("written by {}", f.source)), ago(&f.received_at), if f.default { "  [default]" } else { "" })));
+                        if selected {
+                            chip(ui, "reviewing", GREEN());
+                        } else {
+                            let b = ghost(ui, "Review this one");
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("select_final", f.report_id.clone())), b.rect));
+                            if b.clicked() {
+                                self.acts.push(Action::SelectFinal(Some(f.report_id.clone())));
+                            }
+                        }
+                    });
+                }
+                if bd.explicit && ghost(ui, "Back to the default").clicked() {
+                    self.acts.push(Action::SelectFinal(None));
+                }
+            }
+            match &bd.candidate {
+                Some(c) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Work state ({}):", c.kind));
+                        copyable(ui, mono(&format!("{} {}", c.branch.clone().map(|b| format!("branch {b}")).unwrap_or_default(), c.head.clone().map(|h| h.chars().take(10).collect::<String>()).unwrap_or_default())));
+                        copyable(ui, mono(&c.digest.chars().take(16).collect::<String>()));
+                        if bd.candidate_provisional {
+                            chip(ui, "PROVISIONAL: the run is still live", AMBER());
+                        }
+                    });
+                }
+                None => {
+                    ui.label(dim("No work state could be read."));
+                }
+            }
+            if let Some(why) = &bd.unbound_reason {
+                ui.horizontal_wrapped(|ui| {
+                    chip(ui, "UNBOUND", AMBER());
+                    ui.label(dim(format!("{why}. You can still approve; the history will say so.")));
+                });
+            } else {
+                ui.label(dim("A changed file, a new final report or changed issues make a pending approval ask you again."));
+            }
+        });
+        if let Some(c) = &bd.candidate {
+            if !c.entries.is_empty() {
+                egui::CollapsingHeader::new(format!("Changed / new files in the work ({})", c.entries.len())).id_salt("cand_files").show(ui, |ui| {
+                    for e in c.entries.iter().take(300) {
+                        ui.label(RichText::new(format!("{:<2} {}  {}{}", e.state, e.path, e.size.map(|n| format!("{n} bytes")).unwrap_or_else(|| e.kind.clone()), e.note.as_ref().map(|n| format!("  ({n})")).unwrap_or_default())).monospace().small());
+                    }
+                    if c.entries.len() > 300 {
+                        ui.label(dim(format!("... and {} more (agentboard review show --json lists all)", c.entries.len() - 300)));
+                    }
+                });
+            }
+        }
+        if !info.artifacts.is_empty() {
+            egui::CollapsingHeader::new(format!("Artifacts of the run ({})", info.artifacts.len())).id_salt("run_artifacts").show(ui, |ui| {
+                for a in &info.artifacts {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&a.path).monospace().small());
+                        ui.label(dim(format!("{} bytes", a.bytes)));
+                    });
+                    if a.is_image {
+                        self.image_ui(ui, &a.run_id, &a.path, a.bytes);
+                    }
+                }
+            });
+        }
+        if !info.tests.is_empty() {
+            ui.label(RichText::new("Tests as reported (statements)").strong());
+            for t in &info.tests {
+                ui.horizontal_wrapped(|ui| {
+                    let col = match t.result {
+                        TestResult::Passed => GREEN(),
+                        TestResult::Failed => RED(),
+                        _ => AMBER(),
+                    };
+                    chip(ui, t.result.as_str(), col);
+                    copyable(ui, clip(&one_line(&t.command_or_description), 140));
+                    if let Some(e) = &t.evidence_reference {
+                        let (txt, c) = match t.evidence_present {
+                            Some(true) => ("evidence file present in the run's artifacts", GREEN()),
+                            Some(false) => ("evidence file NOT found in the run's artifacts", RED()),
+                            None => ("not checked", GRAY()),
+                        };
+                        ui.label(dim(format!("evidence: {}", clip(&one_line(e), 80))));
+                        chip(ui, txt, c);
+                    }
+                });
+            }
+        }
+        if !info.run_reports.is_empty() {
+            ui.label(RichText::new(format!("Reports of run {} in the order they arrived", bd.run_id.clone().unwrap_or_default())).strong());
+            for rep in info.run_reports.clone().iter() {
+                self.report_ui(ui, rep, "run");
+            }
+        }
+    }
+
+    /// A PNG artifact, decoded on demand: at most 4 MiB of file and 4096 x 4096 pixels, never a symlink.
+    fn image_ui(&mut self, ui: &mut egui::Ui, run_id: &str, path: &str, bytes: u64) {
+        const MAX_BYTES: u64 = 4 * 1024 * 1024;
+        const MAX_SIDE: u32 = 4096;
+        let key = format!("{run_id}/{path}");
+        egui::CollapsingHeader::new(format!("show image {path}")).id_salt(("img", &key)).show(ui, |ui| {
+            if bytes > MAX_BYTES {
+                ui.label(dim(format!("not shown: {bytes} bytes is over the {MAX_BYTES} byte limit")));
+                return;
+            }
+            if !self.images.contains_key(&key) {
+                let loaded = agentboard_core::review::read_run_artifact(&self.board, run_id, path, MAX_BYTES).map_err(|e| e.to_string()).and_then(|data| {
+                    use image::ImageDecoder;
+                    let dec = image::codecs::png::PngDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
+                    let (w, h) = dec.dimensions();
+                    if w > MAX_SIDE || h > MAX_SIDE {
+                        return Err(format!("not shown: {w} x {h} pixels is over the {MAX_SIDE} x {MAX_SIDE} limit"));
+                    }
+                    let img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?.to_rgba8();
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+                    Ok(self.ctx.load_texture(format!("artifact:{key}"), ci, egui::TextureOptions::LINEAR))
+                });
+                self.images.insert(key.clone(), loaded);
+            }
+            match self.images.get(&key) {
+                Some(Ok(tex)) => {
+                    let size = tex.size_vec2();
+                    let scale = (ui.available_width() / size.x).min(1.0);
+                    ui.image((tex.id(), size * scale));
+                }
+                Some(Err(e)) => {
+                    ui.label(dim(e.clone()));
+                }
+                None => {}
+            }
+        });
+    }
+}
+
+/// Answers of Challenge sessions (draft notes): agent output, never a verdict.
+fn notes_ui(ui: &mut egui::Ui, notes: &[TaskNote]) {
+    for n in notes {
+        let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(it(I_BOLT, &sanitize_display(&n.label))).color(PURPLE()));
+            copyable(ui, sanitize_display(n.body.trim()));
+            ui.label(dim(format!("stored {}", ago(&n.created_at))));
+        });
+        accent_bar(ui, resp.response.rect, PURPLE());
     }
 }

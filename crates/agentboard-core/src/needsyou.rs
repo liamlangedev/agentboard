@@ -100,7 +100,7 @@ pub fn needs_you(board: &Board, project_id: Option<&str>) -> AbResult<Vec<NeedsI
             let reports = board.list_reports(&t.id)?;
             if let Some(run) = runs.last() {
                 // 2. the last valid report of the latest run is a question
-                let last = reports.iter().filter(|r| r.valid && r.run_id.as_deref() == Some(run.id.as_str())).next_back();
+                let last = reports.iter().rfind(|r| r.valid && r.run_id.as_deref() == Some(run.id.as_str()));
                 if let Some((rep, b)) = last.and_then(|r| r.body.as_ref().map(|b| (r, b))) {
                     if b.report_type == ReportType::Question {
                         items.push(NeedsItem { priority: 2, category: "question".into(), project_id: pid.clone(), task_id: Some(t.id.clone()), ref_id: rep.id.clone(), title: format!("Question on task {} {}", t.id, t.title), detail: b.summary.clone(), run_state: Some(run_state(run)), since: rep.received_at.clone() });

@@ -85,23 +85,6 @@ impl ConfirmationPreview {
                 if self.details.get("acknowledge_open_issues").and_then(Value::as_bool) == Some(true) { push("You acknowledge", "the open issues above".into()); }
                 push("Note", d("note"));
                 push("Integration", st("/integration"));
-                push("Final report", format!("{} (run {})", st("/review/final_id"), st("/review/run_id")));
-                if self.state.pointer("/review/bound").and_then(Value::as_bool) == Some(true) {
-                    push("Work state (candidate)", format!("{} {} {}{}", st("/review/kind"), st("/review/head").chars().take(10).collect::<String>(), st("/review/candidate_digest").chars().take(16).collect::<String>(),
-                        if self.state.pointer("/review/provisional").and_then(Value::as_bool) == Some(true) { " (provisional: the run is still live)" } else { "" }));
-                } else {
-                    push("UNBOUND", format!("this approval is not tied to a state of the work: {}", st("/review/unbound_reason")));
-                }
-            }
-            "proposal.keep" | "proposal.dismiss" => {
-                let keep = self.action == "proposal.keep";
-                push(if keep { "Keep as idea (one backlog task)" } else { "Dismiss proposal" }, format!("proposal {} of report {} (task {})", self.details.get("index").and_then(Value::as_u64).unwrap_or(0), self.target, st("/task")));
-                push("Title", st("/proposal/title"));
-                push("Observation", st("/proposal/observation"));
-                push("Proposed experiment", st("/proposal/proposed_experiment"));
-                push("Expected benefit", st("/proposal/expected_benefit"));
-                push("Cost or downside", st("/proposal/cost_or_downside"));
-                if !keep { push("Note", d("note")); }
             }
             "run.start" => {
                 let caged = self.state.pointer("/start/caged").and_then(Value::as_bool) != Some(false);
@@ -236,20 +219,7 @@ impl Board {
             "task.move" => task_core(target),
             "task.approve_done" => {
                 let task = self.get_task(target)?;
-                let binding = self.review_binding(&task, details.get("final_id").and_then(Value::as_str))?;
-                let mut board = task_evidence(target)?;
-                // the issue list of the selected final (plus the candidate checks) replaces the default one
-                board["core"]["issues"] = json!(binding.issues);
-                let decisions: Vec<Value> = self.list_decisions(&task.project_id, None)?.into_iter().filter(|d| d.task_id.as_deref() == Some(target)).map(|d| json!(d)).collect();
-                Ok(json!({"board": board, "integration": crate::review::integration_note(self, &task), "decisions": decisions,
-                    "review": {"final_id": binding.final_id, "run_id": binding.run_id, "bound": binding.bound, "unbound_reason": binding.unbound_reason,
-                        "candidate_digest": binding.candidate_digest(), "kind": binding.candidate.as_ref().map(|c| c.kind.clone()), "head": binding.candidate.as_ref().and_then(|c| c.head.clone()),
-                        "provisional": binding.candidate_provisional, "sealed_digest": binding.sealed.as_ref().map(|s| s.capture.digest.clone())}}))
-            }
-            "proposal.keep" | "proposal.dismiss" => {
-                let index = details.get("index").and_then(Value::as_u64).ok_or_else(|| AbError::Invalid("missing proposal index".into()))? as usize;
-                let row = self.get_proposal(target, index)?;
-                Ok(json!({"task": row.task_id, "proposal": row.proposal, "decision": row.decision.map(|d| json!({"decision": d.decision, "task_id": d.task_id}))}))
+                Ok(json!({"board": task_evidence(target)?, "integration": crate::review::integration_note(self, &task)}))
             }
             "run.start" => {
                 let opts: crate::runs::StartOpts = serde_json::from_value(details.get("opts").cloned().ok_or_else(|| AbError::Invalid("missing start options".into()))?)?;

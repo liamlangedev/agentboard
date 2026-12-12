@@ -373,9 +373,9 @@ enum ProposalCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Keep a proposal as an idea: creates one backlog task (needs your confirmation).
+    /// Keep a proposal as an idea: creates one backlog task (an owner action; agents are refused).
     Keep { report: String, number: usize },
-    /// Dismiss a proposal (needs your confirmation).
+    /// Dismiss a proposal (an owner action).
     Dismiss {
         report: String,
         number: usize,
@@ -940,13 +940,11 @@ fn proposal(ctx: &Ctx, c: ProposalCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&v)?, || render::proposals(&v));
         }
         ProposalCmd::Keep { report, number } => {
-            let confirmation = b.confirmation_preview("proposal.keep", &report, json!({"index": number}))?.confirm_tty()?;
-            let t = b.keep_proposal(&ctx.actor, &report, number, Some(confirmation))?;
+            let t = b.keep_proposal(&ctx.actor, &report, number)?;
             emit(ctx, serde_json::to_value(&t)?, || format!("proposal {number} of {report} kept as idea: task {} (backlog)\n", t.id));
         }
         ProposalCmd::Dismiss { report, number, note } => {
-            let confirmation = b.confirmation_preview("proposal.dismiss", &report, json!({"index": number, "note": note}))?.confirm_tty()?;
-            b.dismiss_proposal(&ctx.actor, &report, number, &note, Some(confirmation))?;
+            b.dismiss_proposal(&ctx.actor, &report, number, &note)?;
             emit(ctx, json!({"report": report, "number": number, "decision": "dismissed"}), || format!("proposal {number} of {report} dismissed\n"));
         }
     }
@@ -1109,8 +1107,12 @@ fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} is now in review (not done; needs your approval)\n{}", o.task.id, o.warnings.iter().map(|w| format!("gap: {w}\n")).collect::<String>()));
         }
         ReviewCmd::Approve { task, note, ack_open_issues, final_report } => {
-            let confirmation = b.confirmation_preview("task.approve_done", &task, Board::approve_details(&note, ack_open_issues, final_report.as_deref()))?.confirm_tty()?;
-            let o = b.approve_done_selected(&ctx.actor, &task, &note, ack_open_issues, final_report.as_deref(), Some(confirmation))?;
+            let t = b.get_task(&task)?;
+            let binding = b.review_binding(&t, final_report.as_deref())?;
+            let stamp = binding.stamp();
+            eprint!("{}", render::binding_lines(&binding));
+            let confirmation = b.confirmation_preview("task.approve_done", &task, json!({"note": note, "acknowledge_open_issues": ack_open_issues}))?.confirm_tty()?;
+            let o = b.approve_done_selected(&ctx.actor, &task, &note, ack_open_issues, final_report.as_deref(), Some(&stamp), Some(confirmation))?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} approved as done by you\n{}", o.task.id, o.warnings.iter().map(|w| format!("note: {w}\n")).collect::<String>()));
         }
     }

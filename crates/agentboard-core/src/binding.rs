@@ -45,7 +45,21 @@ pub struct ReviewBinding {
     pub issues: Vec<String>,
 }
 
+/// What a review looked at, as plain data: the selected final, the candidate digest and the issue list.
+/// An approval that was prepared against one stamp is refused ("review is stale") when the live review
+/// produces another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewStamp {
+    pub final_id: Option<String>,
+    pub candidate_digest: Option<String>,
+    pub issues: Vec<String>,
+}
+
 impl ReviewBinding {
+    pub fn stamp(&self) -> ReviewStamp {
+        ReviewStamp { final_id: self.final_id.clone(), candidate_digest: self.candidate_digest().map(str::to_string), issues: self.issues.clone() }
+    }
+
     pub fn candidate_digest(&self) -> Option<&str> {
         self.candidate.as_ref().map(|c| c.digest.as_str())
     }

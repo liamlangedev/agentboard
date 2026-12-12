@@ -53,7 +53,10 @@ run preview <t> [--harness pi|omp --base --model --uncaged --ro PATH --rw PATH]
     stop <r> | mark <r> --status interrupted|unknown --reason ... [--force] | close <r>
     messages <r>                           # messages the orchestrator sent to this run, with their state
     peek <r> [--lines N]                   # terminal tail; detail level C, only on request
-review show <t> | diff <r> [--max-bytes] | request <t> [--reason --force] | approve <t> [--note --ack-open-issues]
+review show <t> [--final <b>] | diff <r> [--max-bytes] | request <t> [--reason --force] | approve <t> [--note --ack-open-issues --final <b>]
+needs-you [project]                        # what waits for you, most urgent first (same list as the GUI)
+proposal list [--project --task --report --all] | keep <b> <n> | dismiss <b> <n> [--note]
+report show <b> [--raw]                    # --raw: the file exactly as the agent wrote it
 orchestrator open <p> [--model --no-terminal]   # attach to the live session, else start/continue it (confirmation)
              new <name> [--model --no-terminal] # bare project (name only) + its orchestrator
              list [--project]
@@ -72,4 +75,11 @@ reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--proj
 - `run messages <r>` lists the messages sent to a worker with `queued`, `delivered` or `delivery unknown`; `run status` and `task show` include them.
 - `challenge <task-or-report-id> "<claim>"` creates a Challenge request and starts it after your confirmation. The orchestrator can only request one (`challenge_request`); `challenges list --pending` shows them, `challenges approve <o>` starts one after the same preview, `challenges reject <o>` declines. The session's answer is stored as a draft note on the task (`task show`), labelled as agent output and never as a verdict.
 
-IDs: `p-` project, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, `m-` message, `o-` orchestrator/Challenge session, `n-` note, each followed by 10 base32 characters. Titles are never used as identifiers.
+### Review binding, Needs you, proposals (step 4)
+
+- `review show <task>` is bound to a **selected final report** (default: the latest valid final of the latest run; `--final <report>` picks another) and shows the candidate (git branch, HEAD commit, digest of the dirty tree, or a file manifest for folders without git), whether the review is bound or `UNBOUND` (history from before candidates, user-written finals), the changed/new files with sizes, the artifacts of the run, the tests as reported (with `evidence file present / NOT found / not checked`), the reports of the run in order, open proposals and Challenge notes. A final of an earlier run never satisfies review of a later run.
+- `review approve` prints what the review is bound to, then asks as before. If the selected final, the candidate digest or the issue list changed between your look and the approval it fails with `review is stale, look again`. Approving unbound history works and is marked `[UNBOUND: ...]` in the history.
+- `needs-you [project]` lists, in this order: start requests and requested Challenges; a blocking worker question (with `working` / `idle` / `ended`); open decisions; tasks in review with a final; failed or unknown runs; messages with `delivery unknown`. Proposals never appear.
+- `proposal keep <report> <n>` makes at most one backlog task per (report, proposal number), linked to the source task and report; `dismiss` records the decision. Numbers count from 1. Both are owner actions: one command, no prompt; an agent actor is refused. Repeating them fails.
+
+IDs: `p-` project, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, `m-` message, `o-` orchestrator/Challenge session, `n-` note, `c-` candidate, each followed by 10 base32 characters. Titles are never used as identifiers.

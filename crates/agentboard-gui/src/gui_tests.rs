@@ -14,6 +14,7 @@ struct Gui {
     other: Board,
     ctx: egui::Context,
     time: f64,
+    height: f32,
     _dir: tempfile::TempDir,
 }
 
@@ -45,13 +46,13 @@ impl Gui {
         };
         let ctx = egui::Context::default();
         let app = App::with_ctx(ctx.clone(), open());
-        Gui { app, other: open(), ctx, time: 0.0, _dir: dir }
+        Gui { app, other: open(), ctx, time: 0.0, height: 900.0, _dir: dir }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.05;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, self.height))),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -186,19 +187,21 @@ fn approving_done_is_one_click_on_the_dialog_that_shows_the_issues() {
     let issues = g.other.evidence_issues(&g.other.get_task(&t.id).unwrap()).unwrap();
     assert!(!issues.is_empty(), "a task without a final report must have evidence issues");
 
+    let (_, _, shown, stamp) = g.app.approval_view(&t.id, None).unwrap();
+    assert!(shown.iter().any(|l| l.starts_with("UNBOUND")), "{shown:?}");
     // Not acknowledging the issues: the click does nothing and consumes nothing.
-    g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: false, issues: issues.clone(), integration: None });
+    g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: false, issues: issues.clone(), integration: None, final_id: None, shown: shown.clone(), stamp: stamp.clone() });
     let (_, enabled) = g.ok_button().unwrap();
     assert!(!enabled, "completion must stay disabled until the issues are acknowledged");
     assert_eq!(g.other.get_task(&t.id).unwrap().status, TaskStatus::Review);
 
     // A dialog showing outdated issues is refused, then the user must look again.
-    g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: true, issues: vec!["something else".into()], integration: None });
+    g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: true, issues: vec!["something else".into()], integration: None, final_id: None, shown: shown.clone(), stamp: agentboard_core::binding::ReviewStamp { issues: vec!["something else".into()], ..stamp.clone() } });
     g.click_ok();
     assert!(g.error().is_some());
     assert_eq!(g.other.get_task(&t.id).unwrap().status, TaskStatus::Review);
 
-    g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: true, issues, integration: None });
+    g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: true, issues, integration: None, final_id: None, shown, stamp });
     g.click_ok();
     assert_eq!(g.error(), None);
     assert!(g.app.dialog.is_none());
@@ -482,4 +485,111 @@ fn the_run_history_shows_every_message_with_its_state() {
     let lines = crate::taskview::message_lines(&g.app.td.as_ref().unwrap().messages, "r-aaaaaaaaa1");
     assert_eq!((lines[0].0.as_str(), lines[1].0.as_str()), ("delivered", "delivery unknown"), "{lines:?}");
     assert!(lines[1].1.contains(&m2.text), "{lines:?}");
+}
+
+// ------------------------------------------------------- step 4: review, proposals, needs you
+
+impl Gui {
+    fn run_with_reports(&self, task: &Task, run: &str, created: &str, reports: &[serde_json::Value]) {
+        let work = self._dir.path().join(format!("work-{run}"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("result.txt"), run).unwrap();
+        self.other.conn.execute(&format!("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at) VALUES ('{run}','{}','{}','exited',1,'ab-x','{}','test','{created}')", task.id, task.project_id, work.display()), []).unwrap();
+        let dir = self.other.run_out_dir(run).join("reports");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, r) in reports.iter().enumerate() {
+            let mut r = r.clone();
+            r["run_id"] = run.into();
+            r["task_id"] = task.id.clone().into();
+            std::fs::write(dir.join(format!("{i}.json")), r.to_string()).unwrap();
+        }
+        self.other.ingest_run_output(&self.other.get_run(run).unwrap()).unwrap();
+    }
+
+    fn wait_review(&mut self, pred: impl Fn(&agentboard_core::review::ReviewInfo) -> bool) {
+        for _ in 0..200 {
+            self.settle();
+            if self.app.review.as_ref().map(&pred).unwrap_or(false) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("the review did not load as expected");
+    }
+}
+
+fn final_json(result: &str) -> serde_json::Value {
+    serde_json::json!({"schema": "agentboard.report.v2", "schema_version": 2, "report_type": "final", "summary": "done", "architecture_impact": "none", "tests": [{"command_or_description": "check", "result": result}]})
+}
+
+#[test]
+fn the_review_panel_follows_the_selected_final_and_proposal_buttons_are_one_click() {
+    let mut g = Gui::new();
+    g.height = 4000.0; // the whole task view on screen, no scrolling in the test
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Tune");
+    let mut prog = serde_json::json!({"schema": "agentboard.report.v2", "schema_version": 2, "report_type": "progress", "summary": "p", "architecture_impact": "none"});
+    prog["proposals"] = serde_json::json!([{"title": "Cache it", "observation": "slow", "proposed_experiment": "memoise"}, {"title": "Batch it", "observation": "chatty", "proposed_experiment": "batch"}]);
+    g.run_with_reports(&t, "r-aaaaaaaaa1", "2026-01-01T00:00:00.000Z", &[prog, final_json("failed")]);
+    g.run_with_reports(&t, "r-bbbbbbbbb1", "2026-01-02T00:00:00.000Z", &[final_json("passed")]);
+    g.other.conn.execute("UPDATE tasks SET status='review' WHERE id=?", [&t.id]).unwrap();
+    let finals = g.other.finals_of(&t.id).unwrap();
+    let (old, new) = (finals[0].id.clone(), finals[1].id.clone());
+    g.app.open_task(&t.id);
+    g.wait_review(|r| r.binding.final_id.is_some());
+    let info = g.app.review.clone().unwrap();
+    assert_eq!(info.binding.final_id.as_deref(), Some(new.as_str()), "default: latest final of the latest run");
+    assert!(!info.evidence_issues.iter().any(|i| i.starts_with("test failed")));
+    assert!(info.binding.candidate.as_ref().unwrap().entries.iter().any(|e| e.path == "result.txt"));
+    assert_eq!(info.run_reports.len(), 1);
+
+    // pick the other final: the panel is bound to it and the issues change
+    g.click_stored(egui::Id::new(("select_final", old.clone())));
+    g.wait_review(|r| r.binding.final_id.as_deref() == Some(old.as_str()));
+    let info = g.app.review.clone().unwrap();
+    assert!(info.binding.explicit && info.evidence_issues.iter().any(|i| i.starts_with("test failed")), "{:?}", info.evidence_issues);
+    assert_eq!(info.run_reports.len(), 2, "the reports of the selected run, in order");
+    // the approval dialog carries the selection
+    g.app.apply(Action::PrepareApprove(t.id.clone()));
+    assert!(matches!(&g.app.dialog, Some(Dialog::Approve { final_id: Some(f), .. }) if *f == old));
+    g.app.dialog = None;
+
+    // one click keeps a proposal: no prompt, exactly one backlog task
+    let rep = g.other.list_proposals(Some(&p.id), None, None, true).unwrap()[0].report_id.clone();
+    g.click_stored(egui::Id::new(("keep_proposal", rep.clone(), 1)));
+    assert!(g.app.dialog.is_none(), "no confirmation prompt");
+    assert_eq!(g.other.list_tasks(&p.id, None).unwrap().iter().filter(|x| x.title == "Cache it").count(), 1);
+    g.click_stored(egui::Id::new(("dismiss_proposal", rep.clone(), 2)));
+    assert_eq!(g.other.get_proposal(&rep, 2).unwrap().decision.unwrap().decision, "dismissed");
+    assert!(g.other.list_proposals(Some(&p.id), None, None, true).unwrap().is_empty());
+}
+
+#[test]
+fn needs_you_in_the_gui_is_the_core_list_in_the_same_order_and_survives_a_restart() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let review = g.task(&p.id, "In review");
+    g.run_with_reports(&review, "r-aaaaaaaaa1", "2026-01-01T00:00:00.000Z", &[final_json("passed")]);
+    g.other.conn.execute("UPDATE tasks SET status='review' WHERE id=?", [&review.id]).unwrap();
+    g.other.add_decision(&planner(), &p.id, None, "Which database?", "", None, None).unwrap();
+    let ready = g.task(&p.id, "Wants to start");
+    g.other.move_task(&user(), &ready.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+    g.other.create_start_request(&planner(), &ready.id, serde_json::json!({}), "").unwrap();
+    let expected = agentboard_core::needsyou::needs_you(&g.other, Some(&p.id)).unwrap();
+    assert_eq!(expected.iter().map(|i| i.priority).collect::<Vec<_>>(), [1, 3, 4]);
+
+    g.app.open_project(&p.id);
+    g.app.attention_open = true;
+    g.settle();
+    assert_eq!(g.app.pd.as_ref().unwrap().needs_you, expected);
+    let ys: Vec<f32> = expected.iter().map(|i| g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("needs_item", i.ref_id.clone())))).unwrap_or_else(|| panic!("{} is not drawn", i.ref_id)).min.y).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "drawn in priority order: {ys:?}");
+
+    // a new window on the same board shows the same items (nothing lives in GUI state)
+    let mut cfg = Config::default();
+    cfg.paths.data_dir = Some(g._dir.path().join("data"));
+    let again = App::with_ctx(egui::Context::default(), Board::open(cfg).unwrap());
+    let mut again = again;
+    again.open_project(&p.id);
+    assert_eq!(again.pd.as_ref().unwrap().needs_you, expected);
 }

@@ -68,38 +68,23 @@ fn needs_you_is_the_same_list_as_the_library_and_survives_a_restart() {
 }
 
 #[test]
-fn proposal_keep_and_dismiss_need_the_human_and_never_duplicate() {
+fn proposal_keep_and_dismiss_are_plain_owner_commands_and_never_duplicate() {
     let f = fixture("pk");
     let list = f.s.json(&["proposal", "list", "--project", &f.project]);
     assert_eq!(list.as_array().unwrap().len(), 2);
-    // a script cannot keep or dismiss
-    for args in [vec!["proposal", "keep", &f.proposal_report, "1"], vec!["proposal", "dismiss", &f.proposal_report, "2"]] {
-        let mut all = vec!["--json", "--actor", "user"];
-        all.extend(args);
-        let out = f.s.detached(&all);
-        assert_eq!(out.status.code(), Some(5), "{}", String::from_utf8_lossy(&out.stderr));
-    }
+    // an agent actor is refused
+    let out = f.s.detached(&["--json", "--actor", "hermes", "proposal", "keep", &f.proposal_report, "1"]);
+    assert_eq!(out.status.code(), Some(5), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(f.s.board().list_tasks(&f.project, None).unwrap().len(), 1);
-    // the human keeps #1 on the terminal
-    let args = ["--json", "--actor", "user", "proposal", "keep", &f.proposal_report, "1"];
-    let (child, mut tty, prompt) = pty_command(&f.s, &args, "y");
-    assert!(prompt.contains("Keep as idea") && prompt.contains("Try caching"), "{prompt}");
-    Scratch::answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
+    // the owner keeps #1 with one command, no prompt, no terminal
+    let out = f.s.detached(&["--json", "--actor", "user", "proposal", "keep", &f.proposal_report, "1"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    // a second keep of the same proposal (another terminal, a double click) is refused
-    let (child, mut tty, _) = pty_command(&f.s, &args, "y");
-    Scratch::answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success());
+    let again = f.s.detached(&["--json", "--actor", "user", "proposal", "keep", &f.proposal_report, "1"]);
+    assert!(!again.status.success());
     let tasks = f.s.board().list_tasks(&f.project, None).unwrap();
     assert_eq!(tasks.iter().filter(|t| t.title == "Try caching").count(), 1);
-    // dismiss #2
-    let args = ["--json", "--actor", "user", "proposal", "dismiss", &f.proposal_report, "2", "--note", "later"];
-    let (child, mut tty, prompt) = pty_command(&f.s, &args, "y");
-    assert!(prompt.contains("Dismiss proposal"), "{prompt}");
-    Scratch::answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    let out = f.s.detached(&["--json", "--actor", "user", "proposal", "dismiss", &f.proposal_report, "2", "--note", "later"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let all = f.s.json(&["proposal", "list", "--all", "--report", &f.proposal_report]);
     let states: Vec<Value> = all.as_array().unwrap().iter().map(|p| p["decision"]["decision"].clone()).collect();
     assert_eq!(states, [json!("kept"), json!("dismissed")]);
@@ -125,11 +110,12 @@ fn review_show_is_bound_and_approval_of_unbound_history_is_marked() {
     assert!(!bad.status.success());
     // approval from the terminal works for old history and says so
     let args = ["--json", "--actor", "user", "review", "approve", &f.task, "--final", &f.final_report];
-    let (child, mut tty, prompt) = pty_command(&f.s, &args, &f.task);
-    assert!(prompt.contains("UNBOUND") && prompt.contains(&f.final_report), "{prompt}");
+    let (child, mut tty, _prompt) = pty_command(&f.s, &args, &f.task);
     Scratch::answer(&mut tty, &f.task);
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("UNBOUND") && err.contains(&f.final_report), "the binding is shown before the confirmation: {err}");
     let hist = f.s.json(&["task", "history", &f.task]);
     assert!(hist.to_string().contains("UNBOUND"));
     // the raw text of a report

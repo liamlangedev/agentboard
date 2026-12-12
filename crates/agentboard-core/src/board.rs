@@ -972,26 +972,17 @@ impl Board {
         Ok(MoveOutcome { task: self.get_task(id)?, from, warnings })
     }
 
-    /// The details a confirmation of `approve_done` is made for. The final is part of them only when
-    /// the owner picked one; the default selection is part of the bound state instead.
-    pub fn approve_details(note: &str, acknowledge_open_issues: bool, final_id: Option<&str>) -> serde_json::Value {
-        let mut d = json!({"note": note, "acknowledge_open_issues": acknowledge_open_issues});
-        if let Some(f) = final_id {
-            d["final_id"] = json!(f);
-        }
-        d
-    }
-
     /// Explicit user approval: review -> done. Open evidence issues must be
     /// acknowledged explicitly; the acknowledgement is recorded in the history.
     pub fn approve_done(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
-        self.approve_done_selected(actor, id, note, acknowledge_open_issues, None, confirmation)
+        self.approve_done_selected(actor, id, note, acknowledge_open_issues, None, None, confirmation)
     }
 
-    /// Approval bound to a selected final report (`None` = the default selection) and to the state of
-    /// the work: the confirmation is only valid while the selected final, the candidate digest and the
-    /// issue list are the ones the owner saw.
-    pub fn approve_done_selected(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, final_id: Option<&str>, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
+    /// Approval for a selected final report (`None` = the default selection). When `expected` is given
+    /// (what the owner looked at), it must still equal the live review: a changed candidate, a new final or
+    /// changed issues give "review is stale, look again". The record of the approval carries the binding.
+    #[allow(clippy::too_many_arguments)]
+    pub fn approve_done_selected(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, final_id: Option<&str>, expected: Option<&crate::binding::ReviewStamp>, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
         let t = self.get_task(id)?;
         if t.status != TaskStatus::Review {
             return Err(conflict!("task {id} is {}, not in review. Request a review first.", t.status));
@@ -1000,6 +991,11 @@ impl Board {
             return Err(conflict!("task {id} still has an active (or unknown) run; resolve it before approving"));
         }
         let binding = self.review_binding(&t, final_id)?;
+        if let Some(e) = expected {
+            if *e != binding.stamp() {
+                return Err(conflict!("review is stale, look again: the selected final report, the state of the work or the evidence issues changed since you looked"));
+            }
+        }
         let issues = binding.issues.clone();
         if !issues.is_empty() && !acknowledge_open_issues {
             return Err(AbError::ApprovalRequired(format!(
@@ -1014,7 +1010,7 @@ impl Board {
             None => String::new(),
         };
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "task.approve_done", id, Self::approve_details(note, acknowledge_open_issues, final_id))?;
+            self.consume_confirmation(c, confirmation, "task.approve_done", id, json!({"note": note, "acknowledge_open_issues": acknowledge_open_issues}))?;
             let n = c.execute(
                 "UPDATE tasks SET status='done', blocked_reason='', status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND version=? AND status='review'",
                 params![ts, ts, id, t.version],

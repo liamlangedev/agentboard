@@ -362,8 +362,12 @@ impl App {
                         ui.checkbox(open_terminals, "Open a terminal window for each run");
                         outcome = buttons(ui, &format!("Confirm and start {} runs", requests.len()), true);
                     }
-                    Dialog::Approve { note, ack, issues, integration, .. } => {
+                    Dialog::Approve { note, ack, issues, integration, shown, .. } => {
                         ui.label("You are about to mark this task as DONE. This is your decision; it does not merge or push anything.");
+                        for line in shown.iter() {
+                            let col = if line.starts_with("UNBOUND") { AMBER() } else { TEXT() };
+                            ui.label(RichText::new(line.clone()).color(col));
+                        }
                         if let Some(i) = integration {
                             ui.colored_label(AMBER(), i.clone());
                         }

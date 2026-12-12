@@ -63,7 +63,9 @@ pub enum Dialog {
         request: Option<String>,
         show_mounts: bool,
     },
-    Approve { task_id: String, note: String, ack: bool, issues: Vec<String>, integration: Option<String> },
+    /// `shown` is what the owner reads (the preview's lines: selected final, candidate, issues); the click only
+    /// counts while the board still produces exactly these lines.
+    Approve { task_id: String, note: String, ack: bool, issues: Vec<String>, integration: Option<String>, final_id: Option<String>, shown: Vec<String>, stamp: agentboard_core::binding::ReviewStamp },
     Block { task_id: String, reason: String },
     Override { task_id: String, to: TaskStatus, reason: String },
     NewDecision { project: String, task: Option<String>, title: String, body: String },
@@ -100,6 +102,10 @@ pub struct App {
     pub td: Option<TaskData>,
     pub overlaps: Vec<Overlap>,
     pub review: Option<ReviewInfo>,
+    /// The final report the owner picked for the review of the open task (`None` = the default).
+    pub review_final: Option<String>,
+    /// Decoded PNG artifacts shown in the review (key `run/path`); a failure is kept as its reason.
+    pub images: HashMap<String, Result<egui::TextureHandle, String>>,
     pub diffs: HashMap<String, Result<(String, bool), String>>,
     pub doctor: Option<Vec<agentboard_core::doctor::Check>>,
     pub toast: Option<Toast>,
@@ -167,6 +173,10 @@ pub enum Action {
     CopyAttach(String),
     ShowDiff(String),
     ReloadReview(String),
+    /// Pick the final report the review is bound to (`None` = back to the default).
+    SelectFinal(Option<String>),
+    /// Keep a proposal as an idea / dismiss it: plain owner actions, one click.
+    ProposalDecision { report_id: String, index: usize, keep: bool },
 }
 
 fn kind_of(e: &AbError) -> &'static str {
@@ -230,6 +240,8 @@ impl App {
             td: None,
             overlaps: vec![],
             review: None,
+            review_final: None,
+            images: HashMap::new(),
             diffs: HashMap::new(),
             doctor: None,
             toast: None,
@@ -382,11 +394,14 @@ impl App {
                 self.project_id = Some(t.project_id.clone());
             }
         }
+        if self.task_id.as_deref() != Some(id) {
+            self.review_final = None;
+        }
         self.task_id = Some(id.to_string());
         self.review = None;
         self.view = View::Task;
         self.refresh();
-        self.jobs.spawn_review(&self.cfg, id.to_string(), self.ctx.clone());
+        self.jobs.spawn_review(&self.cfg, id.to_string(), self.review_final.clone(), self.ctx.clone());
     }
 
     pub fn actor(&self) -> Actor {
@@ -400,10 +415,10 @@ impl App {
         let (kind, target, details) = match &action {
             Dialog::StartRun { task_id, opts, request, .. } =>
                 ("run.start", task_id.as_str(), json!({"opts": opts, "request_id": request})),
-            Dialog::Approve { task_id, note, ack, issues, .. } => {
-                let task = self.board.get_task(task_id)?;
-                if self.board.evidence_issues(&task)? != *issues {
-                    return Err(AbError::Conflict("Evidence issues changed; reopen the approval and review them again".into()));
+            Dialog::Approve { task_id, note, ack, stamp, final_id, .. } => {
+                let (_, _, _, now) = self.approval_view(task_id, final_id.as_deref())?;
+                if now != *stamp {
+                    return Err(AbError::Conflict("Review is stale, look again: the selected final report, the state of the work or the evidence issues changed".into()));
                 }
                 ("task.approve_done", task_id.as_str(), json!({"note": note, "acknowledge_open_issues": ack}))
             }
@@ -428,6 +443,20 @@ impl App {
         let preview = self.board.confirmation_preview(kind, target, details)?;
         self.dialog = Some(Dialog::Confirm { preview, action: Box::new(action) });
         Ok(true)
+    }
+
+    /// What the approval dialog shows: the issues of the selected final plus candidate checks, the integration
+    /// note, the lines about what the review is bound to, and the stamp the approval is checked against.
+    pub fn approval_view(&self, task_id: &str, final_id: Option<&str>) -> AbResult<(Vec<String>, Option<String>, Vec<String>, agentboard_core::binding::ReviewStamp)> {
+        let task = self.board.get_task(task_id)?;
+        let bd = self.board.review_binding(&task, final_id)?;
+        let mut lines = vec![format!("Final report: {} (run {})", bd.final_id.clone().unwrap_or_else(|| "none".into()), bd.run_id.clone().unwrap_or_else(|| "none".into()))];
+        match &bd.unbound_reason {
+            Some(why) => lines.push(format!("UNBOUND: not tied to a state of the work: {why}")),
+            None => lines.push(format!("Work state (candidate): {}", bd.candidate_digest().unwrap_or("").chars().take(16).collect::<String>())),
+        }
+        let stamp = bd.stamp();
+        Ok((bd.issues, agentboard_core::review::integration_note(&self.board, &task), lines, stamp))
     }
 
     /// The confirmation preview of a combined start of the given start requests.
@@ -456,10 +485,10 @@ impl App {
                 let p = self.board.confirmation_preview("run.start", task_id, json!({"opts": opts, "request_id": request}))?;
                 Ok(Some(p.confirm_gui()))
             }
-            Dialog::Approve { task_id, note, ack, issues, .. } => {
-                let task = self.board.get_task(task_id)?;
-                if self.board.evidence_issues(&task)? != *issues {
-                    return Err(AbError::Conflict("Evidence issues changed; reopen the approval and review them again".into()));
+            Dialog::Approve { task_id, note, ack, stamp, final_id, .. } => {
+                let (_, _, _, now) = self.approval_view(task_id, final_id.as_deref())?;
+                if now != *stamp {
+                    return Err(AbError::Conflict("Review is stale, look again: the selected final report, the state of the work or the evidence issues changed".into()));
                 }
                 let p = self.board.confirmation_preview("task.approve_done", task_id, json!({"note": note, "acknowledge_open_issues": ack}))?;
                 Ok(Some(p.confirm_gui()))
@@ -519,7 +548,7 @@ impl App {
                 self.refresh();
                 if let Some(t) = self.task_id.clone() {
                     if self.view == View::Task {
-                        self.jobs.spawn_review(&self.cfg, t, self.ctx.clone());
+                        self.jobs.spawn_review(&self.cfg, t, self.review_final.clone(), self.ctx.clone());
                     }
                 }
                 if let Some(p) = self.project_id.clone() {
@@ -639,8 +668,9 @@ impl App {
             Action::QuickStart(task_id) => self.apply(Action::PrepareStart { task_id, request: None }),
             Action::RejectRequest(id) => self.stage_action(Dialog::RejectRequest { request_id: id }),
             Action::PrepareApprove(task_id) => {
-                match self.board.get_task(&task_id).and_then(|t| Ok((self.board.evidence_issues(&t)?, agentboard_core::review::integration_note(&self.board, &t)))) {
-                    Ok((issues, integration)) => self.dialog = Some(Dialog::Approve { task_id, note: String::new(), ack: false, issues, integration }),
+                let final_id = if self.task_id.as_deref() == Some(task_id.as_str()) { self.review_final.clone() } else { None };
+                match self.approval_view(&task_id, final_id.as_deref()) {
+                    Ok((issues, integration, shown, stamp)) => self.dialog = Some(Dialog::Approve { task_id, note: String::new(), ack: false, issues, integration, final_id, shown, stamp }),
                     Err(e) => self.fail(&e),
                 }
             }
@@ -689,7 +719,32 @@ impl App {
                 self.dialog = Some(Dialog::Diff { run_id: run });
             }
             Action::ReloadReview(t) => {
-                self.jobs.spawn_review(&self.cfg, t, self.ctx.clone());
+                self.jobs.spawn_review(&self.cfg, t, self.review_final.clone(), self.ctx.clone());
+            }
+            Action::SelectFinal(f) => {
+                self.review_final = f;
+                if let Some(t) = self.task_id.clone() {
+                    self.review = None;
+                    // a job that is still running would deliver the old selection: let it finish first
+                    self.jobs.review_running = false;
+                    self.jobs.spawn_review(&self.cfg, t, self.review_final.clone(), self.ctx.clone());
+                }
+            }
+            Action::ProposalDecision { report_id, index, keep } => {
+                let actor = self.actor();
+                if keep {
+                    let r = self.board.keep_proposal(&actor, &report_id, index);
+                    if let Some(t) = self.result(r) {
+                        self.ok(format!("Kept as idea: backlog task {} ({}).", t.id, t.title));
+                        self.refresh();
+                    }
+                } else {
+                    let r = self.board.dismiss_proposal(&actor, &report_id, index, "");
+                    if self.result(r).is_some() {
+                        self.ok("Proposal dismissed.");
+                        self.refresh();
+                    }
+                }
             }
         }
     }
@@ -852,12 +907,12 @@ impl App {
                     return true;
                 }
             }
-            Dialog::Approve { task_id, note, ack, issues, .. } => {
+            Dialog::Approve { task_id, note, ack, issues, final_id, stamp, .. } => {
                 if !issues.is_empty() && !ack {
                     self.fail(&AbError::ApprovalRequired("tick the box to acknowledge the open issues, or cancel and resolve them".into()));
                     return false;
                 }
-                let r = self.board.approve_done(&actor, &task_id, &note, ack, confirmation);
+                let r = self.board.approve_done_selected(&actor, &task_id, &note, ack, final_id.as_deref(), Some(&stamp), confirmation);
                 if let Some(o) = self.result(r) {
                     self.ok(format!("Task marked done by you. {}", o.warnings.join(" ")));
                     self.refresh();
