@@ -2,7 +2,7 @@
 //!
 //! The board keeps the record (`run_messages`). The host makes a message visible to the run as a
 //! small read-only file below the run's `input/messages/` directory; the AgentBoard extension of the
-//! worker (omp) polls that directory and hands each message to omp for the worker's next turn, labelled
+//! worker (omp) polls that directory and hands each message to omp (steered into the running turn, or for the next turn when idle), labelled
 //! as coming from the orchestrator, and writes a receipt into the run's `events.jsonl`. The host never
 //! types into the terminal and never resends: a message without a receipt stays `queued` while the run
 //! lives and reads `delivery unknown` once it has ended.

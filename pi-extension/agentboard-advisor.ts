@@ -149,8 +149,8 @@ export default function (pi: ExtensionAPI) {
     op("project_update", "Set the project's name, description, goal or architecture. Pass version to detect concurrent edits.", { name: OS(), description: OS(), goal: OS(), architecture: OS(), version: ON() }, true);
     op(
       "task_create",
-      "Create a task. Without ready=true it is an idea (backlog). ready=true needs a description or goal AND acceptance criteria. depends_on lists task ids of this project. workdir must lie in a folder the owner registered.",
-      { title: S(), type: OS(), description: OS(), goal: OS(), inputs: OS(), constraints: OS(), acceptance_criteria: OS(), required_evidence: OS(), interface_contract: OS(), repository_id: OS(), workdir: OS(), depends_on: z.array(z.string()).optional(), ready: z.boolean().optional() },
+      "Create a task. It is always an idea (backlog): the owner makes it ready. depends_on lists task ids of this project. workdir must lie in a folder the owner registered.",
+      { title: S(), type: OS(), description: OS(), goal: OS(), inputs: OS(), constraints: OS(), acceptance_criteria: OS(), required_evidence: OS(), interface_contract: OS(), repository_id: OS(), workdir: OS(), depends_on: z.array(z.string()).optional() },
       true,
     );
     op(
@@ -161,11 +161,11 @@ export default function (pi: ExtensionAPI) {
     );
     op("task_dep", "Add or remove a dependency: action is add or remove.", { task_id: S(), depends_on: S(), action: S() }, true);
     op("task_order", "Move a task inside its lane's queue: front, back, up or down.", { task_id: S(), to: S() }, true);
-    op("task_move", "Move a task between backlog and ready (ready needs a description or goal and acceptance criteria). Other states are reached through runs and the owner.", { task_id: S(), to: S(), reason: OS(), version: ON() }, true);
+    op("task_move", "Move a task back to backlog (an idea). Ready, and every other state, is reached through the owner and runs.", { task_id: S(), to: S(), reason: OS(), version: ON() }, true);
     op("decision_open", "Open a decision for the owner (a question with context, optionally about one task). You cannot decide it.", { title: S(), body: OS(), task_id: OS() }, true);
-    op("run_request", "Ask for a worker run on a READY task. It waits for the owner, who sees one combined preview for several requests and confirms once. Options: base (branch or commit), model, harness (omp or pi).", { task_id: S(), note: OS(), base: OS(), model: OS(), harness: OS() }, true);
+    op("run_request", "Ask for a worker run on a READY task. It waits for the owner, who sees one combined preview for several requests and starts them with one click. Options: base (branch or commit), model, harness (omp or pi).", { task_id: S(), note: OS(), base: OS(), model: OS(), harness: OS() }, true);
     op("run_request_cancel", "Withdraw a start request you made that is still waiting.", { request_id: S() }, true);
-    op("run_message", "Send a message to a RUNNING omp worker. It reaches the worker at its next turn, labelled as coming from you (an agent), never as the owner's approval; the board shows queued, delivered or delivery unknown.", { run_id: S(), text: S() }, true);
+    op("run_message", "Send a message to a RUNNING omp worker. It reaches the worker after its current tool call (or at its next turn when it is idle), labelled as coming from you (an agent), never as the owner's approval; the board shows queued, delivered or delivery unknown.", { run_id: S(), text: S() }, true);
     op("challenge_request", "Ask for a Challenge: a fresh read-only session that only sees ONE claim and its primary evidence and answers with the strongest counter-observation and the cheapest check. The owner decides whether to start it. Give report_id or task_id.", { claim: S(), task_id: OS(), report_id: OS() }, true);
     op("create_project_folder", "Ask the host to create a NEW folder for this project below the owner's projects directory (git init, empty first commit, registered). The only registration you can trigger; existing paths are never taken over.", { name: S(), label: OS() }, true);
   }

@@ -186,7 +186,7 @@ const MIGRATIONS: &[&str] = &[
         sender TEXT NOT NULL,
         text TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        -- the AgentBoard extension of the worker handed it to the agent for its next turn
+        -- the AgentBoard extension of the worker handed it to the agent (steered into its running turn, or for its next turn when idle)
         delivered_at TEXT,
         -- a turn of the worker started after the hand-over (the message was part of its context)
         acknowledged_at TEXT,
