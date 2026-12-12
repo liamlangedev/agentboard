@@ -384,11 +384,40 @@ fn plain_value(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && s.len() <= 200 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
 }
 
-/// The model for an omp run: the start's choice, else `[omp] model`. There is no built-in default.
+/// omp's own default model (`modelRoles.default`), read through omp's CLI on the host. The cage has
+/// an empty home and cannot see the owner's omp configuration, so the host resolves it and passes it
+/// explicitly. No credential is read: only that one setting is printed. `None` if it is not set or
+/// omp does not answer within a few seconds.
+pub fn omp_default_model(cfg: &Config) -> Option<String> {
+    let bin = resolve_binary(cfg).ok()?;
+    let mut child = std::process::Command::new(bin)
+        .args(["config", "get", "modelRoles", "--json"])
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .spawn().ok()?;
+    let t0 = std::time::Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(_) => break,
+            None if t0.elapsed() > std::time::Duration::from_secs(8) => { let _ = child.kill(); let _ = child.wait(); return None; }
+            None => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+    }
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
+    let v: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+    // either the record itself or wrapped as {"value": {...}}
+    let roles = v.get("value").unwrap_or(&v);
+    let m = roles.get("default")?.as_str()?.trim().to_string();
+    if plain_value(&m) { Some(m) } else { None }
+}
+
+/// The model for an omp run: the start's choice, else `[omp] model`, else omp's own default model.
 pub fn effective_model(cfg: &Config, chosen: Option<&str>) -> AbResult<String> {
-    let m = chosen.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| cfg.omp.model.clone().filter(|s| !s.trim().is_empty()));
+    let m = chosen.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        .or_else(|| cfg.omp.model.clone().filter(|s| !s.trim().is_empty()))
+        .or_else(|| omp_default_model(cfg));
     match m {
-        None => Err(AbError::Invalid("no model for omp: set [omp] model in the configuration or choose one in the start dialog (omp's own default model is in your ~/.omp, which the cage does not see)".into())),
+        None => Err(AbError::Invalid("no model for omp: omp has no default model set (`omp config get modelRoles`); set [omp] model in the configuration or choose one in the start dialog".into())),
         Some(m) if plain_value(&m) => Ok(m),
         Some(m) => Err(AbError::Invalid(format!("model '{m}' contains characters that are not allowed in a model name"))),
     }
@@ -699,7 +728,9 @@ mod tests {
     #[test]
     fn model_and_credential_rules() {
         let mut cfg = Config::default();
-        assert!(effective_model(&cfg, None).is_err(), "no built-in default model");
+        // without a configured model the omp CLI is asked; a missing binary gives an error
+        cfg.omp.binary = Some(std::path::PathBuf::from("/nonexistent/omp"));
+        assert!(effective_model(&cfg, None).is_err(), "no model without config and without omp");
         assert!(effective_model(&cfg, Some("--help")).is_err());
         assert_eq!(effective_model(&cfg, Some("openai-codex/gpt-6-luna")).unwrap(), "openai-codex/gpt-6-luna");
         cfg.omp.model = Some("a/b".into());
@@ -732,6 +763,22 @@ mod tests {
     }
 
     #[test]
+fn the_default_model_comes_from_omps_own_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let fake = d.path().join("omp");
+    std::fs::write(&fake, "#!/bin/sh\necho '{\"default\":\"openai-codex/gpt-6.1-terra:medium\"}'\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = Config::default();
+    cfg.omp.binary = Some(fake);
+    assert_eq!(effective_model(&cfg, None).unwrap(), "openai-codex/gpt-6.1-terra:medium");
+    // an explicit choice or [omp] model wins over omp's default
+    cfg.omp.model = Some("a/b".into());
+    assert_eq!(effective_model(&cfg, None).unwrap(), "a/b");
+    assert_eq!(effective_model(&cfg, Some("c/d")).unwrap(), "c/d");
+}
+
+#[test]
     fn an_uncaged_omp_command_uses_host_paths_and_explicit_agent_environment() {
         let run_dir = Path::new("/scratch/runs/r-test");
         let bin = Path::new("/opt/tools/omp");

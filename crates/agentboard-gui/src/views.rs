@@ -813,7 +813,7 @@ impl App {
                 if c.run.is_some() || c.report_state != ReportState::None {
                     ui.label(RichText::new(match c.report_state {
                         ReportState::FinalReceived => it(I_FILE, "report sent"),
-                        ReportState::Missing => it(I_WARN, "ended without report"),
+                        ReportState::Missing => it(I_WARN, "no report"),
                         ReportState::Rejected => it(I_WARN, "report invalid"),
                         ReportState::Pending => it(I_CLOCK, "no report yet"),
                         ReportState::None => String::new(),
@@ -1098,7 +1098,7 @@ impl App {
                         r.exit_code.map(|c| format!("  |  exit code {c}")).unwrap_or_default(),
                     )));
                     if !r.status_note.is_empty() {
-                        ui.label(RichText::new(clip(&one_line(&r.status_note), 150)).size(12.5).color(if r.status.is_active() { GRAY() } else { MUTED() }));
+                        ui.label(RichText::new(clip(&one_line(&legacy_note(&r.status_note)), 150)).size(12.5).color(if r.status.is_active() { GRAY() } else { MUTED() }));
                     }
                 });
                 if narrow {
@@ -1263,5 +1263,13 @@ impl App {
                 });
             }
         });
+    }
+}
+
+/// Runs of the removed Pi worker carry its name in their stored status text; show "agent" instead.
+fn legacy_note(note: &str) -> String {
+    match note.strip_prefix("Pi ") {
+        Some(rest) => format!("agent {rest}"),
+        None => note.to_string(),
     }
 }
