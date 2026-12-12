@@ -47,24 +47,24 @@ must_be_hidden = ["/home/me/secret-stuff"]
 command = ["alacritty", "--class", "{class},{instance}", "-T", "{title}", "-e"]
 
 [permissions]
-allow_noninteractive_start = false   # legacy, ignored: every start needs a human confirmation
+allow_noninteractive_start = false   # legacy, ignored: only the actor `user` starts runs
 ```
 
 ## omp: first use
 
 1. `omp login <provider>` once in a normal terminal (your own omp). AgentBoard never reads or copies that login store; for each run it asks `omp token <provider>` on the host and hands the cage one token (see `security.md`).
 2. Put `model` (and, for a provider other than `openai-codex`, `credential_env`) into the `[omp]` section, then run `agentboard doctor`: the omp lines must be `ok` (binary and sha256, flags, settings, extension loads).
-3. Start with `agentboard run start <task> --harness omp` or choose omp in the start dialog. Type the confirmation after reading the agent, program, model, login and devices lines.
+3. Start with `agentboard run start <task> --harness omp` or choose omp in the start dialog. The start dialog (or `run preview`) shows the agent, program, model, login and devices first; "Start" is one click, the CLI command one command.
 4. omp is pinned by hash per run: updating omp changes the sha256 and the next preview shows it; a version other than 19.4.11 is flagged "not tested". Repeat the functional tests (`cargo test --workspace`) after an update. omp's own update check is switched off in runs.
 5. Hot-plugged devices appear for runs started afterwards. Serial ports need your user in `dialout` (and cameras in `video`); AgentBoard does not change groups: `sudo usermod -aG dialout $USER`, then log in again.
 
 ## Orchestrator: first use
 
 1. The same prerequisites as for omp workers (`omp login`, `[omp] model`, `agentboard doctor`).
-2. `agentboard orchestrator new "<name>"` (or the GUI button "New project with orchestrator") creates a project with only a name and opens its orchestrator, which interviews you. For an existing project: `orchestrator open <p>` or the "Orchestrator" button on its board. Starting needs your confirmation; attaching to a live session does not.
-3. It cannot register folders or repositories: register them yourself (`project add-folder`, confirmation) or let it create a new folder (`board_create_project_folder`, below `[paths] projects_dir`, default `~/Agentboard`).
-4. What it asks for appears as start requests (Agents view / `run requests`); tick several and confirm them once. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
-5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session with the current board state as the first message. The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
+2. `agentboard orchestrator new "<name>"` (or the GUI button "New project with orchestrator") creates a project with only a name and opens its orchestrator, which interviews you. For an existing project: `orchestrator open <p>` or the "Orchestrator" button on its board. The GUI shows what it gets before you press Open; the CLI command just starts it (as `user`). Attaching to a live session starts nothing.
+3. It cannot register folders or repositories: register them yourself (`project add-folder`, the owner's command) or let it create a new folder (`board_create_project_folder`, below `[paths] projects_dir`, default `~/Agentboard`).
+4. What it asks for appears as start requests (Agents view / `run requests`); tick several and start them with one click. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
+5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session and sends it only what changed since its last open (the first open sends the full state). The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
 
 ## Backup and restore
 

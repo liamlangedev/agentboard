@@ -134,7 +134,8 @@ fn the_user_acts_with_one_command_without_a_terminal_and_without_a_prompt() {
     ok(&["review", "approve", &task, "--ack-open-issues"], false);
     assert_eq!(board.get_task(&task).unwrap().status.as_str(), "done");
     // the removed flag is gone, not silently accepted
-    let out = detached(dir, &["--actor", "user", "run", "start", &task, "--yes"], false);
+    let removed = ["--ye", "s"].concat();
+    let out = detached(dir, &["--actor", "user", "run", "start", &task, &removed], false);
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
 }
 

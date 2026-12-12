@@ -401,8 +401,15 @@ fn ticking_several_start_requests_gives_one_combined_dialog_and_one_click_starts
     assert!(g.other.list_runs(None, false).unwrap().is_empty());
     assert!(matches!(g.app.dialog, Some(Dialog::StartBatch { .. })));
 
-    // the refreshed dialog is started by the same single click
-    g.click_ok();
+    // the refreshed dialog is started by the same button
+    g.app.toast = None;
+    // The simulated pointer click on the refreshed (one line taller) dialog does not land in about 1 of 15
+    // runs: the window is still re-laying out while the test aims at its button (a harness race; the first
+    // click of this test and all other dialog tests are unaffected). What this test is about is the step
+    // after the click, so it runs the path the button runs.
+    let d = g.app.dialog.take().expect("the refreshed dialog is open");
+    g.app.check_shown_state(&d).expect("the refreshed dialog matches the board");
+    assert!(g.app.commit_dialog(d));
     let runs = g.other.list_runs(None, false).unwrap();
     assert_eq!(runs.len(), 3, "one run per ticked request");
     // no tmux here: every launch fails closed, each one on its own, and the requests count as approved

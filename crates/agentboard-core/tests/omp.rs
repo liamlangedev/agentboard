@@ -74,7 +74,7 @@ fn omp_opts() -> StartOpts {
 }
 
 /// Start as the owner does (the dialog or the CLI command; there is no prompt).
-fn confirmed_start(b: &Board, task: &str, opts: &StartOpts) -> Result<Run, AbError> {
+fn owner_start(b: &Board, task: &str, opts: &StartOpts) -> Result<Run, AbError> {
     b.start_run(&user(), task, opts, None)
 }
 
@@ -116,7 +116,7 @@ fn a_missing_binary_refuses_the_start_and_creates_no_run() {
     let (b, task) = f.board(cfg);
     let bl = blockers(&b, &task, &omp_opts());
     assert!(bl.iter().any(|x| x.contains("omp not found")), "{bl:?}");
-    assert!(matches!(confirmed_start(&b, &task, &omp_opts()), Err(AbError::Conflict(_))));
+    assert!(matches!(owner_start(&b, &task, &omp_opts()), Err(AbError::Conflict(_))));
     assert!(b.list_runs(None, false).unwrap().is_empty(), "a refused start must not leave a run");
     assert_eq!(b.get_task(&task).unwrap().status, TaskStatus::Ready);
 }
@@ -129,7 +129,7 @@ fn an_omp_without_a_required_flag_refuses_and_names_it() {
     let (b, task) = f.board(f.config());
     let bl = blockers(&b, &task, &omp_opts());
     assert!(bl.iter().any(|x| x.contains("lacks required capabilities") && x.contains("--no-spotlight")), "{bl:?}");
-    assert!(confirmed_start(&b, &task, &omp_opts()).is_err());
+    assert!(owner_start(&b, &task, &omp_opts()).is_err());
     assert!(b.list_runs(None, false).unwrap().is_empty());
 }
 
@@ -141,7 +141,7 @@ fn a_restriction_omp_does_not_apply_fails_the_start_closed_and_names_the_setting
     settings["mcp.enableProjectConfig"] = json!({"value": true});
     write_exec(&f.bin, &script(&settings, omp::REQUIRED_FLAGS, true));
     let (b, task) = f.board(f.config());
-    let err = confirmed_start(&b, &task, &omp_opts()).unwrap_err().to_string();
+    let err = owner_start(&b, &task, &omp_opts()).unwrap_err().to_string();
     assert!(err.contains("composer.predictions") && err.contains("mcp.enableProjectConfig") && err.contains("NOT started"), "{err}");
     let runs = b.list_runs(None, false).unwrap();
     assert_eq!(runs.len(), 1);
@@ -157,7 +157,7 @@ fn a_login_that_cannot_be_fetched_fails_the_start_without_leaving_a_token() {
     let f = Fixture::new();
     write_exec(&f.bin, &script(&full_settings(), omp::REQUIRED_FLAGS, false));
     let (b, task) = f.board(f.config());
-    let err = confirmed_start(&b, &task, &omp_opts()).unwrap_err().to_string();
+    let err = owner_start(&b, &task, &omp_opts()).unwrap_err().to_string();
     assert!(err.contains("omp token standin") && err.contains("failed"), "{err}");
     let run = &b.list_runs(None, false).unwrap()[0];
     assert_eq!(run.status, RunStatus::Failed);
@@ -166,7 +166,7 @@ fn a_login_that_cannot_be_fetched_fails_the_start_without_leaving_a_token() {
     let mut cfg = f.config();
     cfg.omp.credential_command = Some(vec!["/bin/false".into()]);
     let (b2, task2) = f.board(cfg);
-    let err = confirmed_start(&b2, &task2, &omp_opts()).unwrap_err().to_string();
+    let err = owner_start(&b2, &task2, &omp_opts()).unwrap_err().to_string();
     assert!(err.contains("credential_command"), "{err}");
 }
 

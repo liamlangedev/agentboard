@@ -78,7 +78,7 @@ fn sanitize_text(s: &str) -> String {
     agentboard_core::util::sanitize_display(s)
 }
 
-/// What an advisory session is, what it may touch and what the owner is told before confirming.
+/// What an advisory session is, what it may touch and what the owner is told before opening it.
 fn advisory_summary(ui: &mut egui::Ui, p: &agentboard_core::advisory::AdvisoryPreview, intro: &str) {
     ui.label(RichText::new(format!("Project {}", one_line(&p.project_name))).strong());
     ui.label(intro);

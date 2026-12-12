@@ -33,13 +33,10 @@ impl Board {
                 st.base_ref.clone().unwrap_or_default(), st.base_commit.clone().unwrap_or_default().chars().take(10).collect::<String>(), st.workdir
             ))));
         }
-        let mut seen = std::collections::BTreeSet::new();
-        for st in &starts {
-            for w in &st.warnings {
-                if seen.insert(w.clone()) {
-                    lines.push(clip(format!("Warning: {w}")));
-                }
-            }
+        // deduplicated and sorted: the order of warnings inside one start preview is not stable between calls
+        let warnings: std::collections::BTreeSet<&String> = starts.iter().flat_map(|st| st.warnings.iter()).collect();
+        for w in warnings {
+            lines.push(clip(format!("Warning: {w}")));
         }
         for n in self.batch_notes(items) {
             lines.push(clip(format!("Overlap: {n}")));

@@ -45,7 +45,7 @@ impl Board {
         self.cfg.run_dir(run_id).join("input/messages")
     }
 
-    /// Queue a message for a running omp worker. Not a confirmation of anything: the text reaches the
+    /// Queue a message for a running omp worker. Not an approval of anything: the text reaches the
     /// worker as data, labelled with its sender.
     pub fn send_run_message(&self, actor: &Actor, run_id: &str, text: &str) -> AbResult<RunMessage> {
         let run = self.get_run(run_id)?;

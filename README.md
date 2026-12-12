@@ -39,21 +39,22 @@ mkdir -p ~/.hermes/skills/agentboard && cp hermes-skill/agentboard/SKILL.md ~/.h
 
 ```sh
 agentboard project create "My tool" --goal "What it should achieve"
-agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified; you confirm it
+agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified; your command, Hermes cannot run it
 agentboard task create p-xxxxxxxxxx "Add CSV export" --type code --repo g-xxxxxxxxxx \
     --acceptance "unit tests pass" --evidence "test output" --ready
-agentboard run start t-xxxxxxxxxx           # shows permissions, asks, opens a terminal
+agentboard run start t-xxxxxxxxxx           # starts it and opens a terminal (`run preview` shows the permissions first)
 agentboard overview p-xxxxxxxxxx            # compact view (what Hermes reads)
 agentboard review show t-xxxxxxxxxx         # diff stats, merge state, overlaps, evidence gaps
-agentboard review approve t-xxxxxxxxxx      # your explicit approval (interactive)
+agentboard review approve t-xxxxxxxxxx      # your explicit approval (one command; agents are refused)
 ```
 
-One orchestrator per project (an omp session you talk to in a terminal, resumable; it gets the current board state at every open):
+One orchestrator per project (an omp session you talk to in a terminal, resumable; the first open sends it the board state, a resumed one only what changed):
 
 ```sh
 agentboard orchestrator new "My tool"       # bare project (name only) + its orchestrator, which interviews you
-agentboard orchestrator open p-xxxxxxxxxx   # attach to the live session, or start/continue it (you confirm)
-agentboard run approve q-aaaaaaaaaa q-bbbbbbbbbb q-cccccccccc   # several start requests, ONE combined confirmation
+agentboard orchestrator open p-xxxxxxxxxx   # attach to the live session, or start/continue it
+agentboard changes p-xxxxxxxxxx            # what agents did since you last looked (raw events)
+agentboard run approve q-aaaaaaaaaa q-bbbbbbbbbb q-cccccccccc   # several start requests, one combined preview and one command
 agentboard challenge t-xxxxxxxxxx "the claim you dispute"       # fresh read-only session for one claim and its evidence
 ```
 
@@ -64,7 +65,7 @@ The GUI is designed for tiled windows: full screen, a half tile (50% width) and 
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): components, data model, status model, design decisions and library choices
-- [docs/cli.md](docs/cli.md): command reference, JSON output, exit codes, actors and approvals
+- [docs/cli.md](docs/cli.md): command reference, JSON output, exit codes, actors
 - [docs/security.md](docs/security.md): cage design, what is visible inside, threat model and limits
 - [docs/operations.md](docs/operations.md): data locations, backup, migrations, crash recovery, tmux
 - [docs/acceptance.md](docs/acceptance.md): acceptance tests with results, measurements, known gaps

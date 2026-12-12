@@ -25,7 +25,7 @@ Automated: `cargo test` runs 12 tests (state transitions and guards, approvals, 
 
 ## Not done / not verified
 
-- **Explicit uncaged start end-to-end.** The authorization rules are covered by an automated test (non-humans and unconfirmed starts are refused, nothing is created), and the CLI demands typing `UNCAGED` on a TTY. A real uncaged Pi run was not executed in this session.
+- **Explicit uncaged start end-to-end.** The authorization rules are covered by an automated test (non-user actors are refused, nothing is created); since step 4b an uncaged start is the owner's explicit option with no typed word. A real uncaged Pi run was not executed in this session.
 - **Hand-clicked GUI dialogs.** Views were verified by screenshots from the app itself (projects, board in full/half/quarter size, task, agents, settings); dialogs and keyboard shortcuts were exercised through code paths and the script hook, not by a human clicking.
 - **Hardware access:** not implemented (shown as such in every run's permissions).
 - **Merge button:** not implemented by design; merging is manual with git.

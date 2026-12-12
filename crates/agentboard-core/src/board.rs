@@ -94,7 +94,7 @@ pub struct ProjectUpdate {
 #[derive(Clone, Debug, Default)]
 pub struct MoveOpts {
     pub reason: Option<String>,
-    /// Allow a non-standard transition. Requires human confirmation and a reason.
+    /// Allow a non-standard transition. Owner only; needs a reason.
     pub force: bool,
     pub expected_version: Option<i64>,
 }

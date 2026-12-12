@@ -81,7 +81,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>|start:<task>|confirm-start:<task>|confirm-approve:<task>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>|start:<task>|approve:<task>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -94,9 +94,8 @@ impl App {
                     "projects" => {}
                     // Display only: these open a dialog for a screenshot. Nothing can be started from here.
                     s if s.starts_with("start:") => self.acts.push(Action::PrepareStart { task_id: s[6..].to_string(), request: None }),
-                    s if s.starts_with("confirm-start:") => self.acts.push(Action::PrepareStart { task_id: s[14..].to_string(), request: None }),
-                    s if s.starts_with("confirm-approve:") => {
-                        let id = s[16..].to_string();
+                    s if s.starts_with("approve:") => {
+                        let id = s[8..].to_string();
                         let Ok((issues, integration, shown, stamp)) = self.approval_view(&id, None) else { return };
                         self.dialog = Some(Dialog::Approve { task_id: id, note: String::new(), ack: true, issues, integration, final_id: None, shown, stamp });
                     }

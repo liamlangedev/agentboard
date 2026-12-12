@@ -355,7 +355,7 @@ pub fn review(i: &ReviewInfo) -> String {
     s
 }
 
-/// The binding of a review in a few lines (also printed before an approval is confirmed).
+/// The binding of a review in a few lines (also printed before an approval runs).
 pub fn binding_lines(bd: &agentboard_core::binding::ReviewBinding) -> String {
     let mut s = format!("Final report: {} (run {})\n", bd.final_id.clone().unwrap_or_else(|| "none".into()), bd.run_id.clone().unwrap_or_else(|| "none".into()));
     match &bd.unbound_reason {

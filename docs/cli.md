@@ -2,17 +2,20 @@
 
 Every command accepts `--json` (machine-readable output on stdout, errors as JSON on stderr) and `--actor <name>`.
 
-## Actors and approvals
+## Actors
 
 | actor | how | may |
 |---|---|---|
-| `user` | default in an interactive terminal (stdin+stdout are TTYs), or `--actor user` | audit label only; privileged actions need human confirmation |
-| `script` | default when not interactive | read, create, standard transitions, request starts |
+| `user` | default in an interactive terminal (stdin+stdout are TTYs), or `--actor user` / `AGENTBOARD_ACTOR=user` | everything, with one command and no prompt, with or without a terminal |
+| `script` | default when not interactive | read, create ideas and tasks, standard transitions, request starts |
 | `hermes` | `AGENTBOARD_ACTOR=hermes` (set by the skill) | same as `script` |
+| `orchestrator`, `agent`, other names | `--actor <name>` | same as `script` |
 
-User-confirmed actions include registering repositories and folders (`project add-repo`, `add-folder`), starting or continuing an orchestrator session, starting a Challenge, combined starts, recording or superseding decisions, user-authored reports, forced transitions, starts, start-request approval or rejection, run controls and completion approval. The CLI prints a short summary of the action and asks on the controlling terminal (`/dev/tty`): type `y`, the task id to approve completion, or `UNCAGED` to start a run without isolation. Actor labels, environment variables, JSON output and `--yes` do not supply confirmation. A confirmation applies only to the displayed action and cannot be reused; if the underlying state changes, review and confirm again.
+Only `user` decides (also recording a decision with `--outcome`), supersedes decisions, forces a transition (`--force`), approves completion, writes a report as the owner (`report submit`), registers repositories and folders, starts runs (`run start`, `run approve`, combined starts), starts or opens an orchestrator and starts Challenges, rejects start requests and stops, marks or closes runs. Every other actor is refused with exit code 5 (`run start` by a non-user actor creates a start request instead and exits 5). There is no prompt and no confirmation flag: the actions of `user` just run. Things you read before them are separate commands: `run preview`, `review show`.
 
-**Limit:** all actors run as the same Unix user. A process that can type into your terminal could impersonate you. The actor model and the TTY confirmations stop accidental or instructed misuse by an agent that follows its skill. They are not a security boundary against a hostile process running as you.
+**Limit:** the actor is a label the caller supplies and all actors run as the same Unix user. A process of yours that runs `agentboard --actor user ...` can do what you can. The checks keep Hermes, the orchestrator, workers and scripts honest; they are not a boundary against a hostile process running as you (see `security.md`).
+
+What agents created or changed is shown as `[new from <actor>]` in `task list`, `task show` and `decision list` until you open it: `task show` as `user` clears the task's marker after printing it (`seen [<project>]` clears everything of a project). Only the owner clears markers; an agent reading the list changes nothing.
 
 ## Exit codes
 
@@ -33,8 +36,8 @@ User-confirmed actions include registering repositories and folders (`project ad
 ```
 project list | show <p> | create <name> [--description --goal]
         update <p> [--name --description --goal --architecture --version]
-        add-repo <p> <path> [--label --base]       # read-only registration; needs your confirmation
-        add-folder <p> <path> [--label]            # needs your confirmation
+        add-repo <p> <path> [--label --base]       # read-only registration; the owner's command
+        add-folder <p> <path> [--label]            # the owner's command
 decision add <p> <title> [--body --task --outcome] | list <p> [--open]
          decide <d> <outcome> | supersede <d> [--note]
 task create <p> <title> [--type --description --goal --inputs --constraints --acceptance
@@ -47,7 +50,7 @@ report list <t> | show <b> | submit <t> --summary ... [--type --test "desc::resu
 run preview <t> [--harness pi|omp --base --model --uncaged --ro PATH --rw PATH]
     start <t> [same + --no-terminal] | request <t> [--note]
     requests [--project --all] | approve <q>... | reject <q>
-        # several ids: ONE combined preview, ONE confirmation, one run each (all reserved in one transaction)
+        # several ids: the combined preview is printed (stderr), then one run each (all reserved in one transaction)
     list [--project --task --active] | status <r> | reports <r>
     terminal <r> [--print]                 # focus/open a terminal, or print the attach command
     stop <r> | mark <r> --status interrupted|unknown --reason ... [--force] | close <r>
@@ -55,31 +58,37 @@ run preview <t> [--harness pi|omp --base --model --uncaged --ro PATH --rw PATH]
     peek <r> [--lines N]                   # terminal tail; detail level C, only on request
 review show <t> [--final <b>] | diff <r> [--max-bytes] | request <t> [--reason --force] | approve <t> [--note --ack-open-issues --final <b>]
 needs-you [project]                        # what waits for you, most urgent first (same list as the GUI)
+changes [project] [--since <time>]         # raw events since you last looked (see below)
+seen [project]                             # mark what agents created or changed as seen
 proposal list [--project --task --report --all] | keep <b> <n> | dismiss <b> <n> [--note]
 report show <b> [--raw]                    # --raw: the file exactly as the agent wrote it
-orchestrator open <p> [--model --no-terminal]   # attach to the live session, else start/continue it (confirmation)
+orchestrator open <p> [--model --no-terminal]   # attach to the live session, else start/continue it
              new <name> [--model --no-terminal] # bare project (name only) + its orchestrator
              list [--project]
-challenge <t|b id> "<claim>" [--model --no-terminal]   # fresh read-only session for ONE claim (confirmation)
+challenge <t|b id> "<claim>" [--model --no-terminal]   # fresh read-only session for ONE claim
 challenges list [--project --pending] | approve <o> [--model] | reject <o> [--note] | show <o>
 cage-inspect <r> [--canary PATH ...]       # what the cage of a run can see/write
 reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--project --task --run --limit --offset]
 ```
 
-`--harness pi|omp` chooses the agent program of one run; without it the configured default applies (`[run] harness`, `pi` until you change it). The choice is part of the preview and of the confirmation, which for omp also shows the exact program (`Agent: omp omp/19.4.11, sha256 …`, `Program: <path>`), the model, the login that is handed over and the devices. `run list` shows the agent of each run. For omp, `--model` overrides `[omp] model` (there is no default model). `doctor` checks omp separately: binary found, `--version` printed inside a bwrap test cage, required flags, pinned settings recognised, and that the real omp loads the AgentBoard extension (no model, no network, no login).
+`--harness pi|omp` chooses the agent program of one run; without it the configured default applies (`[run] harness`, `pi` until you change it). The choice is part of the preview (`run preview`, the start dialog), which for omp also shows the exact program (`Agent: omp omp/19.4.11, sha256 …`, `Program: <path>`), the model, the login that is handed over and the devices. `run list` shows the agent of each run. For omp, `--model` overrides `[omp] model` (there is no default model). `doctor` checks omp separately: binary found, `--version` printed inside a bwrap test cage, required flags, pinned settings recognised, and that the real omp loads the AgentBoard extension (no model, no network, no login).
 
 ### Orchestrator, messages, Challenge
 
-- `orchestrator open <project>`: one orchestrator per project. If its session is live, the command only attaches (no confirmation: nothing new starts). Otherwise you see what it gets (the exact omp program, model, the login that is handed over, what it may read, that it can write only its scratch directory) and confirm with `y`; it then continues the omp session of the project (`--continue`) or starts the first one, and its first message is the **current** board state. `orchestrator new <name>` creates a project with only a name and opens its orchestrator, which runs the start interview. Closing the terminal of an idle orchestrator ends it (about three seconds later); a working one keeps running; the omp session stays on disk.
-- The orchestrator talks to the board only through typed operations of its own project (see `architecture.md`), as the fixed actor `orchestrator`. Whatever it asks for that needs you waits for you: `run request` entries show up under `run requests`; select several and `run approve q1 q2 q3` to confirm them once.
-- `run messages <r>` lists the messages sent to a worker with `queued`, `delivered` or `delivery unknown`; `run status` and `task show` include them.
-- `challenge <task-or-report-id> "<claim>"` creates a Challenge request and starts it after your confirmation. The orchestrator can only request one (`challenge_request`); `challenges list --pending` shows them, `challenges approve <o>` starts one after the same preview, `challenges reject <o>` declines. The session's answer is stored as a draft note on the task (`task show`), labelled as agent output and never as a verdict.
+- `orchestrator open <project>`: one orchestrator per project. If its session is live, the command only attaches (nothing new starts). Otherwise it starts or continues the omp session of the project (`--continue`); the GUI shows what it gets first (the exact omp program, model, the login that is handed over, what it may read, that it can write only its scratch directory). A **first** open sends it the full board state; a **resumed** session receives only what changed since its last open (the raw events and the full text of the changed tasks, decisions and reports) plus one line saying that `board_overview` returns the full state. `orchestrator new <name>` creates a project with only a name and opens its orchestrator, which runs the start interview. Closing the terminal of an idle orchestrator ends it (about three seconds later); a working one keeps running; the omp session stays on disk.
+- The orchestrator talks to the board only through typed operations of its own project (see `architecture.md`), as the fixed actor `orchestrator`. It creates ideas (status `backlog`) only; marking a task ready is yours. Whatever else it asks for waits for you: `run request` entries show up under `run requests`; `run approve q1 q2 q3` starts several together.
+- `run messages <r>` lists the messages sent to a worker with `queued`, `delivered` or `delivery unknown`; `run status` and `task show` include them. A message reaches a busy worker after its current tool call (omp `steer`), an idle one at its next turn.
+- `challenge <task-or-report-id> "<claim>"` creates a Challenge request and starts it (as `user`; another actor leaves the request waiting for you). The orchestrator can only request one (`challenge_request`); `challenges list --pending` shows them, `challenges approve <o>` starts one, `challenges reject <o>` declines. The session's answer is stored as a draft note on the task (`task show`), labelled as agent output and never as a verdict.
 
 ### Review binding, Needs you, proposals (step 4)
 
 - `review show <task>` is bound to a **selected final report** (default: the latest valid final of the latest run; `--final <report>` picks another) and shows the candidate (git branch, HEAD commit, digest of the dirty tree, or a file manifest for folders without git), whether the review is bound or `UNBOUND` (history from before candidates, user-written finals), the changed/new files with sizes, the artifacts of the run, the tests as reported (with `evidence file present / NOT found / not checked`), the reports of the run in order, open proposals and Challenge notes. A final of an earlier run never satisfies review of a later run.
-- `review approve` prints what the review is bound to, then asks as before. If the selected final, the candidate digest or the issue list changed between your look and the approval it fails with `review is stale, look again`. Approving unbound history works and is marked `[UNBOUND: ...]` in the history.
-- `needs-you [project]` lists, in this order: start requests and requested Challenges; a blocking worker question (with `working` / `idle` / `ended`); open decisions; tasks in review with a final; failed or unknown runs; messages with `delivery unknown`. Proposals never appear.
+- `review approve` prints what the review is bound to (stderr), then approves. If the selected final, the candidate digest or the issue list changed between your look and the approval it fails with `review is stale, look again`. Approving unbound history works and is marked `[UNBOUND: ...]` in the history.
+- `needs-you [project]` lists, in this order: start requests and requested Challenges; a blocking worker question (with `working` / `idle` / `ended`); open decisions; tasks in review with a final; failed or unknown runs; messages with `delivery unknown`; last, one line per project `new from agents: N tasks, M decisions` for what agents created or changed and you have not opened (it never blocks anything). Proposals never appear.
 - `proposal keep <report> <n>` makes at most one backlog task per (report, proposal number), linked to the source task and report; `dismiss` records the decision. Numbers count from 1. Both are owner actions: one command, no prompt; an agent actor is refused. Repeating them fails.
+
+### What changed since you looked
+
+`changes [project]` prints the raw events (id, time, kind, task or run, message as logged) grouped by project, then actor, then kind: tasks, decisions, reports, runs, messages, requests, sessions. Without `--since` it shows what happened after the last time *you* looked at the project (listing its tasks or `overview` as `user` is looking; the marker moves when you run `changes` as `user`, an agent asking does not move it). `--since` takes an RFC 3339 time, a date (UTC) or an age (`30m`, `2h`, `3d`) and moves nothing. No summary is written.
 
 IDs: `p-` project, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, `m-` message, `o-` orchestrator/Challenge session, `n-` note, `c-` candidate, each followed by 10 base32 characters. Titles are never used as identifiers.
