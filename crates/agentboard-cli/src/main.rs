@@ -51,6 +51,11 @@ enum Cmd {
     /// Reports and evidence.
     #[command(subcommand)]
     Report(ReportCmd),
+    /// Follow-up proposals from reports: list, keep as idea, dismiss (your decision).
+    #[command(subcommand)]
+    Proposal(ProposalCmd),
+    /// What waits for you, most urgent first (one list, same as the GUI).
+    NeedsYou { project: Option<String> },
     /// Agent runs (Pi or omp in tmux).
     #[command(subcommand)]
     Run(RunCmd),
@@ -355,9 +360,39 @@ enum TaskCmd {
 }
 
 #[derive(Subcommand)]
+enum ProposalCmd {
+    /// Proposals of reports (open ones unless --all). Numbers count from 1 inside a report.
+    List {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        report: Option<String>,
+        /// Include proposals you already kept or dismissed.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Keep a proposal as an idea: creates one backlog task (needs your confirmation).
+    Keep { report: String, number: usize },
+    /// Dismiss a proposal (needs your confirmation).
+    Dismiss {
+        report: String,
+        number: usize,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ReportCmd {
     List { task: String },
-    Show { id: String },
+    Show {
+        id: String,
+        /// Print the report file exactly as the agent wrote it.
+        #[arg(long)]
+        raw: bool,
+    },
     /// Submit a report yourself (e.g. for work without an agent).
     Submit {
         task: String,
@@ -494,8 +529,13 @@ struct StartArgs {
 
 #[derive(Subcommand)]
 enum ReviewCmd {
-    /// Changes, merge state, overlaps, evidence gaps and reports of a task.
-    Show { task: String },
+    /// Changes, merge state, overlaps, evidence gaps and reports of a task, bound to a final report.
+    Show {
+        task: String,
+        /// Review this final report instead of the latest valid final of the latest run.
+        #[arg(long = "final")]
+        final_report: Option<String>,
+    },
     /// Full diff of a run against its base commit (capped).
     Diff {
         run: String,
@@ -518,6 +558,9 @@ enum ReviewCmd {
         /// Acknowledge listed open evidence issues (recorded in the history).
         #[arg(long)]
         ack_open_issues: bool,
+        /// Approve with this final report selected (default: latest valid final of the latest run).
+        #[arg(long = "final")]
+        final_report: Option<String>,
     },
 }
 
@@ -608,6 +651,13 @@ fn real_main(cli: Cli) -> AbResult<()> {
             Ok(())
         }
         Cmd::Report(c) => report(&ctx, c),
+        Cmd::Proposal(c) => proposal(&ctx, c),
+        Cmd::NeedsYou { project } => {
+            let _ = ctx.board.reconcile();
+            let items = agentboard_core::needsyou::needs_you(&ctx.board, project.as_deref())?;
+            emit(&ctx, json!({"items": items}), || render::needs_you(&items));
+            Ok(())
+        }
         Cmd::Run(c) => run(&ctx, c),
         Cmd::Review(c) => review_cmd(&ctx, c),
         Cmd::Hermes { project, task, print_prompt } => {
@@ -857,7 +907,12 @@ fn report(ctx: &Ctx, c: ReportCmd) -> AbResult<()> {
             let v = b.list_reports(&task)?;
             emit(ctx, serde_json::to_value(&v)?, || render::reports(&v, false));
         }
-        ReportCmd::Show { id } => {
+        ReportCmd::Show { id, raw: true } => {
+            let r = b.get_report(&id)?;
+            let raw = b.report_raw(&id)?;
+            emit(ctx, json!({"id": r.id, "raw": raw}), || raw.clone().unwrap_or_else(|| "(no raw text: stored by a build before report schema v2, or written by the user)".into()) + "\n");
+        }
+        ReportCmd::Show { id, raw: false } => {
             let r = b.get_report(&id)?;
             emit(ctx, serde_json::to_value(&r)?, || render::reports(&[r.clone()], true));
         }
@@ -876,6 +931,27 @@ fn report(ctx: &Ctx, c: ReportCmd) -> AbResult<()> {
     Ok(())
 }
 
+
+fn proposal(ctx: &Ctx, c: ProposalCmd) -> AbResult<()> {
+    let b = &ctx.board;
+    match c {
+        ProposalCmd::List { project, task, report, all } => {
+            let v = b.list_proposals(project.as_deref(), task.as_deref(), report.as_deref(), !all)?;
+            emit(ctx, serde_json::to_value(&v)?, || render::proposals(&v));
+        }
+        ProposalCmd::Keep { report, number } => {
+            let confirmation = b.confirmation_preview("proposal.keep", &report, json!({"index": number}))?.confirm_tty()?;
+            let t = b.keep_proposal(&ctx.actor, &report, number, Some(confirmation))?;
+            emit(ctx, serde_json::to_value(&t)?, || format!("proposal {number} of {report} kept as idea: task {} (backlog)\n", t.id));
+        }
+        ProposalCmd::Dismiss { report, number, note } => {
+            let confirmation = b.confirmation_preview("proposal.dismiss", &report, json!({"index": number, "note": note}))?.confirm_tty()?;
+            b.dismiss_proposal(&ctx.actor, &report, number, &note, Some(confirmation))?;
+            emit(ctx, json!({"report": report, "number": number, "decision": "dismissed"}), || format!("proposal {number} of {report} dismissed\n"));
+        }
+    }
+    Ok(())
+}
 
 fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
     let b = &ctx.board;
@@ -1015,9 +1091,9 @@ fn started(ctx: &Ctx, r: &Run, open_terminal: bool) -> AbResult<()> {
 fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
     let b = &ctx.board;
     match c {
-        ReviewCmd::Show { task } => {
+        ReviewCmd::Show { task, final_report } => {
             let _ = b.reconcile();
-            let info = review::review_info(b, &task)?;
+            let info = review::review_info_for(b, &task, final_report.as_deref())?;
             emit(ctx, serde_json::to_value(&info)?, || render::review(&info));
         }
         ReviewCmd::Diff { run, max_bytes } => {
@@ -1032,9 +1108,9 @@ fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
             let o = b.move_task(&ctx.actor, &task, TaskStatus::Review, &opts, confirmation)?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} is now in review (not done; needs your approval)\n{}", o.task.id, o.warnings.iter().map(|w| format!("gap: {w}\n")).collect::<String>()));
         }
-        ReviewCmd::Approve { task, note, ack_open_issues } => {
-            let confirmation = b.confirmation_preview("task.approve_done", &task, json!({"note": note, "acknowledge_open_issues": ack_open_issues}))?.confirm_tty()?;
-            let o = b.approve_done(&ctx.actor, &task, &note, ack_open_issues, Some(confirmation))?;
+        ReviewCmd::Approve { task, note, ack_open_issues, final_report } => {
+            let confirmation = b.confirmation_preview("task.approve_done", &task, Board::approve_details(&note, ack_open_issues, final_report.as_deref()))?.confirm_tty()?;
+            let o = b.approve_done_selected(&ctx.actor, &task, &note, ack_open_issues, final_report.as_deref(), Some(confirmation))?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} approved as done by you\n{}", o.task.id, o.warnings.iter().map(|w| format!("note: {w}\n")).collect::<String>()));
         }
     }

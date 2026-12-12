@@ -152,6 +152,11 @@ pub fn reports(v: &[Report], full: bool) -> String {
                 }
                 if full {
                     s.push_str(&format!("  architecture impact: {}\n", b.architecture_impact));
+                    for (n, p) in b.proposals.iter().enumerate() {
+                        s.push_str(&format!("  proposal {}: {}\n    observation: {}\n    experiment: {}\n", n + 1, sanitize_display(&p.title), sanitize_display(&p.observation), sanitize_display(&p.proposed_experiment)));
+                    }
+                } else if !b.proposals.is_empty() {
+                    s.push_str(&format!("  proposals: {} (agentboard proposal list --report {})\n", b.proposals.len(), r.id));
                 }
             }
             _ => s.push_str(&format!("{} REJECTED ({}): {}\n", r.id, r.source_file.clone().unwrap_or_default(), one_line(r.rejection_reason.as_deref().unwrap_or("")))),
@@ -277,6 +282,52 @@ pub fn review(i: &ReviewInfo) -> String {
             s.push_str(&format!("  {} vs {}: {}\n    {}\n", o.task_a, o.task_b, o.files.join(", "), o.note));
         }
     }
+    let bd = &i.binding;
+    s.push_str("\nReview is bound to:\n");
+    s.push_str(&format!("  selected final: {}{}\n", bd.final_id.clone().unwrap_or_else(|| "none".into()), if bd.explicit { " (picked by you)" } else { " (default: latest valid final of the latest run)" }));
+    s.push_str(&format!("  run: {}\n", bd.run_id.clone().unwrap_or_else(|| "none".into())));
+    match &bd.candidate {
+        Some(c) => s.push_str(&format!("  candidate: {} {} head {} digest {}{}\n", c.kind, c.branch.clone().map(|b| format!("branch {b}")).unwrap_or_default(), c.head.clone().unwrap_or_else(|| "-".into()), c.digest, if bd.candidate_provisional { "  (PROVISIONAL: the run is still live)" } else { "" })),
+        None => s.push_str("  candidate: none\n"),
+    }
+    if let Some(sealed) = &bd.sealed {
+        s.push_str(&format!("  sealed at run end ({}): {}\n", sealed.captured_at, sealed.capture.digest));
+    }
+    if let Some(why) = &bd.unbound_reason {
+        s.push_str(&format!("  UNBOUND: {why}\n"));
+    }
+    if bd.finals.len() > 1 {
+        s.push_str("  final reports to choose from (--final <id>):\n");
+        for f in &bd.finals {
+            s.push_str(&format!("    {} {} {}{}\n", f.report_id, f.run_id.clone().unwrap_or_else(|| format!("({})", f.source)), ago(&f.received_at), if f.default { "  [default]" } else { "" }));
+        }
+    }
+    if let Some(c) = &bd.candidate {
+        if !c.entries.is_empty() {
+            s.push_str(&format!("\nChanged / new files in the work ({}):\n", c.entries.len()));
+            for e in c.entries.iter().take(200) {
+                s.push_str(&format!("  {:<2} {}  {}{}\n", e.state, e.path, e.size.map(|n| format!("{n} bytes")).unwrap_or_else(|| e.kind.clone()), e.note.as_ref().map(|n| format!("  ({n})")).unwrap_or_default()));
+            }
+        }
+    }
+    if !i.artifacts.is_empty() {
+        s.push_str("\nArtifacts of the run:\n");
+        for a in &i.artifacts {
+            s.push_str(&format!("  {}  {} bytes{}\n", a.path, a.bytes, if a.is_image { "  (image)" } else { "" }));
+        }
+    }
+    if !i.tests.is_empty() {
+        s.push_str("\nTests as reported:\n");
+        for t in &i.tests {
+            let ev = match (&t.evidence_reference, t.evidence_present) {
+                (Some(e), Some(true)) => format!(" evidence {} (file present in the run's artifacts)", one_line(e)),
+                (Some(e), Some(false)) => format!(" evidence {} (NOT found in the run's artifacts)", one_line(e)),
+                (Some(e), None) => format!(" evidence {} (not checked)", one_line(e)),
+                (None, _) => String::new(),
+            };
+            s.push_str(&format!("  [{}] {}{ev}\n", t.result, clip(&one_line(&t.command_or_description), 120)));
+        }
+    }
     s.push_str("\nEvidence issues:\n");
     if i.evidence_issues.is_empty() {
         s.push_str("  (none recorded; reports are agent statements, review the diff yourself)\n");
@@ -286,7 +337,40 @@ pub fn review(i: &ReviewInfo) -> String {
     }
     s.push_str("\nReports:\n");
     s.push_str(&reports(&i.reports, false));
+    if !i.proposals.is_empty() {
+        s.push_str("\nOpen proposals (agentboard proposal keep|dismiss <report> <n>):\n");
+        s.push_str(&proposals(&i.proposals));
+    }
+    s.push_str(&notes(&i.notes));
     s
+}
+
+pub fn proposals(v: &[agentboard_core::proposals::ProposalRow]) -> String {
+    if v.is_empty() {
+        return "no proposals\n".into();
+    }
+    let mut s = String::new();
+    for p in v {
+        let state = match &p.decision {
+            Some(d) if d.decision == "kept" => format!("kept as {}", d.task_id.clone().unwrap_or_default()),
+            Some(d) => d.decision.clone(),
+            None => "open".into(),
+        };
+        s.push_str(&format!("{} #{}  task {}  [{state}]  {}\n", p.report_id, p.index, p.task_id, sanitize_display(&p.proposal.title)));
+        for (label, v) in [("observation", &p.proposal.observation), ("experiment", &p.proposal.proposed_experiment), ("benefit", &p.proposal.expected_benefit), ("downside", &p.proposal.cost_or_downside), ("evidence", &p.proposal.evidence_ref), ("scope", &p.proposal.scope)] {
+            if !v.trim().is_empty() {
+                s.push_str(&format!("    {label}: {}\n", sanitize_display(v.trim())));
+            }
+        }
+    }
+    s
+}
+
+pub fn needs_you(v: &[agentboard_core::needsyou::NeedsItem]) -> String {
+    if v.is_empty() {
+        return "nothing waits for you\n".into();
+    }
+    v.iter().map(|i| format!("{} [{}]  {}\n", i.priority, i.ref_id, sanitize_display(&i.line()))).collect()
 }
 
 pub fn messages(v: &[RunMessage]) -> String {
