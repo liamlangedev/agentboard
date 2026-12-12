@@ -164,6 +164,16 @@ export default function (pi: ExtensionAPI) {
       .describe("Where the evidence is, e.g. a file path in the workspace or output dir"),
   });
 
+  const ProposalSchema = z.object({
+    title: z.string().describe("A short name for the idea"),
+    observation: z.string().describe("What you saw that makes this worth doing (facts)"),
+    proposed_experiment: z.string().describe("The concrete experiment or change you propose"),
+    expected_benefit: z.string().optional(),
+    cost_or_downside: z.string().optional(),
+    evidence_ref: z.string().optional().describe("Where the evidence is (artifact path, file, report)"),
+    scope: z.string().optional().describe("What part of the project it touches"),
+  });
+
   const ReportSchema = z.object({
     report_type: z.enum(["progress", "question", "final"]),
     summary: z.string().describe("Short factual summary (a few sentences)"),
@@ -176,6 +186,13 @@ export default function (pi: ExtensionAPI) {
     tests: z.array(TestSchema).optional(),
     risks: z.array(z.string()).optional(),
     architecture_impact: z.enum(["none", "proposed", "unknown"]).optional(),
+    proposals: z
+      .array(ProposalSchema)
+      .optional()
+      .describe(
+        "Follow-up ideas that are NOT part of this task (a different experiment, a cleanup, a risk worth a task). " +
+          "They go to the owner as proposals; nothing is started or created from them without the owner.",
+      ),
   });
 
   pi.registerTool({
@@ -204,7 +221,8 @@ export default function (pi: ExtensionAPI) {
       // omp adds its own `i` (intent) argument to every tool call; it is not part of the report.
       const { i: _intent, ...fields } = params ?? {};
       const report = {
-        schema: "agentboard.report.v1",
+        schema: "agentboard.report.v2",
+        schema_version: 2,
         run_id: runId,
         task_id: taskId,
         ...fields,

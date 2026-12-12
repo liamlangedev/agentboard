@@ -61,6 +61,16 @@ const TestSchema = Type.Object({
   ),
 });
 
+const ProposalSchema = Type.Object({
+  title: Type.String({ description: "A short name for the idea" }),
+  observation: Type.String({ description: "What you saw that makes this worth doing (facts)" }),
+  proposed_experiment: Type.String({ description: "The concrete experiment or change you propose" }),
+  expected_benefit: Type.Optional(Type.String()),
+  cost_or_downside: Type.Optional(Type.String()),
+  evidence_ref: Type.Optional(Type.String()),
+  scope: Type.Optional(Type.String()),
+});
+
 const ReportSchema = Type.Object({
   report_type: StringEnum(["progress", "question", "final"] as const),
   summary: Type.String({ description: "Short factual summary (a few sentences)" }),
@@ -72,6 +82,11 @@ const ReportSchema = Type.Object({
   tests: Type.Optional(Type.Array(TestSchema)),
   risks: Type.Optional(Type.Array(Type.String())),
   architecture_impact: Type.Optional(StringEnum(["none", "proposed", "unknown"] as const)),
+  proposals: Type.Optional(
+    Type.Array(ProposalSchema, {
+      description: "Follow-up ideas that are NOT part of this task; they go to the owner, who decides",
+    }),
+  ),
 });
 
 export default function (pi: ExtensionAPI) {
@@ -94,7 +109,8 @@ export default function (pi: ExtensionAPI) {
         throw new Error("AgentBoard environment not configured (AGENTBOARD_OUT/RUN_ID/TASK_ID missing)");
       }
       const report = {
-        schema: "agentboard.report.v1",
+        schema: "agentboard.report.v2",
+        schema_version: 2,
         run_id: runId,
         task_id: taskId,
         ...params,

@@ -115,6 +115,14 @@ impl Board {
                     for t in &b.tests {
                         s.push_str(&format!("- test [{}]: {}{}\n", t.result, t.command_or_description, t.evidence_reference.as_deref().map(|e| format!(" (evidence: {e})")).unwrap_or_default()));
                     }
+                    for (n, p) in b.proposals.iter().enumerate() {
+                        let state = match self.proposal_decision(&rep.id, n + 1)? {
+                            Some(d) if d.decision == "kept" => format!("kept by the owner as {}", d.task_id.unwrap_or_default()),
+                            Some(d) => d.decision,
+                            None => "open, the owner has not decided".into(),
+                        };
+                        s.push_str(&format!("- proposal {} [{state}]: {} | observation: {} | experiment: {} | benefit: {} | downside: {} | evidence: {} | scope: {}\n", n + 1, p.title, p.observation, p.proposed_experiment, p.expected_benefit, p.cost_or_downside, p.evidence_ref, p.scope));
+                    }
                 }
             }
             for n in self.list_task_notes(&t.id)? {

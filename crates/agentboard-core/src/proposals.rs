@@ -78,7 +78,7 @@ impl Board {
     /// first. `only_open` leaves out those the owner already kept or dismissed.
     pub fn list_proposals(&self, project_id: Option<&str>, task_id: Option<&str>, report_id: Option<&str>, only_open: bool) -> AbResult<Vec<ProposalRow>> {
         let mut st = self.conn.prepare(
-            "SELECT r.id FROM reports r JOIN tasks t ON t.id=r.task_id WHERE r.valid=1 AND r.body LIKE '%\"proposals\":[{%' AND (?1 IS NULL OR t.project_id=?1) AND (?2 IS NULL OR r.task_id=?2) AND (?3 IS NULL OR r.id=?3) ORDER BY r.received_at, r.id",
+            "SELECT r.id FROM reports r JOIN tasks t ON t.id=r.task_id WHERE r.valid=1 AND r.body LIKE '%\"proposals\":[{%' AND (?1 IS NULL OR t.project_id=?1) AND (?2 IS NULL OR r.task_id=?2) AND (?3 IS NULL OR r.id=?3) ORDER BY r.received_at, r.rowid",
         )?;
         let ids = st.query_map(params![project_id, task_id, report_id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         let mut out = vec![];

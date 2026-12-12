@@ -1062,13 +1062,13 @@ impl Board {
     // ----------------------------------------------------------------- reports
 
     pub fn list_reports(&self, task_id: &str) -> AbResult<Vec<Report>> {
-        let mut st = self.conn.prepare("SELECT * FROM reports WHERE task_id=? ORDER BY received_at, id")?;
+        let mut st = self.conn.prepare("SELECT * FROM reports WHERE task_id=? ORDER BY received_at, rowid")?;
         let v = st.query_map([task_id], row_report)?.collect::<Result<Vec<_>, _>>()?;
         Ok(v)
     }
 
     pub fn list_reports_for_run(&self, run_id: &str) -> AbResult<Vec<Report>> {
-        let mut st = self.conn.prepare("SELECT * FROM reports WHERE run_id=? ORDER BY received_at, id")?;
+        let mut st = self.conn.prepare("SELECT * FROM reports WHERE run_id=? ORDER BY received_at, rowid")?;
         let v = st.query_map([run_id], row_report)?.collect::<Result<Vec<_>, _>>()?;
         Ok(v)
     }
