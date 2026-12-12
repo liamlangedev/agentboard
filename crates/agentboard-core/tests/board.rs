@@ -90,6 +90,8 @@ fn done_requires_user_review_and_acknowledgement() {
         risks: vec![],
         architecture_impact: "none".into(),
         timestamp: None,
+        schema_version: 1,
+        proposals: vec![],
     };
     let confirmation = confirm(&b, "report.submit", &t.id, json!({"body": body}));
     b.submit_user_report(&user(), &t.id, &body, confirmation).unwrap();
@@ -347,7 +349,7 @@ fn migration_gives_existing_tasks_their_creation_order() {
     new_task(&b, &p.id, "A");
     new_task(&b, &p.id, "B");
     // simulate a pre-queue (v1) database, then reopen so the migration runs
-    b.conn.execute_batch("DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.pragma_update(None, "user_version", 1).unwrap();
     drop(b);
     let b = board(d.path());
@@ -364,7 +366,7 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v3 database: the schema before runs had a harness
-    b.conn.execute_batch("ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.pragma_update(None, "user_version", 3).unwrap();
     drop(b);
     let b = board(d.path());
@@ -505,12 +507,12 @@ fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v4 database: before messages, advisory sessions and notes existed
-    b.conn.execute_batch("DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.pragma_update(None, "user_version", 4).unwrap();
     drop(b);
     let b = board(d.path());
     let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     assert_eq!(b.get_task(&t.id).unwrap().title, "T");
     assert_eq!(b.get_run("r-aaaaaaaaa1").unwrap().status, RunStatus::Exited);
     assert!(b.list_run_messages("r-aaaaaaaaa1").unwrap().is_empty());

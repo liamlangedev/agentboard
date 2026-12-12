@@ -56,8 +56,8 @@ pub struct TaskCard {
 
 pub fn report_state(board: &Board, task: &Task, runs: &[Run]) -> AbResult<ReportState> {
     let reports = board.list_reports(&task.id)?;
-    let has_final = reports.iter().any(|r| r.valid && r.body.as_ref().map(|b| b.report_type == ReportType::Final).unwrap_or(false));
-    if has_final {
+    // only a final that counts for the latest run (see binding.rs); an old run's final does not
+    if board.has_final_report(&task.id)? {
         return Ok(ReportState::FinalReceived);
     }
     if runs.iter().any(|r| r.status.is_active()) {
@@ -167,7 +167,7 @@ pub fn project_overview(board: &Board, project_id: &str, page: usize, page_size:
         if c.report_state == ReportState::Missing {
             risks.push(format!("{}: run ended without final report", c.task.id));
         }
-        if let Some(b) = board.list_reports(&c.task.id)?.iter().rev().find(|r| r.valid && r.body.as_ref().map(|b| b.report_type == ReportType::Final).unwrap_or(false)).and_then(|r| r.body.clone()) {
+        if let Some(b) = board.default_final(&c.task.id)?.and_then(|r| r.body) {
             for t in b.tests.iter().filter(|t| t.result != TestResult::Passed) {
                 risks.push(format!("{}: test {}: {}", c.task.id, t.result, clip(&one_line(&t.command_or_description), 100)));
             }

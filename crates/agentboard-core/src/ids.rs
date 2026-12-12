@@ -20,6 +20,7 @@ pub enum IdKind {
     Message,
     Advisory,
     Note,
+    Candidate,
 }
 
 impl IdKind {
@@ -35,6 +36,7 @@ impl IdKind {
             IdKind::Message => "m",
             IdKind::Advisory => "o",
             IdKind::Note => "n",
+            IdKind::Candidate => "c",
         }
     }
     pub fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl IdKind {
             IdKind::Message => "message",
             IdKind::Advisory => "advisory session",
             IdKind::Note => "note",
+            IdKind::Candidate => "candidate",
         }
     }
 }

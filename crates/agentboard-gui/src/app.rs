@@ -194,6 +194,8 @@ fn report_body(rtype: usize, summary: &str, tests: &str, open_items: &str) -> Ab
         risks: vec![],
         architecture_impact: "unknown".into(),
         timestamp: None,
+        schema_version: 1,
+        proposals: vec![],
     })
 }
 

@@ -240,6 +240,45 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX task_notes_task ON task_notes(task_id, created_at);
     "#,
+    // v6: review binding. Candidates (what the work looked like when a run ended or a review was
+    // opened), the raw text of agent reports (report schema v2 carries fields an older reader does
+    // not know) and the owner's decisions about proposals. Additive: old reports keep their order,
+    // history without a candidate reads as "unbound".
+    r#"
+    ALTER TABLE reports ADD COLUMN raw_body TEXT;
+    CREATE TABLE candidates (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        run_id TEXT NOT NULL REFERENCES runs(id),
+        kind TEXT NOT NULL CHECK (kind IN ('git','manifest')),
+        reason TEXT NOT NULL,
+        provisional INTEGER NOT NULL,
+        root TEXT NOT NULL,
+        branch TEXT,
+        head TEXT,
+        digest TEXT NOT NULL,
+        manifest TEXT NOT NULL DEFAULT '[]',
+        rejected TEXT NOT NULL DEFAULT '[]',
+        excluded TEXT NOT NULL DEFAULT '[]',
+        truncated INTEGER NOT NULL DEFAULT 0,
+        captured_at TEXT NOT NULL
+    );
+    CREATE INDEX candidates_run ON candidates(run_id, captured_at);
+    CREATE INDEX candidates_task ON candidates(task_id, captured_at);
+    CREATE TABLE proposal_decisions (
+        report_id TEXT NOT NULL REFERENCES reports(id),
+        idx INTEGER NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('kept','dismissed')),
+        task_id TEXT REFERENCES tasks(id),
+        note TEXT NOT NULL DEFAULT '',
+        decided_at TEXT NOT NULL,
+        decided_by TEXT NOT NULL,
+        -- one decision per (report, proposal): a proposal becomes at most one backlog task
+        PRIMARY KEY (report_id, idx)
+    );
+    CREATE UNIQUE INDEX proposal_decisions_task ON proposal_decisions(task_id) WHERE task_id IS NOT NULL;
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

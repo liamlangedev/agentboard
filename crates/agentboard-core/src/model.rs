@@ -350,6 +350,33 @@ pub struct ReportBody {
     pub architecture_impact: String,
     #[serde(default)]
     pub timestamp: Option<String>,
+    /// Report schema version: 1 (`agentboard.report.v1`) or 2 (adds `proposals`).
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    /// Follow-up ideas of the worker (schema v2). They stay with the report until the owner
+    /// keeps one as an idea (a backlog task) or dismisses it.
+    #[serde(default)]
+    pub proposals: Vec<Proposal>,
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+/// A typed follow-up proposal inside a report. Raw text of the worker, not a task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub title: String,
+    pub observation: String,
+    pub proposed_experiment: String,
+    #[serde(default)]
+    pub expected_benefit: String,
+    #[serde(default)]
+    pub cost_or_downside: String,
+    #[serde(default)]
+    pub evidence_ref: String,
+    #[serde(default)]
+    pub scope: String,
 }
 
 fn default_arch() -> String {

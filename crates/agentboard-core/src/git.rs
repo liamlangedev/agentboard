@@ -102,6 +102,31 @@ pub fn status_porcelain(dir: &Path) -> AbResult<Vec<String>> {
     Ok(ok_stdout(c, "status")?.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
 }
 
+/// One entry of `git status --porcelain=v1 -z --untracked-files=all`: the two-letter state and the path
+/// (paths are exact, never quoted). For a rename or copy `path` is the new name.
+pub fn status_entries(dir: &Path) -> AbResult<Vec<(String, String)>> {
+    let mut c = git(dir);
+    c.args(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    let out = run(c)?;
+    if !out.status.success() {
+        return Err(AbError::Environment(format!("git status failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let mut it = out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty());
+    let mut v = vec![];
+    while let Some(e) = it.next() {
+        if e.len() < 4 {
+            continue;
+        }
+        let xy = String::from_utf8_lossy(&e[..2]).to_string();
+        let path = String::from_utf8_lossy(&e[3..]).to_string();
+        if xy.contains('R') || xy.contains('C') {
+            it.next(); // the old name follows as its own field
+        }
+        v.push((xy, path));
+    }
+    Ok(v)
+}
+
 pub fn common_dir(dir: &Path) -> AbResult<PathBuf> {
     let mut c = git(dir);
     c.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]);

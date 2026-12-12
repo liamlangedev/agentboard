@@ -4,6 +4,7 @@
 
 use crate::board::Board;
 use crate::error::AbResult;
+use crate::binding::ReviewBinding;
 use crate::git::{self, ChangeSummary, MergeCheck};
 use crate::model::*;
 use serde::Serialize;
@@ -43,11 +44,133 @@ pub struct Overlap {
 pub struct ReviewInfo {
     pub task_id: String,
     pub status: TaskStatus,
+    /// Issues of the selected final report plus the candidate checks (same list the approval is bound to).
     pub evidence_issues: Vec<String>,
     pub runs: Vec<RunChanges>,
     pub overlaps: Vec<Overlap>,
     pub integration: Option<String>,
+    /// All reports of the task, oldest first.
     pub reports: Vec<Report>,
+    /// Which run, final report and state of the work this review is about.
+    pub binding: ReviewBinding,
+    /// The reports of the selected run, in the order they arrived.
+    pub run_reports: Vec<Report>,
+    /// Tests of the selected final as reported, with the evidence-file marker.
+    pub tests: Vec<TestCheck>,
+    /// Files in the artifacts directory of the selected run.
+    pub artifacts: Vec<ArtifactInfo>,
+    /// Open proposals of the task's reports (raw material; they never block anything).
+    pub proposals: Vec<crate::proposals::ProposalRow>,
+    /// Challenge notes and other notes on the task.
+    pub notes: Vec<TaskNote>,
+}
+
+/// A test entry of the final report as written, plus whether the file it points at exists.
+#[derive(Debug, Clone, Serialize)]
+pub struct TestCheck {
+    pub command_or_description: String,
+    pub result: TestResult,
+    pub evidence_reference: Option<String>,
+    /// `Some(true)`: the reference names a file in the run's artifacts and it exists. `Some(false)`: it
+    /// names the artifacts directory and the file is not there. `None`: not checked.
+    pub evidence_present: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtifactInfo {
+    pub run_id: String,
+    /// Relative to the run's artifacts directory.
+    pub path: String,
+    pub bytes: u64,
+    pub is_image: bool,
+}
+
+pub const MAX_ARTIFACTS_LISTED: usize = 1000;
+/// Largest artifact the review reads for display (images are decoded by the caller below this size).
+pub const MAX_ARTIFACT_VIEW_BYTES: u64 = 8 * 1024 * 1024;
+
+fn artifact_walk(root: &std::path::Path, dir: &std::path::Path, run_id: &str, depth: usize, out: &mut Vec<ArtifactInfo>) {
+    if depth > 8 || out.len() >= MAX_ARTIFACTS_LISTED {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            artifact_walk(root, &e.path(), run_id, depth + 1, out);
+        } else if meta.is_file() && out.len() < MAX_ARTIFACTS_LISTED {
+            let rel = e.path().strip_prefix(root).unwrap_or(&e.path()).display().to_string();
+            let is_image = rel.to_ascii_lowercase().ends_with(".png");
+            out.push(ArtifactInfo { run_id: run_id.into(), path: rel, bytes: meta.len(), is_image });
+        }
+    }
+}
+
+pub fn list_run_artifacts(board: &Board, run_id: &str) -> Vec<ArtifactInfo> {
+    let root = board.cfg.run_dir(run_id).join("artifacts");
+    let mut v = vec![];
+    if crate::reports::is_real_dir(&root) {
+        artifact_walk(&root, &root, run_id, 0, &mut v);
+    }
+    v
+}
+
+/// Read one artifact for display: a relative path without `..`, a regular file really below the run's
+/// artifacts directory (no symlink is followed), at most `max_bytes`.
+pub fn read_run_artifact(board: &Board, run_id: &str, rel: &str, max_bytes: u64) -> AbResult<Vec<u8>> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    crate::ids::check_id(crate::ids::IdKind::Run, run_id)?;
+    let p = std::path::Path::new(rel);
+    if rel.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(crate::error::AbError::Invalid("artifact path must be relative, without .. or .".into()));
+    }
+    let root = std::fs::canonicalize(board.cfg.run_dir(run_id).join("artifacts")).map_err(|e| crate::error::AbError::NotFound(format!("artifacts of {run_id}: {e}")))?;
+    let bad = || crate::error::AbError::Invalid(format!("{rel} is not a regular file inside the artifacts of {run_id}"));
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join(p)).map_err(|_| bad())?;
+    let meta = f.metadata().map_err(|_| bad())?;
+    if !meta.is_file() {
+        return Err(bad());
+    }
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).map_err(|_| bad())?;
+    if !real.starts_with(&root) {
+        return Err(bad());
+    }
+    if meta.len() > max_bytes {
+        return Err(crate::error::AbError::Invalid(format!("{rel} is {} bytes, over the {max_bytes} byte display limit", meta.len())));
+    }
+    let mut buf = vec![];
+    f.take(max_bytes + 1).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+fn test_checks(board: &Board, final_report: Option<&Report>, artifacts: &[ArtifactInfo]) -> Vec<TestCheck> {
+    let _ = board;
+    let Some(b) = final_report.and_then(|r| r.body.as_ref()) else { return vec![] };
+    b.tests
+        .iter()
+        .map(|t| {
+            let evidence_present = t.evidence_reference.as_deref().and_then(|e| {
+                let e = e.trim();
+                let rel = e.strip_prefix("/agentboard/artifacts/").map(|r| (r, true)).or_else(|| e.strip_prefix("artifacts/").map(|r| (r, false))).unwrap_or((e, false));
+                let exists = artifacts.iter().any(|a| a.path == rel.0);
+                if exists {
+                    Some(true)
+                } else if rel.1 {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            TestCheck { command_or_description: t.command_or_description.clone(), result: t.result, evidence_reference: t.evidence_reference.clone(), evidence_present }
+        })
+        .collect()
 }
 
 fn repo_of(board: &Board, task: &Task) -> Option<(PathBuf, Repository)> {
@@ -167,25 +290,52 @@ pub fn overlaps(board: &Board, project_id: &str) -> AbResult<Vec<Overlap>> {
 }
 
 pub fn review_info(board: &Board, task_id: &str) -> AbResult<ReviewInfo> {
+    review_info_for(board, task_id, None)
+}
+
+/// The review of a task for a chosen final report (`None` = the default selection). Opening a review
+/// stores a candidate of the selected run's work (provisional while that run lives).
+pub fn review_info_for(board: &Board, task_id: &str, selected_final: Option<&str>) -> AbResult<ReviewInfo> {
     let task = board.get_task(task_id)?;
     let runs = board.list_runs_for_task(task_id)?;
     for r in &runs {
         let _ = board.ingest_run_output(r);
     }
     let runs = board.list_runs_for_task(task_id)?;
+    let binding = board.review_binding(&task, selected_final)?;
+    if let Some(rid) = &binding.run_id {
+        if let Ok(run) = board.get_run(rid) {
+            let _ = board.capture_run_candidate(&run, "review");
+        }
+    }
     let changes = runs.iter().map(|r| run_changes(board, r)).collect();
     let overlaps = overlaps(board, &task.project_id)?
         .into_iter()
         .filter(|o| o.task_a == task_id || o.task_b == task_id)
         .collect();
+    let artifacts = binding.run_id.as_deref().map(|r| list_run_artifacts(board, r)).unwrap_or_default();
+    let final_report = match &binding.final_id {
+        Some(id) => Some(board.get_report(id)?),
+        None => None,
+    };
+    let run_reports = match &binding.run_id {
+        Some(r) => board.list_reports_for_run(r)?,
+        None => vec![],
+    };
     Ok(ReviewInfo {
         task_id: task.id.clone(),
         status: task.status,
-        evidence_issues: board.evidence_issues(&task)?,
+        evidence_issues: binding.issues.clone(),
         runs: changes,
         overlaps,
         integration: integration_note(board, &task),
         reports: board.list_reports(task_id)?,
+        tests: test_checks(board, final_report.as_ref(), &artifacts),
+        run_reports,
+        artifacts,
+        proposals: board.list_proposals(None, Some(task_id), None, true)?,
+        notes: board.list_task_notes(task_id)?,
+        binding,
     })
 }
 

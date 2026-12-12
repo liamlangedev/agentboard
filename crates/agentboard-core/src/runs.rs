@@ -879,6 +879,9 @@ impl Board {
                         Ok(n > 0)
                     })?;
                     if changed {
+                        if !ns.is_active() {
+                            self.seal_run_candidate(&run.id, "run_end_observed");
+                        }
                         changes.push(format!("run {}: {} -> {} ({})", run.id, run.status, ns, note));
                     }
                 }
@@ -929,6 +932,9 @@ impl Board {
             )?;
             log_event(c, &actor.label(), Some(&run.project_id), Some(&run.task_id), Some(run_id), "run.marked", &format!("{} -> {}: {reason}", run.status, status), json!({"from": run.status.as_str(), "to": status.as_str(), "forced": force}))
         })?;
+        if status == RunStatus::Interrupted {
+            self.seal_run_candidate(run_id, "run_end_observed");
+        }
         self.get_run(run_id)
     }
 

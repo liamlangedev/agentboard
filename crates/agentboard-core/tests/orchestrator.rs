@@ -234,7 +234,7 @@ fn the_bridge_never_leaves_its_project() {
     let (other_project, other_task) = f.other_project();
     let other_decision = f.b.add_decision(&user(), &other_project, None, "theirs", "", None, None).unwrap();
     insert_run(&f.b, &other_task, "r-bbbbbbbbb1", "running", "omp");
-    let rep = f.b.submit_user_report(&user(), &other_task.id, &ReportBody { report_type: ReportType::Progress, summary: "other".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![], risks: vec![], architecture_impact: "none".into(), timestamp: None }, Some(f.b.confirmation_preview("report.submit", &other_task.id, json!({"body": ReportBody { report_type: ReportType::Progress, summary: "other".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![], risks: vec![], architecture_impact: "none".into(), timestamp: None }})).unwrap().confirm_gui())).unwrap();
+    let rep = f.b.submit_user_report(&user(), &other_task.id, &ReportBody { report_type: ReportType::Progress, summary: "other".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![], risks: vec![], architecture_impact: "none".into(), timestamp: None, schema_version: 1, proposals: vec![] }, Some(f.b.confirmation_preview("report.submit", &other_task.id, json!({"body": ReportBody { report_type: ReportType::Progress, summary: "other".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![], risks: vec![], architecture_impact: "none".into(), timestamp: None, schema_version: 1, proposals: vec![] }})).unwrap().confirm_gui())).unwrap();
     let req = f.b.create_start_request(&user(), &other_task.id, json!({}), "").unwrap();
     let mine = f.ok("task_create", json!({"title": "mine"}));
 
@@ -426,7 +426,7 @@ fn a_challenge_pack_has_the_claim_and_the_evidence_and_never_the_authors_transcr
         std::fs::create_dir_all(rd.join(rel).parent().unwrap()).unwrap();
         std::fs::write(rd.join(rel), body).unwrap();
     }
-    let body = ReportBody { report_type: ReportType::Final, summary: "latency is 9 ms".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![TestEntry { command_or_description: "bench".into(), result: TestResult::Passed, evidence_reference: Some("trace.csv".into()) }], risks: vec![], architecture_impact: "none".into(), timestamp: None };
+    let body = ReportBody { report_type: ReportType::Final, summary: "latency is 9 ms".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![TestEntry { command_or_description: "bench".into(), result: TestResult::Passed, evidence_reference: Some("trace.csv".into()) }], risks: vec![], architecture_impact: "none".into(), timestamp: None, schema_version: 1, proposals: vec![] };
     f.b.conn.execute("INSERT INTO reports (id,run_id,task_id,source,source_file,received_at,valid,report_type,body) VALUES ('b-aaaaaaaaa1','r-aaaaaaaaa1',?,'agent','x.json','2026-01-01T00:00:00.000Z',1,'final',?)", rusqlite::params![t.id, serde_json::to_string(&body).unwrap()]).unwrap();
 
     let who = Actor::user("test");

@@ -867,7 +867,7 @@ fn report(ctx: &Ctx, c: ReportCmd) -> AbResult<()> {
                 let (desc, res) = t.rsplit_once("::").ok_or_else(|| AbError::Invalid(format!("--test '{t}': expected 'description::result'")))?;
                 tests.push(TestEntry { command_or_description: desc.to_string(), result: TestResult::parse(res)?, evidence_reference: None });
             }
-            let body = ReportBody { report_type: ReportType::parse(&report_type)?, summary, changes: change, open_items: open_item, decisions_needed: decision_needed, tests, risks: risk, architecture_impact, timestamp: None };
+            let body = ReportBody { report_type: ReportType::parse(&report_type)?, summary, changes: change, open_items: open_item, decisions_needed: decision_needed, tests, risks: risk, architecture_impact, timestamp: None, schema_version: 1, proposals: vec![] };
             let confirmation = b.confirmation_preview("report.submit", &task, json!({"body": body}))?.confirm_tty()?;
             let r = b.submit_user_report(&ctx.actor, &task, &body, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&r)?, || format!("report {} stored for task {}\n", r.id, r.task_id));

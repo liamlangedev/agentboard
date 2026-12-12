@@ -972,9 +972,26 @@ impl Board {
         Ok(MoveOutcome { task: self.get_task(id)?, from, warnings })
     }
 
+    /// The details a confirmation of `approve_done` is made for. The final is part of them only when
+    /// the owner picked one; the default selection is part of the bound state instead.
+    pub fn approve_details(note: &str, acknowledge_open_issues: bool, final_id: Option<&str>) -> serde_json::Value {
+        let mut d = json!({"note": note, "acknowledge_open_issues": acknowledge_open_issues});
+        if let Some(f) = final_id {
+            d["final_id"] = json!(f);
+        }
+        d
+    }
+
     /// Explicit user approval: review -> done. Open evidence issues must be
     /// acknowledged explicitly; the acknowledgement is recorded in the history.
     pub fn approve_done(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
+        self.approve_done_selected(actor, id, note, acknowledge_open_issues, None, confirmation)
+    }
+
+    /// Approval bound to a selected final report (`None` = the default selection) and to the state of
+    /// the work: the confirmation is only valid while the selected final, the candidate digest and the
+    /// issue list are the ones the owner saw.
+    pub fn approve_done_selected(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, final_id: Option<&str>, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
         let t = self.get_task(id)?;
         if t.status != TaskStatus::Review {
             return Err(conflict!("task {id} is {}, not in review. Request a review first.", t.status));
@@ -982,7 +999,8 @@ impl Board {
         if self.active_run_for_task(id)?.is_some() {
             return Err(conflict!("task {id} still has an active (or unknown) run; resolve it before approving"));
         }
-        let issues = self.evidence_issues(&t)?;
+        let binding = self.review_binding(&t, final_id)?;
+        let issues = binding.issues.clone();
         if !issues.is_empty() && !acknowledge_open_issues {
             return Err(AbError::ApprovalRequired(format!(
                 "open evidence issues must be acknowledged explicitly:\n  - {}",
@@ -991,8 +1009,12 @@ impl Board {
         }
         let integration = crate::review::integration_note(self, &t);
         let ts = now();
+        let marker = match &binding.unbound_reason {
+            Some(why) => format!(" [UNBOUND: {why}]"),
+            None => String::new(),
+        };
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "task.approve_done", id, json!({"note": note, "acknowledge_open_issues": acknowledge_open_issues}))?;
+            self.consume_confirmation(c, confirmation, "task.approve_done", id, Self::approve_details(note, acknowledge_open_issues, final_id))?;
             let n = c.execute(
                 "UPDATE tasks SET status='done', blocked_reason='', status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND version=? AND status='review'",
                 params![ts, ts, id, t.version],
@@ -1007,85 +1029,34 @@ impl Board {
                 Some(id),
                 None,
                 "task.approved_done",
-                &format!("approved by user{}", if note.is_empty() { String::new() } else { format!(": {note}") }),
-                json!({"note": note, "acknowledged_open_issues": issues, "integration": integration}),
+                &format!("approved by user{}{marker}", if note.is_empty() { String::new() } else { format!(": {note}") }),
+                json!({"note": note, "acknowledged_open_issues": issues, "integration": integration,
+                    "binding": {"bound": binding.bound, "unbound_reason": binding.unbound_reason, "final_id": binding.final_id, "run_id": binding.run_id,
+                        "candidate_digest": binding.candidate_digest(), "sealed_digest": binding.sealed.as_ref().map(|s| s.capture.digest.clone()),
+                        "sealed_candidate_id": binding.sealed.as_ref().map(|s| s.id.clone()), "explicit": binding.explicit}}),
             )
         })?;
         let mut warnings: Vec<String> = issues.into_iter().map(|i| format!("acknowledged: {i}")).collect();
+        if let Some(why) = &binding.unbound_reason {
+            warnings.push(format!("UNBOUND approval: {why}"));
+        }
         if let Some(i) = integration {
             warnings.push(i);
         }
         Ok(MoveOutcome { task: self.get_task(id)?, from: TaskStatus::Review, warnings })
     }
 
-    /// Problems that stand between a task and a trustworthy completion. Shown in
-    /// GUI, CLI, overview and in the approval dialog. Agent claims are not proof,
-    /// but missing claims are definitely a gap.
+    /// Problems that stand between a task and a trustworthy completion, for the default selected
+    /// final report (see `binding.rs`). Shown in GUI, CLI, overview and in the approval dialog.
+    /// Agent claims are not proof, but missing claims are definitely a gap.
     pub fn evidence_issues(&self, t: &Task) -> AbResult<Vec<String>> {
-        let mut issues = vec![];
-        let reports = self.list_reports(&t.id)?;
-        let finals: Vec<&Report> = reports
-            .iter()
-            .filter(|r| r.valid && r.body.as_ref().map(|b| b.report_type == ReportType::Final).unwrap_or(false))
-            .collect();
-        let invalid = reports.iter().filter(|r| !r.valid).count();
-        if invalid > 0 {
-            issues.push(format!("{invalid} rejected/invalid report(s)"));
-        }
-        let runs = self.list_runs_for_task(&t.id)?;
-        for r in &runs {
-            if !r.status.is_active() && !reports.iter().any(|rep| rep.valid && rep.run_id.as_deref() == Some(&r.id) && rep.body.as_ref().map(|b| b.report_type == ReportType::Final).unwrap_or(false)) {
-                issues.push(format!("run {} ended ({}) without a final report", r.id, r.status));
-            }
-            if r.status.is_active() {
-                issues.push(format!("run {} is still {}", r.id, r.status));
-            }
-            if !r.caged {
-                issues.push(format!("run {} ran WITHOUT cage", r.id));
-            }
-        }
-        match finals.last() {
-            None => issues.push("no final report".into()),
-            Some(f) => {
-                let b = f.body.as_ref().unwrap();
-                if b.tests.is_empty() {
-                    issues.push("latest final report lists no tests/checks".into());
-                }
-                for test in &b.tests {
-                    match test.result {
-                        TestResult::Passed => {}
-                        other => issues.push(format!("test {}: {}", other, crate::util::clip(&test.command_or_description, 120))),
-                    }
-                }
-                if !b.decisions_needed.is_empty() {
-                    issues.push(format!("{} decision(s) requested in final report", b.decisions_needed.len()));
-                }
-                if !b.open_items.is_empty() {
-                    issues.push(format!("{} open item(s) in final report", b.open_items.len()));
-                }
-            }
-        }
-        let open_dec = self
-            .list_decisions(&t.project_id, Some(DecisionStatus::Open))?
-            .into_iter()
-            .filter(|d| d.task_id.as_deref() == Some(&t.id))
-            .count();
-        if open_dec > 0 {
-            issues.push(format!("{open_dec} open decision(s) linked to this task"));
-        }
-        if !t.required_evidence.trim().is_empty() && finals.is_empty() {
-            issues.push("required evidence defined but nothing reported".into());
-        }
-        Ok(issues)
+        self.evidence_issues_for(t, None)
     }
 
+    /// Is there a valid final report that counts for review of this task: the latest valid final of
+    /// the latest run (or a final the owner submitted after it). A final of an earlier run does not.
     pub fn has_final_report(&self, task_id: &str) -> AbResult<bool> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM reports WHERE task_id=? AND valid=1 AND report_type='final'",
-            [task_id],
-            |r| r.get(0),
-        )?;
-        Ok(n > 0)
+        Ok(self.default_final(task_id)?.is_some())
     }
 
     // ----------------------------------------------------------------- reports

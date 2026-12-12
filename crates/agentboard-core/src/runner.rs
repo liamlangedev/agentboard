@@ -236,6 +236,8 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             json!({"status": new_status.as_str(), "exit_code": status.code(), "final_report": has_final, "status_applied": n > 0}),
         )
     })?;
+    // what the work looked like when the run ended: the candidate a review is bound to
+    board.seal_run_candidate(run_id, "run_end");
     if auto_closed {
         // nobody is looking: remove the session instead of leaving a dead window behind
         let _ = tmux::kill_session(&board.cfg, &run.tmux_session);

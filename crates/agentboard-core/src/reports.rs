@@ -27,6 +27,11 @@ const MAX_ITEMS: usize = 100;
 const MAX_ITEM_CHARS: usize = 4000;
 const MAX_SUMMARY_CHARS: usize = 8000;
 const MAX_REPORTS_PER_RUN: usize = 500;
+pub const MAX_PROPOSALS: usize = 20;
+const MAX_PROPOSAL_TITLE_CHARS: usize = 200;
+const MAX_PROPOSAL_FIELD_CHARS: usize = 4000;
+pub const SCHEMA_V1: &str = "agentboard.report.v1";
+pub const SCHEMA_V2: &str = "agentboard.report.v2";
 
 pub fn validate_body(b: &ReportBody) -> AbResult<()> {
     if b.summary.trim().is_empty() {
@@ -59,6 +64,29 @@ pub fn validate_body(b: &ReportBody) -> AbResult<()> {
     if !matches!(b.architecture_impact.as_str(), "none" | "proposed" | "unknown") {
         return Err(AbError::Invalid(format!("architecture_impact '{}' not one of none|proposed|unknown", b.architecture_impact)));
     }
+    if !matches!(b.schema_version, 1 | 2) {
+        return Err(AbError::Invalid(format!("schema_version {} is not supported (1 or 2)", b.schema_version)));
+    }
+    if b.schema_version < 2 && !b.proposals.is_empty() {
+        return Err(AbError::Invalid("proposals need report schema v2 (agentboard.report.v2)".into()));
+    }
+    if b.proposals.len() > MAX_PROPOSALS {
+        return Err(AbError::Invalid(format!("proposals: more than {MAX_PROPOSALS} entries")));
+    }
+    for (i, p) in b.proposals.iter().enumerate() {
+        let n = i + 1;
+        if p.title.trim().is_empty() || p.title.chars().count() > MAX_PROPOSAL_TITLE_CHARS {
+            return Err(AbError::Invalid(format!("proposal {n}: title empty or longer than {MAX_PROPOSAL_TITLE_CHARS} characters")));
+        }
+        if p.observation.trim().is_empty() || p.proposed_experiment.trim().is_empty() {
+            return Err(AbError::Invalid(format!("proposal {n}: observation and proposed_experiment are required")));
+        }
+        for (name, v) in [("observation", &p.observation), ("proposed_experiment", &p.proposed_experiment), ("expected_benefit", &p.expected_benefit), ("cost_or_downside", &p.cost_or_downside), ("evidence_ref", &p.evidence_ref), ("scope", &p.scope)] {
+            if v.chars().count() > MAX_PROPOSAL_FIELD_CHARS {
+                return Err(AbError::Invalid(format!("proposal {n}: {name} longer than {MAX_PROPOSAL_FIELD_CHARS} characters")));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -66,9 +94,15 @@ pub fn validate_body(b: &ReportBody) -> AbResult<()> {
 pub fn parse_agent_report(raw: &[u8], run: &Run) -> Result<ReportBody, String> {
     let v: Value = serde_json::from_slice(raw).map_err(|e| format!("not valid JSON: {e}"))?;
     let obj = v.as_object().ok_or("report is not a JSON object")?;
-    match obj.get("schema").and_then(|s| s.as_str()) {
-        Some("agentboard.report.v1") => {}
+    let version = match obj.get("schema").and_then(|s| s.as_str()) {
+        Some(SCHEMA_V1) => 1u32,
+        Some(SCHEMA_V2) => 2,
         other => return Err(format!("unsupported schema {:?}", other)),
+    };
+    if let Some(declared) = obj.get("schema_version") {
+        if declared.as_u64() != Some(version as u64) {
+            return Err(format!("schema_version {declared} does not match schema {}", obj["schema"]));
+        }
     }
     if obj.get("run_id").and_then(|s| s.as_str()) != Some(run.id.as_str()) {
         return Err(format!("run_id does not match this run ({})", run.id));
@@ -76,7 +110,8 @@ pub fn parse_agent_report(raw: &[u8], run: &Run) -> Result<ReportBody, String> {
     if obj.get("task_id").and_then(|s| s.as_str()) != Some(run.task_id.as_str()) {
         return Err(format!("task_id does not match this run's task ({})", run.task_id));
     }
-    let body: ReportBody = serde_json::from_value(v.clone()).map_err(|e| format!("schema mismatch: {e}"))?;
+    let mut body: ReportBody = serde_json::from_value(v.clone()).map_err(|e| format!("schema mismatch: {e}"))?;
+    body.schema_version = version;
     validate_body(&body).map_err(|e| e.to_string())?;
     Ok(body)
 }
@@ -152,6 +187,7 @@ impl Board {
                     continue;
                 }
                 let path = rep_dir.join(&name);
+                let mut raw_text: Option<String> = None;
                 let parsed: Result<ReportBody, String> = (|| {
                     let f = open_confined(&path, &rep_dir)?;
                     let len = f.metadata().map_err(|e| e.to_string())?.len();
@@ -160,6 +196,9 @@ impl Board {
                     }
                     let mut buf = Vec::new();
                     f.take(MAX_REPORT_BYTES + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                    // the file exactly as the agent wrote it, kept next to the parsed form so that
+                    // fields this build does not know are never lost
+                    raw_text = Some(String::from_utf8_lossy(&buf).into_owned());
                     parse_agent_report(&buf, run)
                 })();
                 let id = new_id(IdKind::Report);
@@ -169,8 +208,8 @@ impl Board {
                 };
                 let inserted = with_tx(&self.conn, |c| {
                     let n = c.execute(
-                        "INSERT OR IGNORE INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body) VALUES (?,?,?,'agent',?,?,?,?,?,?)",
-                        params![id, run.id, run.task_id, name, now(), valid, reason, rtype, body],
+                        "INSERT OR IGNORE INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body,raw_body) VALUES (?,?,?,'agent',?,?,?,?,?,?,?)",
+                        params![id, run.id, run.task_id, name, now(), valid, reason, rtype, body, raw_text],
                     )?;
                     if n == 1 {
                         let (kind, msg) = match &parsed {
