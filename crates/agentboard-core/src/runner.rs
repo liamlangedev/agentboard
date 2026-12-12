@@ -1,9 +1,9 @@
 //! The runner: executes inside the tmux session of a run (`agentboard runner <run-id>`).
 //!
-//! It starts Pi interactively (caged unless the run was explicitly started
-//! uncaged), keeps the terminal attached to Pi, records its process identity and
+//! It starts the agent (Pi or omp) interactively (caged unless the run was explicitly
+//! started uncaged), keeps the terminal attached to it, records its process identity and
 //! its end, and ingests reports/lifecycle events from the run's output
-//! directory while Pi runs. It never retries and never starts Pi twice.
+//! directory while it runs. It never retries and never starts the agent twice.
 
 use crate::board::{log_event, Board};
 use crate::cage::{self, CagePlan};
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn banner(run: &Run, plan: &CagePlan, task: &Task) {
+fn banner(run: &Run, plan: &CagePlan, task: &Task, run_dir: &std::path::Path) {
     println!("\x1b[1m── AgentBoard run {} ── task {} ──\x1b[0m", run.id, run.task_id);
     println!("task:      {}", crate::util::one_line(&task.title));
     if plan.caged {
@@ -30,10 +30,17 @@ fn banner(run: &Run, plan: &CagePlan, task: &Task) {
         println!("cage:      \x1b[1;31mNONE — UNCAGED RUN (explicitly chosen by the user)\x1b[0m");
     }
     println!("workspace: {}", plan.workdir);
+    println!("agent:     {}{}", run.harness.label(), plan.agent.as_ref().and_then(|a| a.binary.as_ref()).map(|b| format!("  {}", b.short())).unwrap_or_default());
+    if !plan.device_nodes.is_empty() {
+        println!("devices:   {}", plan.devices);
+    }
+    if let Some(note) = crate::omp::credential_note(run_dir) {
+        println!("{note}");
+    }
     if let Some(b) = &run.branch {
         println!("branch:    {}  (base {})", b, run.base_commit.clone().unwrap_or_default());
     }
-    println!("closing this window ends Pi when it is idle; while it is working it keeps running. Detach with Ctrl-b d.");
+    println!("closing this window ends {} when it is idle; while it is working it keeps running. Detach with Ctrl-b d.", run.harness.label());
     println!();
 }
 
@@ -61,7 +68,7 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     let board = Board::open_default()?;
     let run = board.get_run(run_id)?;
     if run.status != RunStatus::Starting {
-        return Err(AbError::Conflict(format!("run {run_id} is {}, not starting; refusing to start Pi a second time", run.status)));
+        return Err(AbError::Conflict(format!("run {run_id} is {}, not starting; refusing to start {} a second time", run.status, run.harness.label())));
     }
     let task = board.get_task(&run.task_id)?;
     let plan: CagePlan = serde_json::from_value(run.permissions.clone()).map_err(|e| AbError::Other(format!("stored permissions unreadable: {e}")))?;
@@ -85,16 +92,24 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     if !claimed {
         return Err(AbError::Conflict(format!("run {run_id} already has a runner")));
     }
-    banner(&run, &plan, &task);
+    banner(&run, &plan, &task, &board.cfg.run_dir(run_id));
 
-    let (pi_argv, pi_env) = board.pi_command(&run, &plan)?;
+    let who = run.harness.label();
+    // omp: the program that runs is the one that was confirmed (path, sha256, version).
+    if let Some(approved) = plan.agent.as_ref().and_then(|a| a.binary.as_ref()) {
+        let (now_id, _) = crate::omp::identity(&board.cfg)?;
+        if &now_id != approved {
+            return Err(AbError::Environment(format!("the omp program changed after the start was confirmed (confirmed {}, found {}); {who} was NOT started", approved.short(), now_id.short())));
+        }
+    }
+    let (pi_argv, pi_env) = board.agent_command(&run, &plan)?;
     let mut cmd: Command;
     if plan.caged {
-        // Fail-closed: re-run the isolation probe right before Pi starts.
+        // Fail-closed: re-run the isolation probe right before the agent starts.
         let args = board.cage_args(&run, &plan)?;
         let probe = cage::preflight(&board.cfg, &args, &plan);
         if !probe.ok {
-            return Err(AbError::Environment(format!("cage preflight failed; Pi was NOT started: {}", probe.output)));
+            return Err(AbError::Environment(format!("cage preflight failed; {who} was NOT started: {}", probe.output)));
         }
         println!("cage preflight: ok");
         cmd = Command::new(&board.cfg.cage.bwrap);
@@ -107,7 +122,7 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             cmd.env(k, v);
         }
     }
-    // The runner ignores Ctrl-C (Pi handles keys itself); Pi must get default dispositions.
+    // The runner ignores Ctrl-C (the agent handles keys itself); it must get default dispositions.
     unsafe {
         libc::signal(libc::SIGINT, libc::SIG_IGN);
         libc::signal(libc::SIGQUIT, libc::SIG_IGN);
@@ -121,7 +136,7 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     let hup_flag = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term_flag));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&hup_flag));
-    let mut child = cmd.spawn().map_err(|e| AbError::Environment(format!("cannot start Pi: {e}")))?;
+    let mut child = cmd.spawn().map_err(|e| AbError::Environment(format!("cannot start {who}: {e}")))?;
     let child_pid = child.id() as i64;
     let child_start = procinfo::starttime(child_pid);
     with_tx(&board.conn, |c| {
@@ -129,11 +144,11 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             "UPDATE runs SET status='running', status_note='', pi_pid=?, pi_starttime=?, started_at=? WHERE id=? AND status='starting'",
             params![child_pid, child_start, now(), run_id],
         )?;
-        log_event(c, "runner", Some(&run.project_id), Some(&run.task_id), Some(run_id), "run.started", "Pi process started", json!({"pid": child_pid, "caged": plan.caged}))
+        log_event(c, "runner", Some(&run.project_id), Some(&run.task_id), Some(run_id), "run.started", &format!("{who} process started"), json!({"pid": child_pid, "caged": plan.caged, "harness": run.harness.as_str()}))
     })?;
 
     let mut forwarded = false;
-    // Closing the last terminal window of an IDLE run ends it (a working Pi keeps going).
+    // Closing the last terminal window of an IDLE run ends it (a working agent keeps going).
     // Only after a window was attached at least once, so headless runs are left alone.
     let mut had_client = false;
     let mut idle_unattended: Option<Instant> = None;
@@ -174,14 +189,16 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
+    // The login token of the run is only needed while the agent runs.
+    crate::omp::remove_credential(&board.cfg.run_dir(run_id));
     // Final ingest, then record the end.
     if let Ok(r) = board.get_run(run_id) {
         let _ = board.ingest_run_output(&r);
     }
     let (new_status, note) = match (status.code(), status.signal()) {
         _ if auto_closed => (RunStatus::Exited, "closed together with its window while idle (nothing was running)".to_string()),
-        (Some(0), _) => (RunStatus::Exited, "Pi exited with code 0 (process success only; says nothing about task completion)".to_string()),
-        (Some(c), _) => (RunStatus::Failed, format!("Pi exited with code {c}")),
+        (Some(0), _) => (RunStatus::Exited, format!("{who} exited with code 0 (process success only; says nothing about task completion)")),
+        (Some(c), _) => (RunStatus::Failed, format!("{who} exited with code {c}")),
         (None, Some(s)) if forwarded => {
             let marker = board.cfg.run_dir(run_id).join("state/stop-requested").exists();
             let src = if marker {
@@ -191,9 +208,9 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
             } else {
                 "SIGTERM from outside AgentBoard (e.g. tmux server or session killed)".to_string()
             };
-            (RunStatus::Interrupted, format!("Pi ended by signal {s}: {src}"))
+            (RunStatus::Interrupted, format!("{who} ended by signal {s}: {src}"))
         }
-        (None, Some(s)) => (RunStatus::Failed, format!("Pi was killed by signal {s}")),
+        (None, Some(s)) => (RunStatus::Failed, format!("{who} was killed by signal {s}")),
         _ => (RunStatus::Unknown, "unknown exit state".into()),
     };
     let has_final = board

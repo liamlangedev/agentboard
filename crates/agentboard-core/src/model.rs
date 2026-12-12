@@ -51,6 +51,22 @@ str_enum!(RunStatus {
     Unknown = "unknown",
 });
 
+// The agent program a run uses. Stored on the run; existing runs read as `pi`.
+str_enum!(Harness {
+    Pi = "pi",
+    Omp = "omp",
+});
+
+impl Harness {
+    /// Name shown to people ("Pi", "omp").
+    pub fn label(self) -> &'static str {
+        match self {
+            Harness::Pi => "Pi",
+            Harness::Omp => "omp",
+        }
+    }
+}
+
 str_enum!(ReportType {
     Progress = "progress",
     Question = "question",
@@ -264,10 +280,14 @@ pub struct Run {
     pub exit_code: Option<i64>,
     pub runner_pid: Option<i64>,
     pub runner_starttime: Option<i64>,
+    /// Process id and start time of the agent process the runner spawned (bwrap when caged).
+    /// The column names predate the second harness: `pi_*` means "agent", for Pi and omp alike.
     pub pi_pid: Option<i64>,
     pub pi_starttime: Option<i64>,
     pub boot_id: Option<String>,
-    /// Last explicit signal from the Pi extension: working | idle | ui_prompt | unknown.
+    /// Agent program of this run (`pi` for every run created before omp existed).
+    pub harness: Harness,
+    /// Last explicit signal from the agent extension: working | idle | ui_prompt | unknown.
     pub activity: String,
     pub activity_at: Option<String>,
     /// Timestamp of the last recorded event for this run (not an estimate).

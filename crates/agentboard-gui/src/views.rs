@@ -563,7 +563,7 @@ impl App {
                 let title = pd.cards.iter().find(|c| c.task.id == r.task_id).map(|c| c.task.title.clone()).unwrap_or_default();
                 banner(ui, AMBER(), |ui| {
                     ui.label(RichText::new(it(I_PLAY, "Start request")).color(AMBER()).strong());
-                    ui.label(format!("{} wants to start a Pi run for \"{}\"", r.requested_by, clip(&one_line(&title), 48)));
+                    ui.label(format!("{} wants to start an agent run for \"{}\"", r.requested_by, clip(&one_line(&title), 48)));
                     if primary(ui, "Review & approve").clicked() {
                         self.acts.push(Action::PrepareStart { task_id: r.task_id.clone(), request: Some(r.id.clone()) });
                     }
@@ -711,10 +711,10 @@ impl App {
                 match &c.run {
                     Some(r) => {
                         dot(ui, run_color(r.status));
-                        ui.label(RichText::new(format!("Pi: {}", run_label(r.status))).size(12.5).color(run_color(r.status)));
+                        ui.label(RichText::new(format!("{}: {}", r.harness.label(), run_label(r.status))).size(12.5).color(run_color(r.status)));
                         // caged is the normal case and not shown; only an UNCAGED run is marked
                         if !r.caged {
-                            chip(ui, &it(I_UNLOCK, "UNCAGED"), RED()).on_hover_text("UNCAGED run: Pi is not isolated");
+                            chip(ui, &it(I_UNLOCK, "UNCAGED"), RED()).on_hover_text(format!("UNCAGED run: {} is not isolated", r.harness.label()));
                         }
                     }
                     None => {
@@ -759,7 +759,7 @@ impl App {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Preview the start and permissions before confirming").clicked() {
+                    if link_btn(ui, &it(I_PLAY, "Start")).on_hover_text("Preview the start and permissions before confirming").clicked() {
                         self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
@@ -813,7 +813,7 @@ impl App {
                 ui.checkbox(&mut self.show_done, "Show ended runs");
             });
         });
-        ui.label(dim("One entry per Pi session. Closing its terminal window ends an idle Pi; a working Pi keeps running. Stop by hand: \"...\" > Stop run."));
+        ui.label(dim("One entry per agent session. Closing its terminal window ends an idle agent; a working one keeps running. Stop by hand: \"...\" > Stop run."));
         ui.add_space(3.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
@@ -838,7 +838,7 @@ impl App {
             let show_done = self.show_done;
             let (live, ended): (Vec<&Run>, Vec<&Run>) = runs.iter().partition(|r| r.status.is_active());
             if !live.is_empty() {
-                caption(ui, &format!("Open Pi sessions  ({})", live.len()));
+                caption(ui, &format!("Open agent sessions  ({})", live.len()));
                 for r in live {
                     self.run_row(ui, r);
                 }
@@ -929,7 +929,7 @@ impl App {
 
     pub fn run_controls(&mut self, ui: &mut egui::Ui, r: &Run) {
         if r.status.is_active() {
-            if ui.button(it(I_STOP, "Stop run")).on_hover_text("Ask the runner to stop Pi (signal only after verifying the process identity)").clicked() {
+            if ui.button(it(I_STOP, "Stop run")).on_hover_text("Ask the runner to stop the agent (signal only after verifying the process identity)").clicked() {
                 self.acts.push(Action::StopRun(r.id.clone()));
                 ui.close_menu();
             }

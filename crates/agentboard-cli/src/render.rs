@@ -170,13 +170,17 @@ pub fn events(v: &[Event]) -> String {
 
 pub fn preview(p: &StartPreview) -> String {
     let mut s = format!("── start preview: task {} \"{}\" ──\n", p.task_id, clip(&one_line(&p.task_title), 60));
+    s.push_str(&format!("agent:      {}\n", p.harness.label()));
+    if let Some(b) = &p.binary {
+        s.push_str(&format!("program:    {}\n            {}\n", b.path, b.short()));
+    }
     s.push_str(&format!("cage:       {}\n", if p.caged { "ACTIVE (bubblewrap)" } else { "NONE — UNCAGED" }));
     s.push_str(&format!("network:    {}\n", if p.plan.network { "yes" } else { "no" }));
     s.push_str(&format!("workspace:  {}\n", p.workdir));
     if let Some(b) = &p.branch {
         s.push_str(&format!("branch:     {}\nbase:       {} = {}\n", b, p.base_ref.clone().unwrap_or_default(), p.base_commit.clone().unwrap_or_default()));
     }
-    s.push_str(&format!("model:      {}\n", p.model.clone().unwrap_or_else(|| "Pi default".into())));
+    s.push_str(&format!("model:      {}\n", p.model.clone().unwrap_or_else(|| format!("{} default", p.harness.label()))));
     s.push_str(&format!("git:        {}\n", p.plan.git_metadata));
     s.push_str(&format!("devices:    {}\n", p.plan.devices));
     s.push_str(&format!("processes:  {}\n", p.plan.processes));
@@ -211,7 +215,7 @@ pub fn runs(v: &[Run]) -> String {
     }
     let mut s = String::new();
     for r in v {
-        s.push_str(&format!("{}  task {}  {:<17} {:<7} last event: {}{}\n", r.id, r.task_id, r.status.as_str(), if r.caged { "caged" } else { "UNCAGED" }, r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none recorded".into()), if r.status_note.is_empty() { String::new() } else { format!("  — {}", clip(&one_line(&r.status_note), 80)) }));
+        s.push_str(&format!("{}  task {}  {:<4} {:<17} {:<7} last event: {}{}\n", r.id, r.task_id, r.harness.as_str(), r.status.as_str(), if r.caged { "caged" } else { "UNCAGED" }, r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none recorded".into()), if r.status_note.is_empty() { String::new() } else { format!("  — {}", clip(&one_line(&r.status_note), 80)) }));
     }
     s
 }
@@ -221,7 +225,7 @@ pub fn run_detail(r: &Run, session: bool, has_final: bool, n_reports: usize) -> 
     if !r.status_note.is_empty() {
         s.push_str(&format!("note: {}\n", one_line(&r.status_note)));
     }
-    s.push_str(&format!("cage: {}   model: {}\n", if r.caged { "active" } else { "NONE (uncaged run)" }, r.model.clone().unwrap_or_else(|| "Pi default".into())));
+    s.push_str(&format!("agent: {}   cage: {}   model: {}\n", r.harness.label(), if r.caged { "active" } else { "NONE (uncaged run)" }, r.model.clone().unwrap_or_else(|| format!("{} default", r.harness.label()))));
     s.push_str(&format!("tmux session: {} ({})\n", r.tmux_session, if session { "exists" } else { "not found" }));
     s.push_str(&format!("created {}  started {}  ended {}\n", ago(&r.created_at), r.started_at.as_deref().map(ago).unwrap_or("-".into()), r.ended_at.as_deref().map(ago).unwrap_or("-".into())));
     s.push_str(&format!("last recorded event: {}   explicit activity signal: {}{}\n", r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()), r.activity, r.activity_at.as_deref().map(|t| format!(" ({})", ago(t))).unwrap_or_default()));

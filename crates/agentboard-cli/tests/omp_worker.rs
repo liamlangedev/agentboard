@@ -1,0 +1,276 @@
+//! End to end: omp (and Pi) as workers in the real cage, with real tmux and a PTY standing in for the
+//! human, but a stand-in script instead of the agent, so no model is ever called.
+//!
+//! The stand-in answers `--version`, `--help`, `config list` and `token` like omp would, and as the
+//! "agent" it records what it can see from inside the cage (arguments, environment, /dev, a plot).
+
+mod common;
+
+use agentboard_core::omp;
+use common::*;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const TOKEN: &str = "standin-token-0123456789abcdef";
+
+/// Device nodes that exist on this machine, from a fixed list of hardware classes.
+fn host_hardware() -> Vec<String> {
+    ["/dev/ttyS0", "/dev/hidraw0", "/dev/i2c-0", "/dev/gpiochip0", "/dev/video0", "/dev/bus/usb", "/dev/snd"].iter().filter(|p| Path::new(p).exists()).map(|p| p.to_string()).collect()
+}
+
+fn settings_json() -> String {
+    let mut m = serde_json::Map::new();
+    for (k, v) in omp::required_settings() {
+        m.insert(k.to_string(), json!({"value": v}));
+    }
+    Value::Object(m).to_string()
+}
+
+/// What the stand-in does as the agent: look around from inside the cage and write down what it sees.
+fn agent_part(candidates: &[String]) -> String {
+    format!(
+        r#"OUT=/agentboard/out
+printf '%s\n' "$@" > $OUT/argv.txt
+env | sort > $OUT/env.txt
+ls -A /dev > $OUT/dev-listing.txt 2>&1
+find /dev -type b > $OUT/dev-blocks.txt 2>&1
+ls -A /dev/pts > $OUT/pts.txt 2>&1
+ls -A /dev/shm > $OUT/shm.txt 2>&1
+for p in {cands}; do if [ -c "$p" ]; then echo "char $p"; elif [ -d "$p" ]; then echo "dir $p"; elif [ -e "$p" ]; then echo "other $p"; fi; done > $OUT/visible.txt
+python3 -c 'import matplotlib.pyplot as p; p.plot([1,2]); p.savefig("/agentboard/artifacts/x.png"); print("plot ok")' > $OUT/plot.txt 2>&1
+echo done > $OUT/diag-done
+exec sleep 300
+"#,
+        cands = candidates.join(" ")
+    )
+}
+
+fn standin_omp(path: &Path, candidates: &[String]) {
+    let flags: String = omp::REQUIRED_FLAGS.iter().map(|f| format!("      {f}=<value>  stand-in\n")).collect();
+    make_executable(
+        path,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo '{TOKEN}'; exit 0;;\nesac\n{agent}",
+            settings = settings_json(),
+            agent = agent_part(candidates)
+        ),
+    );
+}
+
+fn env_names(text: &str) -> Vec<String> {
+    text.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_string())).collect()
+}
+
+fn answer(tty: &mut std::fs::File, word: &str) {
+    writeln!(tty, "{word}").unwrap();
+}
+
+#[test]
+fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_command_line() {
+    let s = Scratch::new("omptest", "");
+    let d = s.path().to_path_buf();
+    let hw = host_hardware();
+    let omp_bin = d.join("bin/omp");
+    standin_omp(&omp_bin, &hw);
+    std::fs::write(
+        d.join("config.toml"),
+        format!(
+            "{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n[run]\nharness = \"pi\"\n",
+            std::fs::read_to_string(d.join("config.toml")).unwrap(),
+            omp_bin.display()
+        ),
+    )
+    .unwrap();
+    // a harmless pty and shm file of the host that the cage must not show
+    let (mut m, mut sl) = (-1, -1);
+    for _ in 0..6 {
+        assert_eq!(unsafe { libc::openpty(&mut m, &mut sl, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+    }
+    let shm_marker = PathBuf::from(format!("/dev/shm/ab-omptest-{}", std::process::id()));
+    std::fs::write(&shm_marker, "host").unwrap();
+
+    let task = s.ready_task();
+    // The default stays Pi until the owner flips it; omp is chosen per run.
+    let default_preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task]).stdout).unwrap();
+    assert_eq!(default_preview["harness"], "pi");
+    let preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task, "--harness", "omp"]).stdout).unwrap();
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert_eq!(preview["harness"], "omp");
+    let canonical = std::fs::canonicalize(&omp_bin).unwrap();
+    assert_eq!(preview["binary"]["path"], canonical.display().to_string());
+    assert_eq!(preview["binary"]["sha256"], sha256(&canonical));
+    assert_eq!(preview["binary"]["version"], "omp/19.4.11");
+    assert_eq!(preview["model"], "stand/model");
+    let mounts = preview["plan"]["mounts"].as_array().unwrap();
+    let creds: Vec<&Value> = mounts.iter().filter(|m| m["credential"] == true).collect();
+    assert_eq!(creds.len(), 1, "exactly one credential mount: {creds:?}");
+    assert_eq!(creds[0]["inside"], "/agentboard/cred/token");
+    assert!(mounts.iter().any(|m| m["inside"] == "/opt/omp/omp" && m["writable"] == false), "omp program mounted read-only");
+    assert!(!mounts.iter().any(|m| m["inside"].as_str().unwrap_or("").contains(".omp/agent") || m["inside"].as_str().unwrap_or("").contains(".pi")), "no login store of the user is mounted");
+    let nodes: Vec<String> = preview["plan"]["device_nodes"].as_array().unwrap().iter().map(|n| n["path"].as_str().unwrap().to_owned()).collect();
+    for p in &hw {
+        assert!(nodes.contains(p), "{p} must be listed in the preview of a devices=all run: {nodes:?}");
+    }
+    assert!(preview["plan"]["devices"].as_str().unwrap().starts_with("all hardware"), "{}", preview["plan"]["devices"]);
+    let text = String::from_utf8_lossy(&s.detached(&["--actor", "script", "run", "preview", &task, "--harness", "omp"]).stdout).to_string();
+    assert!(text.contains("[CREDENTIALS]") && text.contains("devices:    all hardware") && text.contains("agent:      omp"), "{text}");
+
+    let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
+    // Without a human nothing starts.
+    assert!(!s.detached(&start).status.success());
+    assert!(s.runs().is_empty(), "a start without a terminal must not create a run");
+
+    // The human sees the harness, the program identity, the login and the devices before typing.
+    let (child, mut tty, prompt) = pty_command(&s, &start, "y");
+    for want in ["Agent: omp omp/19.4.11", &format!("sha256 {}", &sha256(&canonical)[..16]), "Program: ", "Model: stand/model", "Login: standin token handed to the run", "Devices: all hardware"] {
+        assert!(prompt.contains(want), "the confirmation must show '{want}':\n{prompt}");
+    }
+    answer(&mut tty, "y");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "start failed: {}", String::from_utf8_lossy(&out.stderr));
+    let runs = s.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = runs[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(runs[0]["harness"], "omp", "the run row says which agent it is");
+    assert_eq!(runs[0]["caged"], true);
+    assert!(s.tmux(&["ls"]).stdout.starts_with(format!("ab-{run}").as_bytes()) || String::from_utf8_lossy(&s.tmux(&["ls"]).stdout).contains(&run), "tmux session missing");
+    let out_dir = s.run_dir(&run).join("output");
+    assert!(s.wait_file(&out_dir.join("diag-done"), 30), "the stand-in never ran inside the cage; status {}", s.run_status(&run));
+    assert!(matches!(s.run_status(&run).as_str(), "running" | "waiting_for_user"));
+
+    // A second start of the same task is refused even with a valid human confirmation.
+    let (second, mut tty2, _) = pty_command(&s, &start, "y");
+    answer(&mut tty2, "y");
+    assert!(!second.wait_with_output().unwrap().status.success(), "a second active run for one task must be refused");
+    assert_eq!(s.runs().len(), 1);
+
+    // --- what the agent saw from inside the cage
+    let read = |f: &str| std::fs::read_to_string(out_dir.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+    let argv = read("argv.txt");
+    for want in ["-e", "/agentboard/ext/agentboard-omp.ts", "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-spotlight", "--no-judge", "--no-title", "--session-dir", "/agentboard/sessions", "--append-system-prompt", "/agentboard/in/brief.md", "--model", "stand/model"] {
+        assert!(argv.lines().any(|l| l == want), "argv lacks {want}:\n{argv}");
+    }
+    for never in ["--api-key", "--tools", "--no-tools", "--offline"] {
+        assert!(!argv.lines().any(|l| l == never), "argv must not contain {never}");
+    }
+    assert!(!argv.contains(TOKEN), "the login must never be on a command line");
+    let env = read("env.txt");
+    assert!(env.lines().any(|l| l == format!("STANDIN_TOKEN={TOKEN}")), "the launcher must put the token into the agent's environment");
+    let allowed = [
+        "PATH", "HOME", "TERM", "COLORTERM", "LANG", "PI_CODING_AGENT_DIR", "PI_BUILD_URL", "AGENTBOARD_OUT", "AGENTBOARD_RUN_ID", "AGENTBOARD_TASK_ID", "AGENTBOARD_CAGED", "AGENTBOARD_HARNESS", "MATPLOTLIBRC", "MPLBACKEND",
+        "MPLCONFIGDIR", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "STANDIN_TOKEN", "PWD", "OLDPWD", "SHLVL", "_",
+    ];
+    for n in env_names(&env) {
+        assert!(allowed.contains(&n.as_str()), "unexpected environment variable inside the cage: {n}");
+    }
+    assert!(!env.contains("canary-value-that-must-stay-outside"), "a host secret reached the cage");
+    assert!(env.lines().any(|l| l == "AGENTBOARD_HARNESS=omp") && env.lines().any(|l| l == "PI_CODING_AGENT_DIR=/agentboard/omp-agent"));
+    // devices=all: every hardware node of the host (that exists here) is visible as the right kind of node
+    let visible = read("visible.txt");
+    for p in &hw {
+        let kind = if Path::new(p).is_dir() { "dir" } else { "char" };
+        assert!(visible.lines().any(|l| l == format!("{kind} {p}")), "{p} must be visible inside the cage as a {kind}:\n{visible}");
+    }
+    // ... while the cage keeps its own pts and shm, and never shows a block device
+    assert!(read("pts.txt").lines().all(|l| l == "ptmx"), "the host's /dev/pts must not be visible: {}", read("pts.txt"));
+    assert_eq!(read("shm.txt").trim(), "", "the host's /dev/shm must not be visible");
+    assert_eq!(read("dev-blocks.txt").trim(), "", "no block device may be visible");
+    let listing = read("dev-listing.txt");
+    for blocky in ["nvme0n1", "sda", "loop0", "mapper", "disk", "input", "dri", "fb0", "kmsg", "mem"] {
+        assert!(!listing.lines().any(|l| l == blocky), "{blocky} must not be passed:\n{listing}");
+    }
+    // a plot can be saved without any setup by the agent
+    assert!(read("plot.txt").contains("plot ok"), "{}", read("plot.txt"));
+    let png = std::fs::read(s.run_dir(&run).join("artifacts/x.png")).unwrap();
+    assert_eq!(&png[..4], b"\x89PNG");
+
+    // the login file exists while the run lives, with owner-only rights, and is gone when it ends
+    let token_file = s.run_dir(&run).join("credentials/token");
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap(), TOKEN);
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(&token_file).unwrap()) & 0o777, 0o600);
+
+    // Stopping needs a human too, and ends the run.
+    let stop = ["--json", "--actor", "user", "run", "stop", &run];
+    assert!(!s.detached(&stop).status.success());
+    let (stopper, mut tty3, _) = pty_command(&s, &stop, "y");
+    answer(&mut tty3, "y");
+    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20), "run did not end after the confirmed stop (status {})", s.run_status(&run));
+    assert!(!token_file.exists(), "the login token must be deleted when the run ends");
+
+    // The secret is nowhere in what AgentBoard keeps.
+    let db = std::fs::read(d.join("data/board.sqlite3")).unwrap();
+    assert!(!db.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()), "token found in the database");
+    let wal = std::fs::read(d.join("data/board.sqlite3-wal")).unwrap_or_default();
+    assert!(!wal.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()), "token found in the database log");
+    let log = String::from_utf8_lossy(&s.detached(&["--json", "--actor", "script", "log", "--run", &run, "--limit", "200"]).stdout).to_string();
+    assert!(!log.contains(TOKEN), "the token is in the audit log");
+    let events: Value = serde_json::from_str(&log).unwrap();
+    let created = events.as_array().unwrap().iter().find(|e| e["kind"] == "run.created").expect("run.created event");
+    assert_eq!(created["data"]["harness"], "omp");
+    assert_eq!(created["data"]["binary"]["sha256"], sha256(&canonical), "the approved program is recorded with the run");
+    assert!(events.as_array().unwrap().iter().any(|e| e["kind"] == "run.credential" && !e["message"].as_str().unwrap().contains(TOKEN)));
+    let meta = std::fs::read_to_string(s.run_dir(&run).join("credentials/meta.json")).unwrap();
+    assert!(!meta.contains(TOKEN));
+    let _ = std::fs::remove_file(shm_marker);
+}
+
+/// Pi is unchanged: the default harness, its own mounts and environment. `cage.devices = "none"` hides
+/// all hardware, and the plot fix applies to Pi runs as well.
+#[test]
+fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
+    let s = Scratch::new("pitest", "");
+    let d = s.path().to_path_buf();
+    let hw = host_hardware();
+    make_executable(&d.join("release/node_modules/.bin/pi"), &format!("#!/bin/sh\n{}", agent_part(&hw)));
+    std::fs::create_dir_all(d.join("node/bin")).unwrap();
+    std::fs::write(d.join("node/bin/node"), "").unwrap();
+    std::fs::write(
+        d.join("config.toml"),
+        format!(
+            "{}[pi]\nagent_dir = \"{dd}/agent\"\nrelease_dir = \"{dd}/release\"\nnode_dir = \"{dd}/node\"\nautostart = false\n[cage]\ndevices = \"none\"\n",
+            std::fs::read_to_string(d.join("config.toml")).unwrap(),
+            dd = d.display()
+        ),
+    )
+    .unwrap();
+    let task = s.ready_task();
+    let preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task]).stdout).unwrap();
+    assert_eq!(preview["harness"], "pi");
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    assert!(preview["binary"].is_null() && preview["plan"]["agent"].is_null(), "a Pi plan is the old plan");
+    assert_eq!(preview["plan"]["device_nodes"], json!([]));
+    assert!(preview["plan"]["devices"].as_str().unwrap().starts_with("none"), "{}", preview["plan"]["devices"]);
+
+    let start = ["--json", "--actor", "user", "run", "start", &task, "--no-terminal"];
+    let (child, mut tty, prompt) = pty_command(&s, &start, "y");
+    assert!(prompt.contains("Devices: none") && prompt.contains("Agent: pi"), "{prompt}");
+    answer(&mut tty, "y");
+    assert!(child.wait_with_output().unwrap().status.success());
+    let runs = s.runs();
+    assert_eq!(runs.len(), 1);
+    let run = runs[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(runs[0]["harness"], "pi");
+    let out_dir = s.run_dir(&run).join("output");
+    assert!(s.wait_file(&out_dir.join("diag-done"), 30), "the stand-in never ran inside the cage; status {}", s.run_status(&run));
+    let read = |f: &str| std::fs::read_to_string(out_dir.join(f)).unwrap();
+    // nothing but the cage's own entries in /dev
+    for n in read("dev-listing.txt").lines() {
+        assert!(agentboard_core::devices::CAGE_OWN_DEV.contains(&n), "devices = none, yet /dev shows {n}");
+    }
+    assert!(read("dev-listing.txt").lines().any(|l| l == "null"), "the cage keeps its minimal /dev");
+    assert_eq!(read("visible.txt").trim(), "", "no hardware node may be visible with devices = none");
+    assert!(read("plot.txt").contains("plot ok"), "{}", read("plot.txt"));
+    let env = read("env.txt");
+    assert!(env.lines().any(|l| l == "PI_CODING_AGENT_DIR=/agentboard/pi-agent") && !env.contains("AGENTBOARD_HARNESS"), "{env}");
+    assert!(env.lines().any(|l| l == "MPLBACKEND=Agg") && env.lines().any(|l| l == "MATPLOTLIBRC=/agentboard/in"));
+    let argv = read("argv.txt");
+    assert!(argv.lines().any(|l| l == "/agentboard/ext/agentboard.ts") && argv.lines().any(|l| l == "--no-mcp"), "{argv}");
+    // stop
+    let stop = ["--json", "--actor", "user", "run", "stop", &run];
+    let (stopper, mut tty2, _) = pty_command(&s, &stop, "y");
+    answer(&mut tty2, "y");
+    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20));
+}

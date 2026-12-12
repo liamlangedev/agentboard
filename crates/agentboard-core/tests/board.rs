@@ -341,13 +341,38 @@ fn migration_gives_existing_tasks_their_creation_order() {
     new_task(&b, &p.id, "A");
     new_task(&b, &p.id, "B");
     // simulate a pre-queue (v1) database, then reopen so the migration runs
-    b.conn.execute_batch("DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position;").unwrap();
+    b.conn.execute_batch("DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness;").unwrap();
     b.conn.pragma_update(None, "user_version", 1).unwrap();
     drop(b);
     let b = board(d.path());
     let v = b.list_tasks(&p.id, None).unwrap();
     assert_eq!(v.iter().map(|t| t.title.as_str()).collect::<String>(), "AB");
     assert!(v[0].position < v[1].position);
+}
+
+#[test]
+fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    let t = new_task(&b, &p.id, "T");
+    insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
+    // a v3 database: the schema before runs had a harness
+    b.conn.execute_batch("ALTER TABLE runs DROP COLUMN harness;").unwrap();
+    b.conn.pragma_update(None, "user_version", 3).unwrap();
+    drop(b);
+    let b = board(d.path());
+    let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, 4, "the migration must bring a v3 database to v4");
+    let run = b.get_run("r-aaaaaaaaa1").unwrap();
+    assert_eq!(run.harness, Harness::Pi, "runs from before omp existed are Pi runs");
+    assert_eq!(run.status, RunStatus::Exited);
+    // new rows can carry the other value, and an unknown one is refused when read
+    b.conn.execute("UPDATE runs SET harness='omp' WHERE id='r-aaaaaaaaa1'", []).unwrap();
+    assert_eq!(b.get_run("r-aaaaaaaaa1").unwrap().harness, Harness::Omp);
+    // opening again changes nothing
+    drop(b);
+    assert_eq!(board(d.path()).get_run("r-aaaaaaaaa1").unwrap().harness, Harness::Omp);
 }
 
 #[test]

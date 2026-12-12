@@ -4,7 +4,7 @@
 //! Rules enforced here (and therefore for GUI and CLI alike):
 //! - one possibly-live run per task (DB unique index + checks);
 //! - every run needs explicit human confirmation of its preview;
-//! - cage is fail-closed: if required and anything about it fails, Pi is not started;
+//! - cage is fail-closed: if required and anything about it fails, the agent (Pi or omp) is not started;
 //! - uncaged starts need explicit confirmation and are flagged forever;
 //! - no automatic restarts, no automatic cleanup of worktrees/branches.
 
@@ -12,6 +12,7 @@ use crate::authority::HumanConfirmation;
 use crate::board::{log_event, row_run, Board};
 use crate::cage::{self, CagePlan, GitMounts, PlanInput};
 use crate::config::Config;
+use crate::omp::{self, AgentPlan, BinaryIdentity};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
 use crate::ids::{new_id, IdKind};
@@ -35,12 +36,19 @@ pub struct StartOpts {
     pub extra_rw: Vec<PathBuf>,
     pub model: Option<String>,
     pub open_terminal: bool,
+    /// Agent program for this run. None: the configured default (`[run] harness`, "pi" until the
+    /// owner changes it). Old stored start requests have no such field.
+    #[serde(default)]
+    pub harness: Option<Harness>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StartPreview {
     pub task_id: String,
     pub task_title: String,
+    pub harness: Harness,
+    /// omp only: the exact program that would run (path, sha256, version).
+    pub binary: Option<BinaryIdentity>,
     pub caged: bool,
     pub repository: Option<String>,
     pub base_ref: Option<String>,
@@ -55,6 +63,9 @@ pub struct StartPreview {
     /// Reasons the start is impossible right now.
     pub blockers: Vec<String>,
 }
+
+/// Program argument vector and extra environment variables of an agent process.
+pub type AgentCommand = (Vec<String>, Vec<(String, String)>);
 
 /// Locate the AgentBoard CLI binary (used as tmux runner). `AGENTBOARD_BIN`
 /// overrides; otherwise a sibling of the current executable, else PATH.
@@ -89,6 +100,22 @@ fn git_identity(repo: Option<&Path>) -> (String, String) {
     )
 }
 
+/// `.env*` files at the top of the future workspace (a committed file of the base commit, or a file of
+/// the registered folder). omp loads project `.env` files into its own environment.
+fn dotenv_files(b: &Board, task: &Task, workdir: &Path, base_commit: Option<&str>) -> Vec<String> {
+    let names: Vec<String> = match (&task.repository_id, base_commit) {
+        (Some(rid), Some(c)) => match b.get_repository(rid) {
+            Ok(r) => git::root_files(Path::new(&r.path), c),
+            Err(_) => vec![],
+        },
+        (Some(_), None) => vec![],
+        (None, _) => std::fs::read_dir(workdir).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default(),
+    };
+    let mut v: Vec<String> = names.into_iter().filter(|n| n == ".env" || n.starts_with(".env.")).collect();
+    v.sort();
+    v
+}
+
 fn safe_component(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -117,6 +144,57 @@ impl Board {
                 "dependencies not done: {}",
                 open.iter().map(|d| format!("{} \"{}\" ({})", d.id, d.title, d.status)).collect::<Vec<_>>().join(", ")
             ));
+        }
+        let harness = match opts.harness {
+            Some(h) => h,
+            None => Harness::parse(&self.cfg.run.harness).unwrap_or_else(|e| {
+                blockers.push(format!("[run] harness in the configuration: {e}"));
+                Harness::Pi
+            }),
+        };
+        let who = harness.label();
+        // omp: the exact program, the model and the login it needs are part of what is confirmed.
+        let mut binary: Option<BinaryIdentity> = None;
+        let mut agent: Option<AgentPlan> = None;
+        let mut model_shown: Option<String> = opts.model.clone().or(self.cfg.pi.model.clone());
+        if harness == Harness::Omp {
+            model_shown = None;
+            match omp::identity(&self.cfg) {
+                Err(e) => blockers.push(e.to_string()),
+                Ok((id, missing)) => {
+                    if !missing.is_empty() {
+                        blockers.push(format!("this omp ({}) lacks required capabilities, so no run is started: {}", id.version, missing.join(", ")));
+                    }
+                    if !id.version.contains(omp::TESTED_VERSION) {
+                        warnings.push(format!("omp version {} was not tested with this AgentBoard (tested: {}); its flags and settings are verified at every start", id.version, omp::TESTED_VERSION));
+                    }
+                    binary = Some(id);
+                }
+            }
+            match omp::effective_model(&self.cfg, opts.model.as_deref()) {
+                Err(e) => blockers.push(e.to_string()),
+                Ok(m) => {
+                    model_shown = Some(m.clone());
+                    match omp::credential_plan(&self.cfg, &m) {
+                        Err(e) => blockers.push(e.to_string()),
+                        Ok(cp) => {
+                            agent = Some(AgentPlan {
+                                harness: "omp".into(),
+                                binary: binary.clone(),
+                                credential_provider: cp.as_ref().map(|c| c.0.clone()),
+                                credential_env: cp.map(|c| c.1),
+                                thinking: omp::effective_thinking(&self.cfg).unwrap_or_else(|e| {
+                                    blockers.push(e.to_string());
+                                    None
+                                }),
+                            });
+                        }
+                    }
+                }
+            }
+            if agent.is_none() && binary.is_some() {
+                agent = Some(AgentPlan { harness: "omp".into(), binary: binary.clone(), credential_provider: None, credential_env: None, thinking: None });
+            }
         }
         let caged = !opts.uncaged;
         if opts.uncaged && self.cfg.cage.required {
@@ -194,8 +272,8 @@ impl Board {
             workdir = run_dir.join("workspace");
             warnings.push("no repository and no work folder: the run gets an empty private workspace".into());
         }
-        let ext = self.extension_host_path();
-        let plan = if caged {
+        let ext = if harness == Harness::Omp { self.omp_extension_host_path() } else { self.extension_host_path() };
+        let plan = if caged && !(harness == Harness::Omp && agent.as_ref().and_then(|a| a.binary.as_ref()).is_none()) {
             match cage::plan(&PlanInput {
                 cfg: &self.cfg,
                 run_dir: &run_dir,
@@ -204,29 +282,39 @@ impl Board {
                 extension_host_path: &ext,
                 extra_ro: &opts.extra_ro,
                 extra_rw: &opts.extra_rw,
+                harness,
+                agent: agent.clone(),
             }) {
                 Ok(p) => p,
                 Err(e) => {
                     blockers.push(format!("cage plan: {e}"));
-                    cage::uncaged_plan(&workdir)
+                    cage::uncaged_plan(&workdir, agent.clone())
                 }
             }
         } else {
-            cage::uncaged_plan(&workdir)
+            cage::uncaged_plan(&workdir, agent.clone())
         };
         warnings.extend(plan.warnings.iter().cloned());
+        if harness == Harness::Omp {
+            for d in dotenv_files(self, &task, &workdir, base_commit.as_deref()) {
+                warnings.push(format!("the workspace contains {d}: omp loads project .env files into its environment (it could redirect provider endpoints); check it before you confirm"));
+            }
+        }
         if caged {
             if let Err(e) = cage::bwrap_smoke(&self.cfg) {
                 blockers.push(format!("cage unavailable: {e}"));
             }
         }
-        if self.cfg.pi_release_dir().is_err() {
+        if harness == Harness::Pi && self.cfg.pi_release_dir().is_err() {
             blockers.push("Pi installation not found (see `agentboard doctor`)".into());
         }
+        let _ = who;
         let _ = repo_path;
         Ok(StartPreview {
             task_id: task.id.clone(),
             task_title: task.title.clone(),
+            harness,
+            binary,
             caged,
             repository: task.repository_id.clone(),
             base_ref,
@@ -235,7 +323,7 @@ impl Board {
             worktree_path: if task.repository_id.is_some() { Some(wt.display().to_string()) } else { None },
             workdir: workdir.display().to_string(),
             plan,
-            model: opts.model.clone().or(self.cfg.pi.model.clone()),
+            model: model_shown,
             warnings,
             blockers,
         })
@@ -247,9 +335,15 @@ impl Board {
         self.cfg.assets_dir().join("pi-extension/agentboard.ts")
     }
 
-    /// Write bundled assets (Pi extension) into the data directory.
+    /// Path of the AgentBoard omp extension on the host (same idea as the Pi one).
+    pub fn omp_extension_host_path(&self) -> PathBuf {
+        self.cfg.assets_dir().join("pi-extension/agentboard-omp.ts")
+    }
+
+    /// Write bundled assets (Pi and omp extensions) into the data directory.
     pub fn install_assets(&self) -> AbResult<()> {
         write_atomic(&self.extension_host_path(), include_bytes!("../../../pi-extension/agentboard.ts"))?;
+        write_atomic(&self.omp_extension_host_path(), omp::extension_source())?;
         Ok(())
     }
 
@@ -308,12 +402,12 @@ impl Board {
                 return Err(conflict!("task {task_id} already has an active run"));
             }
             c.execute(
-                "INSERT INTO runs (id,task_id,project_id,status,status_note,caged,permissions,tmux_session,workdir,repository_id,worktree_path,branch,base_ref,base_commit,model,created_by,created_at,boot_id)
-                 VALUES (?,?,?,'starting','preparing',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO runs (id,task_id,project_id,status,status_note,caged,permissions,tmux_session,workdir,repository_id,worktree_path,branch,base_ref,base_commit,model,created_by,created_at,boot_id,harness)
+                 VALUES (?,?,?,'starting','preparing',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![
                     run_id, task_id, task.project_id, preview.caged as i64, permissions.to_string(), tmux_name,
                     preview.workdir, task.repository_id, preview.worktree_path, preview.branch, preview.base_ref,
-                    preview.base_commit, model, actor.label(), ts, procinfo::boot_id()
+                    preview.base_commit, model, actor.label(), ts, procinfo::boot_id(), preview.harness.as_str()
                 ],
             )?;
             if was_ready {
@@ -324,12 +418,14 @@ impl Board {
             }
             log_event(
                 c, &actor.label(), Some(&task.project_id), Some(task_id), Some(&run_id), "run.created",
-                &format!("{} run", if preview.caged { "caged" } else { "UNCAGED" }),
-                json!({"caged": preview.caged, "base_ref": preview.base_ref, "base_commit": preview.base_commit, "branch": preview.branch, "worktree": preview.worktree_path, "model": model}),
+                &format!("{} {} run", if preview.caged { "caged" } else { "UNCAGED" }, preview.harness.label()),
+                json!({"caged": preview.caged, "harness": preview.harness.as_str(), "binary": preview.binary, "base_ref": preview.base_ref, "base_commit": preview.base_commit, "branch": preview.branch, "worktree": preview.worktree_path, "model": model}),
             )
         })?;
         // ---- prepare (any failure after this marks the run failed; nothing is deleted)
+        let who = preview.harness.label();
         let prep = self.install_assets().and_then(|_| self.prepare_run_files(&task, &run_id, &run_dir, &wt, &workdir, &preview, opts));
+        let prep = prep.and_then(|_| if preview.harness == Harness::Omp { self.prepare_omp(&task, &run_id, &run_dir, &preview) } else { Ok(()) });
         let prep = prep.and_then(|_| {
             if preview.caged {
                 let args = self.cage_args_for(&run_id, &task, &preview.plan)?;
@@ -338,12 +434,13 @@ impl Board {
                     log_event(c, "runner", Some(&task.project_id), Some(task_id), Some(&run_id), if probe.ok { "cage.probe_ok" } else { "cage.probe_failed" }, &probe.output, json!({}))
                 })?;
                 if !probe.ok {
-                    return Err(envfail!("cage preflight failed; Pi was NOT started (fail-closed): {}", probe.output));
+                    return Err(envfail!("cage preflight failed; {who} was NOT started (fail-closed): {}", probe.output));
                 }
             }
             Ok(())
         });
         if let Err(e) = prep {
+            omp::remove_credential(&run_dir);
             self.fail_run_start(actor, &task, &run_id, was_ready, &e.to_string())?;
             return Err(e);
         }
@@ -359,6 +456,7 @@ impl Board {
             tmux::new_session(&self.cfg, &tmux_name, &workdir_or_home(&workdir), &[cli.display().to_string(), "runner".into(), run_id.clone()], &env)
         })();
         if let Err(e) = spawn {
+            omp::remove_credential(&run_dir);
             self.fail_run_start(actor, &task, &run_id, was_ready, &format!("could not start tmux session: {e}"))?;
             return Err(e);
         }
@@ -392,7 +490,9 @@ impl Board {
 
     #[allow(clippy::too_many_arguments)]
     fn prepare_run_files(&self, task: &Task, run_id: &str, run_dir: &Path, wt: &Path, workdir: &Path, pv: &StartPreview, opts: &StartOpts) -> AbResult<()> {
-        for d in ["input", "output", "artifacts", "pi-agent", "sessions"] {
+        let omp_run = pv.harness == Harness::Omp;
+        let agent_dirs: &[&str] = if omp_run { &["omp-agent", "omp-logs"] } else { &["pi-agent"] };
+        for d in ["input", "output", "artifacts", "sessions"].iter().chain(agent_dirs) {
             std::fs::create_dir_all(run_dir.join(d))?;
         }
         #[cfg(unix)]
@@ -422,8 +522,23 @@ impl Board {
         } else {
             std::fs::create_dir_all(workdir)?;
         }
-        // Curated Pi config (no extensions, no packages). Credentials are mounted
-        // (caged) or symlinked (uncaged); never copied.
+        if !omp_run {
+            self.prepare_pi_config(run_dir, pv)?;
+        }
+        // Brief (input for the agent). Untrusted-ness of its content is irrelevant here:
+        // it is user-authored task text.
+        let brief = self.render_brief(task, run_id, pv)?;
+        write_atomic(&run_dir.join("input/brief.md"), brief.as_bytes())?;
+        // System Matplotlib wants /etc/matplotlibrc, which the cage does not have (MATPLOTLIBRC points here).
+        write_atomic(&run_dir.join("input/matplotlibrc"), b"# AgentBoard: headless plots without any setup by the agent\nbackend: Agg\n")?;
+        write_atomic(&run_dir.join("input/task.json"), serde_json::to_string_pretty(task)?.as_bytes())?;
+        let _ = opts;
+        Ok(())
+    }
+
+    /// Curated Pi config (no extensions, no packages). Credentials are mounted (caged) or symlinked
+    /// (uncaged); never copied.
+    fn prepare_pi_config(&self, run_dir: &Path, pv: &StartPreview) -> AbResult<()> {
         let pi_dir = run_dir.join("pi-agent");
         let src = self.cfg.pi.agent_dir.join("settings.json");
         let mut keep = serde_json::Map::new();
@@ -472,12 +587,26 @@ impl Board {
                 }
             }
         }
-        // Brief (input for Pi). Untrusted-ness of its content is irrelevant here:
-        // it is user-authored task text.
-        let brief = self.render_brief(task, run_id, pv)?;
-        write_atomic(&run_dir.join("input/brief.md"), brief.as_bytes())?;
-        write_atomic(&run_dir.join("input/task.json"), serde_json::to_string_pretty(task)?.as_bytes())?;
-        let _ = opts;
+        Ok(())
+    }
+
+    /// omp: the per-run settings, a check that this omp really applies every pinned setting, and the
+    /// login token. Any failure refuses the start (the caller marks the run failed).
+    fn prepare_omp(&self, task: &Task, run_id: &str, run_dir: &Path, pv: &StartPreview) -> AbResult<()> {
+        let agent = pv.plan.agent.as_ref().ok_or_else(|| envfail!("omp start without an agent plan"))?;
+        let bin = PathBuf::from(&agent.binary.as_ref().ok_or_else(|| envfail!("omp start without a binary identity"))?.path);
+        let agent_dir = run_dir.join("omp-agent");
+        write_atomic(&agent_dir.join("config.yml"), omp::render_config_yml().as_bytes())?;
+        let listing = omp::list_global_settings(&self.cfg, &bin, &agent_dir).map_err(|e| envfail!("{e}"))?;
+        if let Err(bad) = omp::verify_settings(&listing) {
+            return Err(envfail!("omp does not apply a required restriction, so it was NOT started: {}", bad.join("; ")));
+        }
+        if let (Some(provider), Some(env)) = (&agent.credential_provider, &agent.credential_env) {
+            let cred = omp::fetch_credential(&bin, provider, self.cfg.omp.credential_command.as_deref())?;
+            omp::write_credential(run_dir, provider, env, &cred)?;
+            let note = omp::credential_note(run_dir).unwrap_or_default();
+            with_tx(&self.conn, |c| log_event(c, "runner", Some(&task.project_id), Some(&task.id), Some(run_id), "run.credential", &format!("{note}; read-only file in the cage, deleted when the run ends"), json!({"provider": provider, "env": env, "expires_at": cred.expires_at})))?;
+        }
         Ok(())
     }
 
@@ -535,7 +664,7 @@ impl Board {
     }
 
     /// Argv + env for Pi, for caged (paths inside the cage) or uncaged runs.
-    pub fn pi_command(&self, run: &Run, plan: &CagePlan) -> AbResult<(Vec<String>, Vec<(String, String)>)> {
+    fn pi_command(&self, run: &Run, plan: &CagePlan) -> AbResult<AgentCommand> {
         let run_dir = self.cfg.run_dir(&run.id);
         let brief_prompt = "Start working on the task described in the AgentBoard brief that was appended to your system prompt. Report with agentboard_report, and send a final report when you stop.".to_string();
         let mut args: Vec<String> = vec!["-ne".into(), "-na".into(), "--no-mcp".into(), "-e".into()];
@@ -574,6 +703,22 @@ impl Board {
         let mut argv = vec![pi_bin];
         argv.extend(args);
         Ok((argv, env))
+    }
+
+    /// Argv + env of the agent of a run (Pi or omp), caged or not.
+    pub fn agent_command(&self, run: &Run, plan: &CagePlan) -> AbResult<AgentCommand> {
+        if run.harness != plan.harness() {
+            return Err(AbError::Invalid(format!("run says {} but its stored cage plan is for {}", run.harness, plan.harness())));
+        }
+        match run.harness {
+            Harness::Pi => self.pi_command(run, plan),
+            Harness::Omp => {
+                let agent = plan.agent.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no agent section".into()))?;
+                let bin = agent.binary.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no omp binary identity".into()))?;
+                let model = run.model.clone().ok_or_else(|| AbError::Invalid("omp run without a model".into()))?;
+                Ok(omp::command(&self.cfg.run_dir(&run.id), plan.caged, &self.omp_extension_host_path(), Path::new(&bin.path), &model, agent, self.cfg.omp.autostart))
+            }
+        }
     }
 
     pub fn cage_args(&self, run: &Run, plan: &CagePlan) -> AbResult<Vec<std::ffi::OsString>> {
@@ -618,7 +763,7 @@ impl Board {
                     (None, String::new())
                 }
             } else if pi == Liveness::Alive {
-                (Some(RunStatus::Unknown), "runner process is gone but the Pi process still appears alive; state unclear".into())
+                (Some(RunStatus::Unknown), format!("runner process is gone but the {} process still appears alive; state unclear", run.harness.label()))
             } else if runner == Liveness::Gone {
                 let why = if !session {
                     "runner and tmux session are gone and no exit was recorded (crash, kill or tmux restart)"
@@ -658,7 +803,23 @@ impl Board {
                 }
             }
         }
+        self.sweep_credentials();
         Ok(changes)
+    }
+
+    /// Delete omp login tokens of runs that are no longer active (a crash, a kill or a reboot leaves
+    /// them behind; the runner removes its own when it ends normally).
+    fn sweep_credentials(&self) {
+        let Ok(rd) = std::fs::read_dir(self.cfg.runs_dir()) else { return };
+        for e in rd.flatten() {
+            let Some(id) = e.file_name().to_str().map(str::to_owned) else { continue };
+            if !e.path().join("credentials/token").exists() {
+                continue;
+            }
+            if !self.get_run(&id).map(|r| r.status.is_active()).unwrap_or(false) {
+                omp::remove_credential(&e.path());
+            }
+        }
     }
 
     /// Mark a run as interrupted / unknown by hand. For an apparently live run
@@ -689,7 +850,7 @@ impl Board {
         self.get_run(run_id)
     }
 
-    /// Ask the runner to stop Pi (SIGTERM to the runner, which forwards it). The
+    /// Ask the runner to stop the agent (SIGTERM to the runner, which forwards it). The
     /// signal is only sent after verifying the process identity.
     pub fn stop_run(&self, actor: &Actor, run_id: &str, confirmation: Option<HumanConfirmation>) -> AbResult<String> {
         let run = self.get_run(run_id)?;

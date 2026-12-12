@@ -1,15 +1,18 @@
-//! bubblewrap cage for Pi runs.
+//! bubblewrap cage for agent runs (Pi or omp).
 //!
 //! The cage is built from explicit bind mounts only (no `--bind / /`). The plan
 //! is computed once per run, stored with the run (shown in GUI/CLI as the
 //! run's permissions), and turned into bwrap arguments by the runner.
 //!
-//! Before Pi starts, a preflight probe runs inside an identical cage and checks
+//! Before the agent starts, a preflight probe runs inside an identical cage and checks
 //! that sensitive host paths are NOT visible and the workspace IS writable. Any
 //! failure is fatal: the runner never falls back to an uncaged start.
 
 use crate::config::{home, Config};
+use crate::devices::{self, DeviceNode};
 use crate::error::{AbError, AbResult};
+use crate::model::Harness;
+use crate::omp::{self, AgentPlan};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -32,7 +35,7 @@ pub struct Mount {
     /// Optional mount (skipped when the host path does not exist).
     pub optional: bool,
     pub why: String,
-    /// Mount exposes credentials (e.g. Pi's models.json with API keys).
+    /// Mount exposes credentials (e.g. Pi's models.json with API keys, omp's login token).
     #[serde(default)]
     pub credential: bool,
 }
@@ -60,6 +63,22 @@ pub struct CagePlan {
     pub warnings: Vec<String>,
     /// Paths the preflight probe must find invisible inside the cage.
     pub must_be_hidden: Vec<String>,
+    /// Hardware nodes bound into the cage (`cage.devices = "all"`), as found when the start was
+    /// previewed. Old runs have none.
+    #[serde(default)]
+    pub device_nodes: Vec<DeviceNode>,
+    /// Which agent program this plan is for. Absent in plans of runs from before omp existed (Pi).
+    #[serde(default)]
+    pub agent: Option<AgentPlan>,
+}
+
+impl CagePlan {
+    pub fn harness(&self) -> Harness {
+        match self.agent.as_ref().map(|a| a.harness.as_str()) {
+            Some("omp") => Harness::Omp,
+            _ => Harness::Pi,
+        }
+    }
 }
 
 pub struct PlanInput<'a> {
@@ -67,9 +86,13 @@ pub struct PlanInput<'a> {
     pub run_dir: &'a Path,
     pub workdir: &'a Path,
     pub git: Option<GitMounts>,
+    /// The harness's own AgentBoard extension (host path).
     pub extension_host_path: &'a Path,
     pub extra_ro: &'a [PathBuf],
     pub extra_rw: &'a [PathBuf],
+    pub harness: Harness,
+    /// omp only: the approved program and the login to hand over.
+    pub agent: Option<AgentPlan>,
 }
 
 fn m(host: impl AsRef<Path>, inside: impl Into<String>, writable: bool, why: &str) -> Mount {
@@ -93,10 +116,16 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         mm.optional = true;
         mounts.push(mm);
     }
-    let release = cfg.pi_release_dir()?;
-    let node = cfg.pi_node_dir()?;
-    mounts.push(m(&release, PI_RELEASE, false, "Pi program (managed release)"));
-    mounts.push(m(&node, NODE_DIR, false, "Node.js runtime used by Pi"));
+    let omp_mode = inp.harness == Harness::Omp;
+    if omp_mode {
+        let bin = inp.agent.as_ref().and_then(|a| a.binary.as_ref()).ok_or_else(|| AbError::Environment("omp binary identity missing from the plan".into()))?;
+        mounts.push(m(&bin.path, omp::BIN_INSIDE, false, &format!("omp program (read-only; {})", bin.short())));
+    } else {
+        let release = cfg.pi_release_dir()?;
+        let node = cfg.pi_node_dir()?;
+        mounts.push(m(&release, PI_RELEASE, false, "Pi program (managed release)"));
+        mounts.push(m(&node, NODE_DIR, false, "Node.js runtime used by Pi"));
+    }
     mounts.push(m(inp.workdir, inp.workdir.display().to_string(), true, "task workspace"));
     if let Some(g) = &inp.git {
         match cfg.cage.git_metadata.as_str() {
@@ -131,17 +160,32 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
     mounts.push(m(inp.run_dir.join("input"), IN_DIR, false, "task brief (read-only)"));
     mounts.push(m(inp.run_dir.join("output"), OUT_DIR, true, "reports and lifecycle events of this run only"));
     mounts.push(m(inp.run_dir.join("artifacts"), ARTIFACTS_DIR, true, "evidence files (test output, measurements) of this run"));
-    mounts.push(m(inp.run_dir.join("pi-agent"), PI_AGENT_DIR, true, "curated per-run Pi config (no extensions, no packages)"));
-    for f in &cfg.pi.credential_files {
-        let host = cfg.pi.agent_dir.join(f);
-        if host.exists() {
-            let mut mm = m(&host, format!("{PI_AGENT_DIR}/{f}"), false, "Pi provider configuration / credentials (read-only)");
-            mm.credential = true;
-            mounts.push(mm);
+    if omp_mode {
+        mounts.push(m(inp.run_dir.join("omp-agent"), omp::AGENT_DIR_INSIDE, true, "omp's own config, databases and caches for this run (no login, no extensions)"));
+        mounts.push(m(inp.run_dir.join("omp-logs"), home().join(".omp/logs").display().to_string(), true, "omp log files of this run"));
+        if let Some(a) = &inp.agent {
+            if let (Some(p), Some(_)) = (&a.credential_provider, &a.credential_env) {
+                let mut mm = m(inp.run_dir.join("credentials/token"), omp::CRED_INSIDE, false, &format!("login of provider {p}: one access token for this run (read-only; deleted when the run ends)"));
+                mm.optional = true;
+                mm.credential = true;
+                mounts.push(mm);
+            }
         }
+        mounts.push(m(inp.run_dir.join("sessions"), SESSIONS_DIR, true, "omp session log of this run"));
+        mounts.push(m(inp.extension_host_path, omp::EXT_INSIDE, false, "AgentBoard omp extension"));
+    } else {
+        mounts.push(m(inp.run_dir.join("pi-agent"), PI_AGENT_DIR, true, "curated per-run Pi config (no extensions, no packages)"));
+        for f in &cfg.pi.credential_files {
+            let host = cfg.pi.agent_dir.join(f);
+            if host.exists() {
+                let mut mm = m(&host, format!("{PI_AGENT_DIR}/{f}"), false, "Pi provider configuration / credentials (read-only)");
+                mm.credential = true;
+                mounts.push(mm);
+            }
+        }
+        mounts.push(m(inp.run_dir.join("sessions"), SESSIONS_DIR, true, "Pi session log of this run"));
+        mounts.push(m(inp.extension_host_path, EXT_PATH, false, "AgentBoard Pi extension"));
     }
-    mounts.push(m(inp.run_dir.join("sessions"), SESSIONS_DIR, true, "Pi session log of this run"));
-    mounts.push(m(inp.extension_host_path, EXT_PATH, false, "AgentBoard Pi extension"));
     for p in inp.extra_ro {
         mounts.push(m(p, p.display().to_string(), false, "extra path granted by user (read-only)"));
     }
@@ -149,9 +193,21 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         mounts.push(m(p, p.display().to_string(), true, "extra path granted by user (WRITABLE)"));
         warnings.push(format!("extra writable path granted: {}", p.display()));
     }
+    let who = inp.harness.label();
     if cfg.cage.network {
-        warnings.push("network is enabled: anything readable inside the cage (including the Pi credentials) could be sent out".into());
+        warnings.push(format!("network is enabled: anything readable inside the cage (including the {who} credentials) could be sent out"));
     }
+    let device_nodes = match cfg.cage.devices.as_str() {
+        "all" => devices::scan(Path::new("/dev")),
+        "none" => vec![],
+        other => return Err(AbError::Invalid(format!("unknown cage.devices '{other}' (all | none)"))),
+    };
+    let devices_text = if cfg.cage.devices == "all" {
+        warnings.push("devices: the run can use every hardware device listed in the preview, including camera and microphone, and can flash, erase or power-cycle connected boards".into());
+        devices::summary(&device_nodes)
+    } else {
+        "none: minimal /dev (null, zero, random, urandom, tty, own pts and shm); cage.devices = \"none\"".into()
+    };
     let h = home();
     let mut hidden: Vec<String> = vec![
         cfg.db_path().display().to_string(),
@@ -178,14 +234,22 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         workdir: inp.workdir.display().to_string(),
         mounts,
         git_metadata: if inp.git.is_some() { cfg.cage.git_metadata.clone() } else { "none (no repository)".into() },
-        devices: "none: minimal /dev (null, zero, random, urandom, tty, pts). Hardware passthrough is not implemented in v1.".into(),
+        devices: devices_text,
         processes: "may start processes inside the cage (own PID namespace); all are killed when the run ends".into(),
-        env_passed: vec![
-            "PATH".into(), "HOME".into(), "TERM".into(), "LANG".into(), "COLORTERM".into(),
-            "PI_CODING_AGENT_DIR".into(), "PI_SKIP_VERSION_CHECK".into(), "PI_TELEMETRY".into(),
-            "AGENTBOARD_OUT".into(), "AGENTBOARD_RUN_ID".into(), "AGENTBOARD_TASK_ID".into(),
-            "GIT_AUTHOR_*/GIT_COMMITTER_*".into(),
-        ],
+        env_passed: {
+            let mut v: Vec<String> = vec!["PATH".into(), "HOME".into(), "TERM".into(), "LANG".into(), "COLORTERM".into()];
+            if omp_mode {
+                v.extend(["PI_CODING_AGENT_DIR".into(), "PI_BUILD_URL".into()]);
+                if let Some(env) = inp.agent.as_ref().and_then(|a| a.credential_env.clone()) {
+                    v.push(format!("{env} (login token, set by the launcher inside the cage)"));
+                }
+            } else {
+                v.extend(["PI_CODING_AGENT_DIR".into(), "PI_SKIP_VERSION_CHECK".into(), "PI_TELEMETRY".into()]);
+            }
+            v.extend(["MPLBACKEND".into(), "MPLCONFIGDIR".into(), "MATPLOTLIBRC".into()]);
+            v.extend(["AGENTBOARD_OUT".into(), "AGENTBOARD_RUN_ID".into(), "AGENTBOARD_TASK_ID".into(), "GIT_AUTHOR_*/GIT_COMMITTER_*".into()]);
+            v
+        },
         needs_user_approval: vec![
             "start of this run".into(),
             "merge / push (done manually by you)".into(),
@@ -194,10 +258,16 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         ],
         warnings,
         must_be_hidden: hidden,
+        device_nodes,
+        agent: inp.agent.clone(),
     })
 }
 
-pub fn uncaged_plan(workdir: &Path) -> CagePlan {
+pub fn uncaged_plan(workdir: &Path, agent: Option<AgentPlan>) -> CagePlan {
+    let who = match agent.as_ref().map(|a| a.harness.as_str()) {
+        Some("omp") => "omp",
+        _ => "Pi",
+    };
     CagePlan {
         caged: false,
         network: true,
@@ -208,8 +278,10 @@ pub fn uncaged_plan(workdir: &Path) -> CagePlan {
         processes: "may start any process as your user".into(),
         env_passed: vec!["your full environment".into()],
         needs_user_approval: vec!["merge / push (done manually by you)".into(), "marking the task done".into()],
-        warnings: vec!["UNCAGED: Pi runs with all permissions of your user account (all files, devices, network)".into()],
+        warnings: vec![format!("UNCAGED: {who} runs with all permissions of your user account (all files, devices, network)")],
         must_be_hidden: vec![],
+        device_nodes: vec![],
+        agent,
     }
 }
 
@@ -247,19 +319,41 @@ pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, gi
         a.push(OsString::from(&mm.host));
         a.push(OsString::from(&mm.inside));
     }
+    // Hardware nodes: the only mounts that allow device access (a plain bind is `nodev`). `-try`
+    // because a node may be gone when the cage is built again later (cage-inspect, preflight).
+    for d in &plan.device_nodes {
+        a.push("--dev-bind-try".into());
+        a.push(OsString::from(&d.path));
+        a.push(OsString::from(&d.path));
+    }
     a.push("--chdir".into());
     a.push(OsString::from(&plan.workdir));
     a.push("--clearenv".into());
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into());
-    let envs: Vec<(String, String)> = vec![
-        ("PATH".into(), format!("{NODE_DIR}/bin:/usr/local/bin:/usr/bin:/bin")),
+    let omp_mode = plan.harness() == Harness::Omp;
+    let mut envs: Vec<(String, String)> = vec![
+        ("PATH".into(), if omp_mode { "/usr/local/bin:/usr/bin:/bin".to_string() } else { format!("{NODE_DIR}/bin:/usr/local/bin:/usr/bin:/bin") }),
         ("HOME".into(), h.display().to_string()),
         ("TERM".into(), term),
         ("COLORTERM".into(), "truecolor".into()),
         ("LANG".into(), "C.UTF-8".into()),
-        ("PI_CODING_AGENT_DIR".into(), PI_AGENT_DIR.into()),
-        ("PI_SKIP_VERSION_CHECK".into(), "1".into()),
-        ("PI_TELEMETRY".into(), "0".into()),
+    ];
+    if omp_mode {
+        envs.push(("PI_CODING_AGENT_DIR".into(), omp::AGENT_DIR_INSIDE.into()));
+        envs.push(("PI_BUILD_URL".into(), omp::UPDATE_ORIGIN_DISABLED.into()));
+        envs.push(("AGENTBOARD_HARNESS".into(), "omp".into()));
+    } else {
+        envs.push(("PI_CODING_AGENT_DIR".into(), PI_AGENT_DIR.into()));
+        envs.push(("PI_SKIP_VERSION_CHECK".into(), "1".into()));
+        envs.push(("PI_TELEMETRY".into(), "0".into()));
+    }
+    // Plots: system Matplotlib looks for /etc/matplotlibrc, which the cage does not have, and fails
+    // on import. A run-local rc file (written into the read-only input dir), a headless backend and a
+    // writable config dir let a plot be saved without any setup by the agent.
+    envs.push(("MATPLOTLIBRC".into(), IN_DIR.into()));
+    envs.push(("MPLBACKEND".into(), "Agg".into()));
+    envs.push(("MPLCONFIGDIR".into(), "/tmp/matplotlib".into()));
+    envs.extend([
         ("AGENTBOARD_OUT".into(), OUT_DIR.into()),
         ("AGENTBOARD_RUN_ID".into(), run_id.into()),
         ("AGENTBOARD_TASK_ID".into(), task_id.into()),
@@ -268,7 +362,7 @@ pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, gi
         ("GIT_AUTHOR_EMAIL".into(), git_identity.1.into()),
         ("GIT_COMMITTER_NAME".into(), git_identity.0.into()),
         ("GIT_COMMITTER_EMAIL".into(), git_identity.1.into()),
-    ];
+    ]);
     let _ = cfg;
     for (k, v) in envs {
         a.push("--setenv".into());
@@ -278,6 +372,8 @@ pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, gi
     a
 }
 
+/// Isolation probe run inside the cage. `@OWN@` is replaced by the entries bubblewrap itself puts into
+/// its /dev (see `devices::CAGE_OWN_DEV`).
 const PROBE_SCRIPT: &str = r#"
 fail=0
 w="$1"; shift
@@ -287,7 +383,13 @@ if ( : > /usr/.agentboard-probe ) 2>/dev/null; then echo "PROBE-FAIL /usr is wri
 for p in "$@"; do
   if [ -e "$p" ]; then echo "PROBE-FAIL visible: $p"; fail=1; fi
 done
-ls /dev | grep -E '^(sd|nvme|ttyUSB|ttyACM|video|snd|dri|input|bus)' >/dev/null 2>&1 && { echo "PROBE-FAIL hardware devices visible"; fail=1; }
+# /dev is deny-by-default: only the cage's own entries and the planned hardware nodes may exist.
+for n in $(ls -A /dev); do
+  case " @OWN@ " in *" $n "*) continue ;; esac
+  case " $AB_DEV_ALLOW " in *" $n "*) continue ;; esac
+  echo "PROBE-FAIL unexpected entry in /dev: $n"; fail=1
+done
+if [ -n "$(find /dev -type b 2>/dev/null | head -n 1)" ]; then echo "PROBE-FAIL a block device is visible"; fail=1; fi
 [ "$fail" = 0 ] && echo PROBE-OK
 exit $fail
 "#;
@@ -301,7 +403,8 @@ pub struct ProbeResult {
 /// Run the isolation probe inside a cage built from `args`. Fail-closed.
 pub fn preflight(cfg: &Config, args: &[OsString], plan: &CagePlan) -> ProbeResult {
     let mut c = Command::new(&cfg.cage.bwrap);
-    c.args(args).arg("/bin/sh").arg("-c").arg(PROBE_SCRIPT).arg("agentboard-probe").arg(&plan.workdir);
+    c.args(args).args(["--setenv", "AB_DEV_ALLOW", &devices::allowed_dev_names(&plan.device_nodes).join(" ")]);
+    c.arg("/bin/sh").arg("-c").arg(PROBE_SCRIPT.replace("@OWN@", &devices::CAGE_OWN_DEV.join(" "))).arg("agentboard-probe").arg(&plan.workdir);
     for p in &plan.must_be_hidden {
         c.arg(p);
     }
@@ -353,7 +456,8 @@ fi
 echo "== paths that must be invisible"
 for p in "$@"; do if [ -e "$p" ]; then echo "VISIBLE   $p"; else echo "hidden    $p"; fi; done
 echo "== network"; (getent hosts example.com >/dev/null 2>&1 && echo "DNS resolves: network usable") || echo "DNS does not resolve (no network or no DNS)"
-echo "== devices"; ls /dev | tr '\n' ' '; echo
+echo "== devices (/dev inside the cage; block devices: $(find /dev -type b 2>/dev/null | wc -l))"; ls /dev | tr '\n' ' '; echo
+echo "== /dev/pts of the cage (its own, not the host's): $(ls /dev/pts 2>&1 | tr '\n' ' ')"
 echo "== environment (names only)"; env | cut -d= -f1 | sort | tr '\n' ' '; echo
 "#;
 

@@ -15,6 +15,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     pub tmux: TmuxConfig,
     pub pi: PiConfig,
+    pub omp: OmpConfig,
+    pub run: RunConfig,
     pub cage: CageConfig,
     pub permissions: PermissionsConfig,
     pub hermes: HermesConfig,
@@ -78,6 +80,53 @@ pub struct PiConfig {
     pub autostart: bool,
 }
 
+/// Which agent program new runs use unless the start says otherwise.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunConfig {
+    /// "pi" (default until the owner flips it) or "omp".
+    pub harness: String,
+}
+
+/// omp (oh-my-pi) as a worker. The cage gives it an empty home and a per-run agent directory, so
+/// nothing of the user's own `~/.omp` (login, settings, history) is used except what is listed in the
+/// start preview.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OmpConfig {
+    /// The omp executable (one self-contained binary). None: `~/.local/bin/omp`, then PATH.
+    pub binary: Option<PathBuf>,
+    /// Passed as `--model` (for example `openai-codex/gpt-6-luna`). There is no default: omp's own
+    /// default model lives in the user's `~/.omp`, which the cage does not see.
+    pub model: Option<String>,
+    /// Passed as `--thinking` (off, minimal, low, medium, high, xhigh, max, auto). None: omp default.
+    pub thinking: Option<String>,
+    /// Provider whose login is handed to the cage: AgentBoard runs `omp token <provider>` on the host
+    /// when a run starts and gives the cage that one token as a read-only file. None: the provider
+    /// part of the model (`provider/model`). "none": no credential (a local model).
+    pub credential_provider: Option<String>,
+    /// Environment variable the cage's omp reads that token from. None: the known name for the
+    /// provider (`openai-codex` -> `OPENAI_CODEX_OAUTH_TOKEN`); other providers must set it.
+    pub credential_env: Option<String>,
+    /// Another way to obtain the token (argv; the last line printed is the token), for example a
+    /// command of your own secret store. None: `omp token <provider>`.
+    pub credential_command: Option<Vec<String>>,
+    /// Send an initial "start the task" message so omp begins immediately.
+    pub autostart: bool,
+}
+
+impl Default for OmpConfig {
+    fn default() -> Self {
+        OmpConfig { binary: None, model: None, thinking: None, credential_provider: None, credential_env: None, credential_command: None, autostart: true }
+    }
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        RunConfig { harness: "pi".into() }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CageConfig {
@@ -95,6 +144,10 @@ pub struct CageConfig {
     pub etc_paths: Vec<String>,
     /// Paths that must NOT be visible inside the cage; checked by the preflight probe.
     pub must_be_hidden: Vec<PathBuf>,
+    /// Hardware devices in the cage: "all" (default; serial, USB, hidraw, i2c, spi, gpio, video, sound
+    /// nodes that exist when a run starts) or "none". Never block devices; the cage always keeps its
+    /// own /dev/pts and /dev/shm.
+    pub devices: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -205,11 +258,13 @@ impl Default for CageConfig {
                 "/etc/localtime",
                 "/etc/gitconfig",
                 "/etc/mime.types",
+                "/etc/fonts",
             ]
             .iter()
             .map(|s| s.to_string())
             .collect(),
             must_be_hidden: vec![],
+            devices: "all".into(),
         }
     }
 }
@@ -227,6 +282,8 @@ impl Default for Config {
             terminal: TerminalConfig::default(),
             tmux: TmuxConfig::default(),
             pi: PiConfig::default(),
+            omp: OmpConfig::default(),
+            run: RunConfig::default(),
             cage: CageConfig::default(),
             permissions: PermissionsConfig::default(),
             hermes: HermesConfig::default(),

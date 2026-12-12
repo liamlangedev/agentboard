@@ -57,7 +57,7 @@ impl App {
             chip(ui, t.status.label(), task_color(t.status));
             chip(ui, t.task_type.as_str(), GRAY());
             if let Some(r) = &active_run {
-                chip(ui, &format!("Pi {}", run_label(r.status)), run_color(r.status));
+                chip(ui, &format!("{} {}", r.harness.label(), run_label(r.status)), run_color(r.status));
                 if !r.caged { chip(ui, "UNCAGED", RED()); }
             }
             if !td.runs.is_empty() { chip(ui, td.report_state.label(), report_color(td.report_state)); }
@@ -103,7 +103,7 @@ impl App {
                 self.dialog = Some(Dialog::EditTask { task_id: t.id.clone(), version: t.version, f: form_from(&t) });
             }
             ui.menu_button(RichText::new("More...").color(TEXT()), |ui| {
-                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, "Start Pi with options...")).on_hover_text("Choose branch, model, or start uncaged").clicked() {
+                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, "Start agent with options...")).on_hover_text("Choose agent (Pi or omp), branch, model, or start uncaged").clicked() {
                     self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
                     ui.close_menu();
                 }

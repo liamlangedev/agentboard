@@ -232,7 +232,12 @@ impl Board {
                             }
                             let mut data = v.clone();
                             if let Some(o) = data.as_object_mut() {
-                                o.retain(|k, _| matches!(k.as_str(), "ts" | "kind" | "reason" | "aborted" | "prompt_kind" | "report_type" | "file"));
+                                o.retain(|k, val| match k.as_str() {
+                                    "ts" | "kind" | "reason" | "aborted" | "prompt_kind" | "report_type" | "file" => true,
+                                    // omp handshake facts at session start: only plain booleans or short words are kept
+                                    "task_tool" | "report_tool" | "source" | "agent" => val.is_boolean() || val.as_str().is_some_and(|s| s.len() <= 40),
+                                    _ => false,
+                                });
                             }
                             events.push((kind, data));
                         }
@@ -240,7 +245,7 @@ impl Board {
                         let n_ev = events.len();
                         with_tx(&self.conn, |c| {
                             for (kind, data) in &events {
-                                log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), &format!("pi.{kind}"), "", data.clone())?;
+                                log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), &format!("{}.{kind}", run.harness), "", data.clone())?;
                             }
                             c.execute("UPDATE runs SET events_offset=? WHERE id=?", params![new_off, run.id])?;
                             if n_ev > 0 {

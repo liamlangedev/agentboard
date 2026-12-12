@@ -171,6 +171,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL);
     "#,
+    // v4: the agent program of a run (pi | omp). Existing runs were all Pi runs.
+    r#"
+    ALTER TABLE runs ADD COLUMN harness TEXT NOT NULL DEFAULT 'pi';
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

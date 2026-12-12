@@ -1,0 +1,219 @@
+// AgentBoard omp extension (oh-my-pi 19.4.11).
+//
+// Loaded ONLY in AgentBoard runs of omp (`omp -e <this file> --no-extensions ...`). It has the same
+// contract as pi-extension/agentboard.ts (the Pi version) and does two things:
+//
+// 1. Registers the `agentboard_report` tool. omp uses it to submit structured progress / question /
+//    final reports. Each report is written atomically (tmp file + rename) into this run's dedicated
+//    output directory. The host side runner validates it and stores it in the board database. Reports
+//    are untrusted agent statements, never commands. Only the MAIN agent may report: omp's own
+//    sub-agents (the `task` tool) load this extension too, and a sub-agent's "final" must never count as
+//    the run's final report.
+//
+// 2. Appends explicit lifecycle signals to `events.jsonl` in the same directory, so the board can show
+//    "agent working" vs. "idle, awaiting input" from real signals instead of guessing from terminal
+//    silence. omp's events differ from Pi's, so they are mapped (main agent only):
+//
+//      omp event                         written as            meaning
+//      session_start                     session_start         session exists (also lists which tools are active)
+//      agent_start                       agent_start           a turn of the main agent began
+//      session_stop                      agent_settled         omp is about to settle: no turn running AND no
+//                                                              background job (sub-agent) pending
+//      tool_execution_start/end "ask",
+//      tool_approval_requested/resolved,
+//      plan_review_requested/resolved    ui_prompt_start/end   the human is asked something
+//      session_shutdown                  session_shutdown      omp is ending
+//
+//    NOT provided by omp, therefore never written (the board shows `unknown` instead of guessing): the
+//    reason of a session start, and a signal for "user is typing". `agent_end` is deliberately not
+//    used as "idle": it also fires while a sub-agent still works in the background.
+//
+// The extension never talks to the network, the database or any other run.
+
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as crypto from "node:crypto";
+
+const MAX_REPORT_BYTES = 256 * 1024;
+const MAX_EVENTS_BYTES = 4 * 1024 * 1024;
+
+const outDir = process.env.AGENTBOARD_OUT ?? "";
+const runId = process.env.AGENTBOARD_RUN_ID ?? "";
+const taskId = process.env.AGENTBOARD_TASK_ID ?? "";
+
+function enabled(): boolean {
+  return outDir !== "" && runId !== "" && taskId !== "";
+}
+
+function writeEvent(kind: string, detail: Record<string, unknown> = {}): void {
+  if (!enabled()) return;
+  try {
+    const file = path.join(outDir, "events.jsonl");
+    let size = 0;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      size = 0;
+    }
+    if (size > MAX_EVENTS_BYTES) return; // host reports the cap; never grow unbounded
+    const line = JSON.stringify({ ts: new Date().toISOString(), run_id: runId, kind, ...detail }) + "\n";
+    fs.appendFileSync(file, line, { encoding: "utf8" });
+  } catch {
+    // Status signals are best effort; the host shows "unknown" when they are missing.
+  }
+}
+
+// `ctx.agent` is always populated in omp 19.4.11: { kind: "main" | "sub", ... }.
+function isMain(ctx: unknown): boolean {
+  return (ctx as { agent?: { kind?: string } } | undefined)?.agent?.kind === "main";
+}
+
+// Shared by every session bound to this module in the process (module-level state is shared).
+let openPrompts = 0;
+
+export default function (pi: ExtensionAPI) {
+  const z = pi.zod;
+
+  const TestSchema = z.object({
+    command_or_description: z.string().describe("Exact command run, or description of the check"),
+    result: z
+      .enum(["passed", "failed", "not_run", "unknown"])
+      .describe("passed/failed only if you actually ran it and saw the result; otherwise not_run or unknown"),
+    evidence_reference: z
+      .string()
+      .optional()
+      .describe("Where the evidence is, e.g. a file path in the workspace or output dir"),
+  });
+
+  const ReportSchema = z.object({
+    report_type: z.enum(["progress", "question", "final"]),
+    summary: z.string().describe("Short factual summary (a few sentences)"),
+    changes: z.array(z.string()).optional().describe("What you changed (files, behaviour)"),
+    open_items: z.array(z.string()).optional(),
+    decisions_needed: z
+      .array(z.string())
+      .optional()
+      .describe("Decisions the user must take before work can continue or finish"),
+    tests: z.array(TestSchema).optional(),
+    risks: z.array(z.string()).optional(),
+    architecture_impact: z.enum(["none", "proposed", "unknown"]).optional(),
+  });
+
+  pi.registerTool({
+    name: "agentboard_report",
+    label: "AgentBoard report",
+    description:
+      "Submit a structured report about the current AgentBoard task to the user's board. " +
+      "Use report_type=progress for meaningful intermediate state, question when you need a user decision, " +
+      "and final when you consider your part done (the user still reviews; you cannot mark tasks done). " +
+      "List every test or check honestly: use not_run for anything you did not actually execute. " +
+      "Before you stop working on the AgentBoard task, call this tool with report_type=final. " +
+      "Never claim a test passed unless you ran it in this session and saw it pass.",
+    parameters: ReportSchema,
+    // omp mounts "discoverable" tools (the default for extension tools) as bash commands that the model
+    // must first ask for `--help`. Reports are the main channel of the run: keep the tool top-level with
+    // its schema in every request ("read" tier: it only writes into this run's own output directory).
+    loadMode: "essential",
+    approval: "read",
+    async execute(_toolCallId: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: unknown) {
+      if (!enabled()) {
+        throw new Error("AgentBoard environment not configured (AGENTBOARD_OUT/RUN_ID/TASK_ID missing)");
+      }
+      if (!isMain(ctx)) {
+        throw new Error("agentboard_report is for the main agent of this run only; return your result to the agent that started you.");
+      }
+      // omp adds its own `i` (intent) argument to every tool call; it is not part of the report.
+      const { i: _intent, ...fields } = params ?? {};
+      const report = {
+        schema: "agentboard.report.v1",
+        run_id: runId,
+        task_id: taskId,
+        ...fields,
+        timestamp: new Date().toISOString(),
+      };
+      const body = JSON.stringify(report, null, 2);
+      if (Buffer.byteLength(body, "utf8") > MAX_REPORT_BYTES) {
+        throw new Error(`Report too large (> ${MAX_REPORT_BYTES} bytes). Shorten it and reference files instead.`);
+      }
+      const dir = path.join(outDir, "reports");
+      fs.mkdirSync(dir, { recursive: true });
+      const name = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+      const tmp = path.join(dir, `.${name}.tmp`);
+      const fin = path.join(dir, `${name}.json`);
+      fs.writeFileSync(tmp, body, { encoding: "utf8", flag: "wx" });
+      fs.renameSync(tmp, fin);
+      writeEvent("report_written", { report_type: fields.report_type, file: `${name}.json` });
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text:
+              `Report (${fields.report_type}) submitted to AgentBoard as ${name}.json. ` +
+              "It will be validated by the host; the user decides about review and completion.",
+          },
+        ],
+        details: undefined,
+      };
+    },
+  });
+
+  pi.on("session_start", async (_event: unknown, ctx: unknown) => {
+    const active: string[] = pi.getActiveTools();
+    if (!isMain(ctx)) {
+      // Sub-agents (the `task` tool) must not speak for the run: take the report tool away from them.
+      if (active.includes("agentboard_report")) {
+        try {
+          await pi.setActiveTools(active.filter((n) => n !== "agentboard_report"));
+        } catch {
+          // the execute() guard above still refuses the call
+        }
+      }
+      return;
+    }
+    // Handshake facts for the board: is our tool really active, is the sub-agent tool still enabled.
+    writeEvent("session_start", {
+      agent: "main",
+      report_tool: active.includes("agentboard_report"),
+      task_tool: active.includes("task"),
+    });
+  });
+
+  pi.on("agent_start", async (_event: unknown, ctx: unknown) => {
+    if (isMain(ctx)) writeEvent("agent_start");
+  });
+
+  // omp's own "about to settle" hook: awaited after the last turn and only once no background job
+  // (sub-agent) is still pending. Returning nothing neither blocks nor continues the session.
+  pi.on("session_stop", async (event: unknown, ctx: unknown) => {
+    if (!isMain(ctx)) return;
+    const aborted = Boolean((event as { signal?: { aborted?: boolean } } | undefined)?.signal?.aborted);
+    writeEvent("agent_settled", { aborted, source: "session_stop" });
+  });
+
+  // The human is asked something: omp's `ask` tool, tool approvals and plan reviews. A counter turns
+  // several overlapping questions (main agent and sub-agents) into one start and one end.
+  const promptStart = (kind: string) => {
+    openPrompts += 1;
+    if (openPrompts === 1) writeEvent("ui_prompt_start", { prompt_kind: kind });
+  };
+  const promptEnd = () => {
+    if (openPrompts === 0) return;
+    openPrompts -= 1;
+    if (openPrompts === 0) writeEvent("ui_prompt_end");
+  };
+  pi.on("tool_execution_start", async (event: unknown) => {
+    if ((event as { toolName?: string } | undefined)?.toolName === "ask") promptStart("ask");
+  });
+  pi.on("tool_execution_end", async (event: unknown) => {
+    if ((event as { toolName?: string } | undefined)?.toolName === "ask") promptEnd();
+  });
+  pi.on("tool_approval_requested", async () => promptStart("approval"));
+  pi.on("tool_approval_resolved", async () => promptEnd());
+  pi.on("plan_review_requested", async () => promptStart("plan_review"));
+  pi.on("plan_review_resolved", async () => promptEnd());
+
+  pi.on("session_shutdown", async (_event: unknown, ctx: unknown) => {
+    if (isMain(ctx)) writeEvent("session_shutdown");
+  });
+}

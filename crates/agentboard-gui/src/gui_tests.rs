@@ -4,6 +4,7 @@
 use crate::app::*;
 use agentboard_core::board::{MoveOpts, NewTask};
 use agentboard_core::model::*;
+use agentboard_core::runs::StartOpts;
 use agentboard_core::{Board, Config};
 use eframe::egui;
 
@@ -25,6 +26,11 @@ fn planner() -> Actor {
 
 impl Gui {
     fn new() -> Gui {
+        Gui::with_config(|_, _| {})
+    }
+
+    /// `tweak` may adjust the configuration of both connections (called with the scratch dir).
+    fn with_config(tweak: impl Fn(&mut Config, &std::path::Path)) -> Gui {
         let dir = tempfile::tempdir().unwrap();
         let open = || {
             let mut cfg = Config::default();
@@ -34,6 +40,7 @@ impl Gui {
             cfg.pi.agent_dir = dir.path().join("no-agent");
             cfg.pi.release_dir = Some(dir.path().join("no-release"));
             cfg.tmux.binary = dir.path().join("no-tmux").display().to_string();
+            tweak(&mut cfg, dir.path());
             Board::open(cfg).unwrap()
         };
         let ctx = egui::Context::default();
@@ -70,6 +77,19 @@ impl Gui {
     fn click_ok(&mut self) {
         let (rect, enabled) = self.ok_button().expect("no dialog with a primary button is open");
         assert!(enabled, "the primary button is disabled");
+        let pos = rect.center();
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.settle();
+    }
+
+    /// Click the segment of the start dialog's agent selector that is labelled `harness` ("pi" | "omp").
+    fn click_harness(&mut self, harness: &str) {
+        let id = egui::Id::new(("harness_choice", harness.to_string()));
+        self.settle();
+        let rect = self.ctx.data(|d| d.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("the start dialog shows no agent selector entry '{harness}'"));
         let pos = rect.center();
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![egui::Event::PointerMoved(pos)]);
@@ -223,4 +243,87 @@ fn the_start_button_confirms_exactly_what_the_dialog_shows() {
     assert!(runs[0].status_note.contains("fail-closed") || runs[0].status_note.contains("start failed"), "{}", runs[0].status_note);
     let e = g.error().unwrap_or_default();
     assert!(!e.contains("needs human confirmation"), "the click must supply the confirmation: {e}");
+}
+
+/// A stand-in that answers like omp for the checks of a start (`--version`, `--help`, `config list`,
+/// `token`); nothing here ever runs an agent: tmux does not exist in this test, so a start ends as a
+/// failed run record.
+fn write_standin_omp(path: &std::path::Path) {
+    use agentboard_core::omp;
+    let flags: String = omp::REQUIRED_FLAGS.iter().map(|f| format!("      {f}=<value>\n")).collect();
+    let mut m = serde_json::Map::new();
+    for (k, v) in omp::required_settings() {
+        m.insert(k.to_string(), serde_json::json!({"value": v}));
+    }
+    let body = format!(
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\nexit 1\n",
+        serde_json::Value::Object(m)
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn the_start_dialog_offers_the_agent_and_the_confirmation_shows_the_harness_and_the_program() {
+    let mut g = Gui::with_config(|cfg, dir| {
+        write_standin_omp(&dir.join("bin/omp"));
+        cfg.omp.binary = Some(dir.join("bin/omp"));
+        cfg.omp.model = Some("stand/model".into());
+        cfg.omp.credential_provider = Some("standin".into());
+        cfg.omp.credential_env = Some("STANDIN_TOKEN".into());
+    });
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "T");
+    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+
+    g.app.apply(Action::QuickStart(t.id.clone()));
+    let shown = |g: &Gui| match &g.app.dialog {
+        Some(Dialog::StartRun { preview: Ok(p), opts, .. }) => (p.harness, opts.harness, p.binary.clone()),
+        other => panic!("expected the start dialog with a preview, got {}", if other.is_some() { "another dialog" } else { "nothing" }),
+    };
+    // Untouched, the configured default applies (Pi) and no explicit choice is stored.
+    let (h, explicit, binary) = shown(&g);
+    assert_eq!((h, explicit), (Harness::Pi, None));
+    assert!(binary.is_none());
+
+    // Choosing omp in the dialog re-previews with omp: the program identity is now part of what is shown.
+    g.click_harness("omp");
+    let (h, explicit, binary) = shown(&g);
+    assert_eq!((h, explicit), (Harness::Omp, Some(Harness::Omp)));
+    let binary = binary.expect("the omp preview names the exact program");
+    assert_eq!(binary.version, "omp/19.4.11");
+    assert_eq!(binary.sha256.len(), 64);
+    let Some(Dialog::StartRun { preview: Ok(pv), .. }) = &g.app.dialog else { unreachable!() };
+    assert!(pv.blockers.is_empty(), "{:?}", pv.blockers);
+    assert_eq!(pv.model.as_deref(), Some("stand/model"));
+
+    // The confirmation of that start (what the terminal prompt and the GUI show) carries the same facts.
+    let opts = StartOpts { harness: Some(Harness::Omp), ..Default::default() };
+    let lines = g.other.confirmation_preview("run.start", &t.id, serde_json::json!({"opts": opts, "request_id": null})).unwrap().summary();
+    let sha = &binary.sha256[..16];
+    assert!(lines.iter().any(|l| l.starts_with("Agent: omp omp/19.4.11") && l.contains(sha)), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Program: ") && l.contains("bin/omp")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Login: standin token")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Devices: ")), "{lines:?}");
+    // ... and a Pi start is told apart from it
+    let pi_lines = g.other.confirmation_preview("run.start", &t.id, serde_json::json!({"opts": StartOpts::default(), "request_id": null})).unwrap().summary();
+    assert!(pi_lines.iter().any(|l| l == "Agent: pi"), "{pi_lines:?}");
+
+    // Switching back is possible, and the choice is explicit then
+    g.click_harness("pi");
+    assert_eq!(shown(&g).1, Some(Harness::Pi));
+    g.click_harness("omp");
+
+    // The click on the primary button confirms exactly this omp start: a run row with harness omp exists
+    // (it fails closed afterwards because this test has no tmux), and it was not refused for lack of a human.
+    g.click_ok();
+    let runs = g.other.list_runs_for_task(&t.id).unwrap();
+    assert_eq!(runs.len(), 1, "{:?}", runs.iter().map(|r| &r.status).collect::<Vec<_>>());
+    assert_eq!(runs[0].harness, Harness::Omp);
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert!(runs[0].status_note.contains("tmux"), "the start went through to the tmux step: {}", runs[0].status_note);
+    let e = g.error().unwrap_or_default();
+    assert!(!e.contains("needs human confirmation") && !e.contains("stale"), "{e}");
+    assert!(!g.other.cfg.run_dir(&runs[0].id).join("credentials/token").exists(), "a failed start leaves no login token");
 }

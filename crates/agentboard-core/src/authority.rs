@@ -86,7 +86,15 @@ impl ConfirmationPreview {
                 let caged = self.state.pointer("/start/caged").and_then(Value::as_bool) != Some(false);
                 push("Start run for", format!("{} ({})", st("/start/task_title"), self.target));
                 push("Isolation", if caged { "caged".into() } else { "UNCAGED: full access as your user".into() });
+                let harness = st("/start/harness");
+                let version = st("/start/binary/version");
+                push("Agent", if version.is_empty() { harness.clone() } else { format!("{harness} {version}, sha256 {}", st("/start/binary/sha256").chars().take(16).collect::<String>()) });
+                push("Program", st("/start/binary/path"));
                 push("Model", st("/start/model"));
+                if !st("/start/plan/agent/credential_provider").is_empty() {
+                    push("Login", format!("{} token handed to the run (readable inside the cage)", st("/start/plan/agent/credential_provider")));
+                }
+                push("Devices", st("/start/plan/devices"));
                 push("Base", format!("{} {}", st("/start/base_ref"), st("/start/base_commit").chars().take(10).collect::<String>()));
                 push("Branch", st("/start/branch"));
                 push("Working directory", st("/start/workdir"));
@@ -167,8 +175,10 @@ impl Board {
                 let request = match details.get("request_id").and_then(Value::as_str) {
                     Some(id) => Some(self.get_start_request(id)?), None => None,
                 };
-                Ok(json!({"board": task_evidence(target)?, "start": self.start_preview(target, &opts)?, "request": request,
-                    "harness": self.cfg.pi, "cage_configuration": self.cfg.cage}))
+                let start = self.start_preview(target, &opts)?;
+                let harness_config = if start.harness == crate::model::Harness::Omp { json!(self.cfg.omp) } else { json!(self.cfg.pi) };
+                Ok(json!({"board": task_evidence(target)?, "start": start, "request": request,
+                    "harness": harness_config, "cage_configuration": self.cfg.cage}))
             }
             "request.close" => { let request = self.get_start_request(target)?; Ok(json!({"task": self.get_task(&request.task_id)?, "request": request})) }
             // Marking rewrites a status, so it is bound to the exact status shown.

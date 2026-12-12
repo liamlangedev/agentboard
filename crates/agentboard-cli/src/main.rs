@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "agentboard", version, about = "Local Kanban board for Hermes + Pi agents (CLI)")]
+#[command(name = "agentboard", version, about = "Local Kanban board for Hermes + Pi / omp agents (CLI)")]
 struct Cli {
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
@@ -51,7 +51,7 @@ enum Cmd {
     /// Reports and evidence.
     #[command(subcommand)]
     Report(ReportCmd),
-    /// Agent runs (Pi in tmux).
+    /// Agent runs (Pi or omp in tmux).
     #[command(subcommand)]
     Run(RunCmd),
     /// Review: diff/test information, request review, approve completion.
@@ -67,7 +67,7 @@ enum Cmd {
         #[arg(long)]
         print_prompt: bool,
     },
-    /// Show what the cage of a run lets Pi see and write (read-only inspection).
+    /// Show what the cage of a run lets the agent see and write (read-only inspection).
     CageInspect {
         run: String,
         /// Additional host path that must NOT be visible (repeatable), e.g. a personal test file.
@@ -76,7 +76,7 @@ enum Cmd {
     },
     /// Compare stored runs with reality (tmux, process identity). Never restarts anything.
     Reconcile,
-    /// Check the environment (git, tmux, bwrap, Pi, terminal, ...). Read-only.
+    /// Check the environment (git, tmux, bwrap, Pi, omp, terminal, ...). Read-only.
     Doctor,
     /// Export a project as JSON and Markdown.
     Export {
@@ -368,7 +368,7 @@ enum RunCmd {
         #[arg(long)]
         print: bool,
     },
-    /// Ask the runner to stop Pi (user only).
+    /// Ask the runner to stop the agent (user only).
     Stop { id: String },
     /// Mark an unclear run as interrupted or unknown (user only).
     Mark {
@@ -402,6 +402,9 @@ struct StartArgs {
     uncaged: bool,
     #[arg(long)]
     model: Option<String>,
+    /// Agent program: pi or omp. Default: [run] harness of the configuration (pi until you change it).
+    #[arg(long, value_parser = ["pi", "omp"])]
+    harness: Option<String>,
     /// Extra read-only path inside the cage.
     #[arg(long = "ro")]
     extra_ro: Vec<PathBuf>,
@@ -466,6 +469,7 @@ fn opt_enum<T>(s: &Option<String>, f: fn(&str) -> AbResult<T>) -> AbResult<Optio
 
 fn start_opts(a: &StartArgs) -> StartOpts {
     StartOpts {
+        harness: a.harness.as_deref().map(|h| Harness::parse(h).expect("restricted by the argument parser")),
         base_ref: a.base.clone(),
         uncaged: a.uncaged,
         extra_ro: a.extra_ro.clone(),

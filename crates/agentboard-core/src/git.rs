@@ -32,6 +32,16 @@ fn ok_stdout(c: Command, what: &str) -> AbResult<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
+/// Names of the files at the top level of `commit` (no content is read).
+pub fn root_files(repo: &Path, commit: &str) -> Vec<String> {
+    let mut c = git(repo);
+    c.args(["ls-tree", "--name-only", commit]);
+    match run(c) {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect(),
+        _ => vec![],
+    }
+}
+
 /// Top-level directory of the repository containing `path`.
 pub fn toplevel(path: &Path) -> AbResult<PathBuf> {
     let mut c = git(path);

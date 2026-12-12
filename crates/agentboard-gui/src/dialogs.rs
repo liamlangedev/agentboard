@@ -74,6 +74,10 @@ impl App {
     pub fn show_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.dialog.take() else { return };
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.wants_keyboard_input();
+        let start_title = match &d {
+            Dialog::StartRun { preview: Ok(p), .. } => format!("Start {} on this task", p.harness.label()),
+            _ => "Start the agent on this task".to_string(),
+        };
         let title = match &d {
             Dialog::NewProject { .. } => "New project",
             Dialog::EditProject { .. } => "Edit project",
@@ -81,7 +85,7 @@ impl App {
             Dialog::RegisterFolder { .. } => "Register existing folder",
             Dialog::NewTask { .. } => "New task",
             Dialog::EditTask { .. } => "Edit task",
-            Dialog::StartRun { .. } => "Start Pi on this task",
+            Dialog::StartRun { .. } => start_title.as_str(),
             Dialog::Approve { .. } => "Approve completion (done)",
             Dialog::Block { .. } => "Block task",
             Dialog::Override { .. } => "Explicit override",
@@ -153,6 +157,7 @@ impl App {
                                 outcome = buttons(ui, "Start", false);
                             }
                             Ok(p) => {
+                                let who = p.harness.label();
                                 ui.label(RichText::new(one_line(&p.task_title)).strong());
                                 if request.is_some() {
                                     ui.colored_label(AMBER(), "This start was requested by another actor; nothing happens until you confirm.");
@@ -163,18 +168,20 @@ impl App {
                                     None => "a separate working folder".to_string(),
                                 };
                                 if p.caged {
-                                    ui.label(format!("Pi will work in {where_}."));
+                                    ui.label(format!("{who} will work in {where_}."));
                                     ui.label("The cage exposes the mounts and permissions listed in the confirmation preview, including any credentials or extra folders.");
                                     ui.label("It cannot merge, push or mark the task done. You do that, after checking.");
                                 } else {
-                                    ui.colored_label(RED(), "UNCAGED: Pi gets full access to everything your user can touch.");
+                                    ui.colored_label(RED(), format!("UNCAGED: {who} gets full access to everything your user can touch."));
                                 }
                                 ui.horizontal_wrapped(|ui| {
                                     if p.caged { chip(ui, "isolated (cage)", GREEN()); } else { chip(ui, "NO CAGE", RED()); }
                                     chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
                                     if p.base_commit.is_some() { chip(ui, "repo copy", GRAY()); }
+                                    chip(ui, &format!("agent: {}", p.binary.as_ref().map(|b| b.version.clone()).unwrap_or_else(|| who.to_string())), GRAY());
+                                    if !p.plan.device_nodes.is_empty() { chip(ui, "devices: all hardware", AMBER()); }
                                 });
-                                for w in p.warnings.iter().filter(|w| w.contains("uncommitted") || w.contains("dependencies") || w.contains("credentials")) {
+                                for w in p.warnings.iter().filter(|w| w.contains("uncommitted") || w.contains("dependencies") || w.contains("credentials") || w.contains("devices:") || w.contains(".env") || w.contains("omp version")) {
                                     ui.colored_label(AMBER(), w.to_string());
                                 }
                                 for b in &p.blockers {
@@ -187,6 +194,9 @@ impl App {
                                         ui.label(format!("Starts from {} = {}", p.base_ref.clone().unwrap_or_default(), c));
                                     }
                                     ui.label(format!("Git metadata: {}", p.plan.git_metadata));
+                                    if let Some(b) = &p.binary {
+                                        ui.label(format!("Program: {}  ({})", b.path, b.short()));
+                                    }
                                     ui.label(format!("Devices: {}", p.plan.devices));
                                     ui.label(format!("Processes: {}", p.plan.processes));
                                     ui.label(format!("Still needs your approval: {}", p.plan.needs_user_approval.join("; ")));
@@ -208,12 +218,26 @@ impl App {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Model (empty = Pi default)");
+                                    ui.label("Agent");
+                                    // Only an explicit choice is stored; untouched, the configured default applies.
+                                    for h in Harness::ALL {
+                                        let choice = ui.selectable_label(p.harness == *h, h.label());
+                                        // Where the choice is drawn; the headless GUI tests click there.
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("harness_choice", h.as_str())), choice.rect));
+                                        if choice.clicked() && p.harness != *h {
+                                            opts.harness = Some(*h);
+                                            refresh = true;
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(if p.harness == Harness::Omp { "Model (required unless set in the configuration)".to_string() } else { format!("Model (empty = {who} default)") });
                                     if ui.text_edit_singleline(model).changed() { refresh = true; }
                                 });
                                 if ui.checkbox(open_terminal, "Open a terminal window after the start").changed() { refresh = true; }
                                 egui::CollapsingHeader::new(RichText::new("Advanced: start WITHOUT cage").color(RED())).show(ui, |ui| {
-                                    ui.colored_label(RED(), "An uncaged Pi can read, change and delete everything your user can, including other projects, credentials and devices. The run is marked UNCAGED everywhere.");
+                                    ui.colored_label(RED(), format!("An uncaged {who} can read, change and delete everything your user can, including other projects, credentials and devices. The run is marked UNCAGED everywhere."));
                                     if ui.checkbox(uncaged, "I want to start this run uncaged").changed() {
                                         refresh = true;
                                     }
@@ -352,7 +376,7 @@ impl App {
                     Dialog::Help => {
                         let h = |ui: &mut egui::Ui, t: &str| { ui.add_space(3.0); ui.label(RichText::new(t).size(15.5).color(CREAM())); };
                         h(ui, "What is this?");
-                        ui.label("A task board for working with AI coding agents (Pi) without losing control. You create tasks, Pi works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
+                        ui.label("A task board for working with AI coding agents (Pi or omp) without losing control. You create tasks, the agent works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
                         h(ui, "The lanes");
                         ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; Hermes can help you define an idea, or you fill it in via Edit.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 9 cards shows 9 at a time: use the arrows in its header.");
                         h(ui, "What the labels on a card mean");
