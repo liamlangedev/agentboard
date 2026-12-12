@@ -6,11 +6,11 @@ Every command accepts `--json` (machine-readable output on stdout, errors as JSO
 
 | actor | how | may |
 |---|---|---|
-| `user` | default in an interactive terminal (stdin+stdout are TTYs), or `--actor user` | everything, but sensitive actions ask on `/dev/tty` |
+| `user` | default in an interactive terminal (stdin+stdout are TTYs), or `--actor user` | audit label only; privileged actions need human confirmation |
 | `script` | default when not interactive | read, create, standard transitions, request starts |
 | `hermes` | `AGENTBOARD_ACTOR=hermes` (set by the skill) | same as `script` |
 
-User-only actions: approve completion (`review approve`, asks you to type the task id), decide decisions, forced/non-standard transitions, uncaged starts (asks you to type `UNCAGED`, never skippable), stop/mark/close runs, approve or reject start requests. Starting a caged run as user asks `[y/N]` unless `--yes`.
+User-confirmed actions include recording or superseding decisions, user-authored reports, forced transitions, starts, start-request approval or rejection, run controls and completion approval. The CLI prints a short summary of the action and asks on the controlling terminal (`/dev/tty`): type `y`, the task id to approve completion, or `UNCAGED` to start a run without isolation. Actor labels, environment variables, JSON output and `--yes` do not supply confirmation. A confirmation applies only to the displayed action and cannot be reused; if the underlying state changes, review and confirm again.
 
 **Limit:** all actors run as the same Unix user. A process that can type into your terminal could impersonate you. The actor model and the TTY confirmations stop accidental or instructed misuse by an agent that follows its skill. They are not a security boundary against a hostile process running as you.
 
@@ -45,7 +45,7 @@ task create <p> <title> [--type --description --goal --inputs --constraints --ac
 overview <p> [--page --page-size]          # compact; what Hermes reads by default
 report list <t> | show <b> | submit <t> --summary ... [--type --test "desc::result" ...]
 run preview <t> [--base --model --uncaged --ro PATH --rw PATH]
-    start <t> [same + --yes --no-terminal] | request <t> [--note]
+    start <t> [same + --no-terminal] | request <t> [--note]
     requests [--project --all] | approve <q> | reject <q>
     list [--project --task --active] | status <r> | reports <r>
     terminal <r> [--print]                 # focus/open a terminal, or print the attach command

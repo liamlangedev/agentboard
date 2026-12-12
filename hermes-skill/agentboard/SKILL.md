@@ -86,8 +86,8 @@ never try to work around it.
   (e.g. put the most important Ready task `front`). Tasks without a dependency between them may run in
   parallel: request runs for several of the first ones, not only `#1`. Pi is not told about the queue.
 - Ask for a Pi run: `agentboard run request <task-id> --note "<why>"`. This only creates a
-  request. The user approves it in the GUI (or the board starts it directly only if the
-  user enabled a standing permission). Never try `--uncaged`, `--force`, or other overrides.
+  request. The user approves it in the GUI or on the terminal; no flag or setting lets you
+  start a run yourself. Never try `--uncaged`, `--force`, or other overrides.
 - Request a review when a final report exists: `agentboard review request <task-id>`; look at
   `agentboard review show <task-id>` (diff stats, merge state, overlaps, evidence gaps).
 - For bigger reviews you may spawn a short-lived sub-agent. It reads the diff

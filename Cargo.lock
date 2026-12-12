@@ -33,6 +33,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -59,6 +60,7 @@ dependencies = [
  "eframe",
  "image",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 

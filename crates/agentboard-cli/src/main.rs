@@ -12,7 +12,6 @@ use agentboard_core::runs::StartOpts;
 use agentboard_core::{overview, review, AbError, AbResult, Board};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -21,9 +20,9 @@ struct Cli {
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
     json: bool,
-    /// Who is acting: user | hermes | agent | script. Default: `user` when run from an
-    /// interactive terminal, `script` otherwise. Non-user actors cannot approve completion,
-    /// decide, force transitions or start uncaged runs. (Env: AGENTBOARD_ACTOR)
+    /// Audit label: user | hermes | agent | script. Default: `user` in an
+    /// interactive terminal, `script` otherwise. Sensitive actions require
+    /// human confirmation regardless of label. (Env: AGENTBOARD_ACTOR)
     #[arg(long, global = true, env = "AGENTBOARD_ACTOR")]
     actor: Option<String>,
     #[command(subcommand)]
@@ -320,7 +319,7 @@ enum RunCmd {
         task: String,
         #[command(flatten)]
         o: StartArgs,
-        /// Confirm without prompting (user only; never for uncaged).
+        /// Rejected: human confirmation on the controlling terminal is required.
         #[arg(long)]
         yes: bool,
         /// Do not open a terminal window.
@@ -398,7 +397,7 @@ struct StartArgs {
     /// Base branch or commit for the worktree.
     #[arg(long)]
     base: Option<String>,
-    /// Start WITHOUT cage (user only, explicit confirmation).
+    /// Start WITHOUT cage (requires explicit human confirmation).
     #[arg(long)]
     uncaged: bool,
     #[arg(long)]
@@ -429,7 +428,7 @@ enum ReviewCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Approve completion (user only; interactive confirmation; no automatic merge).
+    /// Approve completion (interactive confirmation; no automatic merge).
     Approve {
         task: String,
         #[arg(long, default_value = "")]
@@ -452,19 +451,6 @@ fn is_tty() -> bool {
     unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
 }
 
-/// Ask on the controlling terminal. Returns false when there is none.
-fn tty_prompt(question: &str) -> Option<String> {
-    let mut tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
-    write!(tty, "{question}").ok()?;
-    tty.flush().ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(tty).read_line(&mut line).ok()?;
-    Some(line.trim().to_string())
-}
-
-fn need_tty() -> AbError {
-    AbError::ApprovalRequired("this needs an interactive confirmation in a terminal (or approval in the GUI); no terminal available here".into())
-}
 
 fn emit(ctx: &Ctx, value: Value, text: impl FnOnce() -> String) {
     if ctx.json {
@@ -482,7 +468,6 @@ fn start_opts(a: &StartArgs) -> StartOpts {
     StartOpts {
         base_ref: a.base.clone(),
         uncaged: a.uncaged,
-        confirmed: false,
         extra_ro: a.extra_ro.clone(),
         extra_rw: a.extra_rw.clone(),
         model: a.model.clone(),
@@ -649,7 +634,10 @@ fn decision(ctx: &Ctx, c: DecisionCmd) -> AbResult<()> {
     let b = &ctx.board;
     match c {
         DecisionCmd::Add { project, title, body, task, outcome } => {
-            let d = b.add_decision(&ctx.actor, &project, task.as_deref(), &title, &body, outcome.as_deref())?;
+            let confirmation = if outcome.is_some() {
+                Some(b.confirmation_preview("decision.add", &project, json!({"task_id": task, "title": title, "body": body, "outcome": outcome}))?.confirm_tty()?)
+            } else { None };
+            let d = b.add_decision(&ctx.actor, &project, task.as_deref(), &title, &body, outcome.as_deref(), confirmation)?;
             emit(ctx, serde_json::to_value(&d)?, || format!("{} decision {} [{}]\n", d.status, d.title, d.id));
         }
         DecisionCmd::List { project, open } => {
@@ -657,11 +645,13 @@ fn decision(ctx: &Ctx, c: DecisionCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&v)?, || render::decisions(&v));
         }
         DecisionCmd::Decide { id, outcome } => {
-            let d = b.decide(&ctx.actor, &id, &outcome)?;
+            let confirmation = b.confirmation_preview("decision.decide", &id, json!({"outcome": outcome}))?.confirm_tty()?;
+            let d = b.decide(&ctx.actor, &id, &outcome, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&d)?, || format!("decided {} [{}]\n", d.title, d.id));
         }
         DecisionCmd::Supersede { id, note } => {
-            let d = b.supersede_decision(&ctx.actor, &id, &note)?;
+            let confirmation = b.confirmation_preview("decision.supersede", &id, json!({"note": note}))?.confirm_tty()?;
+            let d = b.supersede_decision(&ctx.actor, &id, &note, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&d)?, || format!("superseded {}\n", d.id));
         }
     }
@@ -731,10 +721,11 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
         }
         TaskCmd::Move { id, status, reason, force, version } => {
             let to = TaskStatus::parse(&status)?;
-            if force && ctx.actor.is_user() && tty_prompt(&format!("Force non-standard transition for {id} to {to} (reason: {})? [y/N] ", reason.clone().unwrap_or_default())).map(|a| a.to_lowercase() == "y").unwrap_or(false) == false {
-                return Err(if std::fs::OpenOptions::new().read(true).open("/dev/tty").is_err() { need_tty() } else { AbError::ApprovalRequired("not confirmed".into()) });
-            }
-            let o = b.move_task(&ctx.actor, &id, to, &MoveOpts { reason, force, expected_version: version })?;
+            let opts = MoveOpts { reason, force, expected_version: version };
+            let confirmation = if force {
+                Some(b.confirmation_preview("task.move", &id, json!({"to": to.as_str(), "reason": opts.reason, "force": opts.force, "expected_version": opts.expected_version}))?.confirm_tty()?)
+            } else { None };
+            let o = b.move_task(&ctx.actor, &id, to, &opts, confirmation)?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} moved {} -> {}\n{}", o.task.id, o.from, o.task.status, o.warnings.iter().map(|w| format!("warning: {w}\n")).collect::<String>()));
         }
         TaskCmd::Order { id, to } => {
@@ -774,28 +765,14 @@ fn report(ctx: &Ctx, c: ReportCmd) -> AbResult<()> {
                 tests.push(TestEntry { command_or_description: desc.to_string(), result: TestResult::parse(res)?, evidence_reference: None });
             }
             let body = ReportBody { report_type: ReportType::parse(&report_type)?, summary, changes: change, open_items: open_item, decisions_needed: decision_needed, tests, risks: risk, architecture_impact, timestamp: None };
-            let r = b.submit_user_report(&ctx.actor, &task, &body)?;
+            let confirmation = b.confirmation_preview("report.submit", &task, json!({"body": body}))?.confirm_tty()?;
+            let r = b.submit_user_report(&ctx.actor, &task, &body, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&r)?, || format!("report {} stored for task {}\n", r.id, r.task_id));
         }
     }
     Ok(())
 }
 
-fn confirm_start(ctx: &Ctx, preview: &agentboard_core::runs::StartPreview, yes: bool) -> AbResult<bool> {
-    if !ctx.actor.is_user() {
-        return Ok(false);
-    }
-    if !preview.caged {
-        // Uncaged: never skippable with --yes.
-        let a = tty_prompt("This run will be started UNCAGED (full access as your user). Type UNCAGED to confirm: ").ok_or_else(need_tty)?;
-        return Ok(a == "UNCAGED");
-    }
-    if yes {
-        return Ok(true);
-    }
-    let a = tty_prompt("Start this run? [y/N] ").ok_or_else(need_tty)?;
-    Ok(a.eq_ignore_ascii_case("y"))
-}
 
 fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
     let b = &ctx.board;
@@ -805,26 +782,25 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&p)?, || render::preview(&p));
         }
         RunCmd::Start { task, o, yes, no_terminal } => {
-            let mut opts = start_opts(&o);
-            let p = b.start_preview(&task, &opts)?;
-            if !ctx.json {
-                print!("{}", render::preview(&p));
+            if yes {
+                return Err(AbError::ApprovalRequired("--yes cannot replace human confirmation".into()));
             }
-            if !p.blockers.is_empty() {
-                return Err(AbError::Conflict(format!("cannot start: {}", p.blockers.join("; "))));
-            }
-            if ctx.actor.is_user() {
-                if !confirm_start(ctx, &p, yes)? {
-                    return Err(AbError::ApprovalRequired("start not confirmed".into()));
+            let opts = start_opts(&o);
+            if !ctx.actor.is_user() && std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").is_err() {
+                let p = b.start_preview(&task, &opts)?;
+                if !ctx.json {
+                    print!("{}", render::preview(&p));
                 }
-                opts.confirmed = true;
-            } else if !b.cfg.permissions.allow_noninteractive_start || opts.uncaged {
+                if !p.blockers.is_empty() {
+                    return Err(AbError::Conflict(format!("cannot start: {}", p.blockers.join("; "))));
+                }
                 let req = b.create_start_request(&ctx.actor, &task, serde_json::to_value(&opts)?, "requested via CLI")?;
                 emit(ctx, json!({"status": "approval_required", "request_id": req.id, "message": "start request created; the user must approve it in the GUI or with `agentboard run approve`"}), || format!("start request {} created; waiting for the user's approval (GUI or `agentboard run approve {}`)\n", req.id, req.id));
                 return Err(AbError::ApprovalRequired(format!("start request {} is pending", req.id)));
             }
-            let r = b.start_run(&ctx.actor, &task, &opts)?;
-            started(ctx, &r, !no_terminal && ctx.actor.is_user())?;
+            let confirmation = b.confirmation_preview("run.start", &task, json!({"opts": opts, "request_id": null}))?.confirm_tty()?;
+            let r = b.start_run(&ctx.actor, &task, &opts, Some(confirmation), None)?;
+            started(ctx, &r, !no_terminal)?;
         }
         RunCmd::Request { task, o, note } => {
             let opts = start_opts(&o);
@@ -836,25 +812,18 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&v)?, || render::requests(&v));
         }
         RunCmd::Approve { request, yes, no_terminal } => {
-            if !ctx.actor.is_user() {
-                return Err(AbError::ApprovalRequired("only the user can approve start requests".into()));
+            if yes {
+                return Err(AbError::ApprovalRequired("--yes cannot replace human confirmation".into()));
             }
             let req = b.get_start_request(&request)?;
-            let mut opts: StartOpts = serde_json::from_value(req.options.clone()).map_err(|e| AbError::Invalid(format!("stored options: {e}")))?;
-            let p = b.start_preview(&req.task_id, &opts)?;
-            if !ctx.json {
-                print!("{}", render::preview(&p));
-            }
-            if !confirm_start(ctx, &p, yes)? {
-                return Err(AbError::ApprovalRequired("not confirmed".into()));
-            }
-            opts.confirmed = true;
-            let r = b.start_run(&ctx.actor, &req.task_id, &opts)?;
-            b.close_start_request(&ctx.actor, &request, "approved", Some(&r.id), "")?;
+            let opts: StartOpts = serde_json::from_value(req.options.clone()).map_err(|e| AbError::Invalid(format!("stored options: {e}")))?;
+            let confirmation = b.confirmation_preview("run.start", &req.task_id, json!({"opts": opts, "request_id": request}))?.confirm_tty()?;
+            let r = b.start_run(&ctx.actor, &req.task_id, &opts, Some(confirmation), Some(&request))?;
             started(ctx, &r, !no_terminal)?;
         }
         RunCmd::Reject { request, note } => {
-            b.close_start_request(&ctx.actor, &request, "rejected", None, &note)?;
+            let confirmation = b.confirmation_preview("request.close", &request, json!({"status": "rejected", "run_id": null, "note": note}))?.confirm_tty()?;
+            b.close_start_request(&ctx.actor, &request, "rejected", None, &note, Some(confirmation))?;
             emit(ctx, json!({"request": request, "status": "rejected"}), || format!("rejected {request}\n"));
         }
         RunCmd::List { project, task, active } => {
@@ -885,15 +854,19 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             }
         }
         RunCmd::Stop { id } => {
-            let m = b.stop_run(&ctx.actor, &id)?;
+            let confirmation = b.confirmation_preview("run.stop", &id, json!({}))?.confirm_tty()?;
+            let m = b.stop_run(&ctx.actor, &id, Some(confirmation))?;
             emit(ctx, json!({"message": m}), || format!("{m}\n"));
         }
         RunCmd::Mark { id, status, reason, force } => {
-            let r = b.mark_run(&ctx.actor, &id, RunStatus::parse(&status)?, &reason, force)?;
+            let status = RunStatus::parse(&status)?;
+            let confirmation = b.confirmation_preview("run.mark", &id, json!({"status": status.as_str(), "reason": reason, "force": force}))?.confirm_tty()?;
+            let r = b.mark_run(&ctx.actor, &id, status, &reason, force, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&r)?, || format!("run {} marked {}\n", r.id, r.status));
         }
         RunCmd::Close { id } => {
-            b.close_session(&ctx.actor, &id)?;
+            let confirmation = b.confirmation_preview("run.close_session", &id, json!({}))?.confirm_tty()?;
+            b.close_session(&ctx.actor, &id, Some(confirmation))?;
             emit(ctx, json!({"closed": id}), || format!("closed tmux session of {id}\n"));
         }
         RunCmd::Reports { id } => {
@@ -938,26 +911,16 @@ fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
             emit(ctx, json!({"run": run, "truncated": truncated, "diff": d}), || format!("{d}{}", if truncated { "\n[diff truncated]\n" } else { "" }));
         }
         ReviewCmd::Request { task, reason, force } => {
-            let o = b.move_task(&ctx.actor, &task, TaskStatus::Review, &MoveOpts { reason, force, expected_version: None })?;
+            let opts = MoveOpts { reason, force, expected_version: None };
+            let confirmation = if force {
+                Some(b.confirmation_preview("task.move", &task, json!({"to": TaskStatus::Review.as_str(), "reason": opts.reason, "force": opts.force, "expected_version": opts.expected_version}))?.confirm_tty()?)
+            } else { None };
+            let o = b.move_task(&ctx.actor, &task, TaskStatus::Review, &opts, confirmation)?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} is now in review (not done; needs your approval)\n{}", o.task.id, o.warnings.iter().map(|w| format!("gap: {w}\n")).collect::<String>()));
         }
         ReviewCmd::Approve { task, note, ack_open_issues } => {
-            if !ctx.actor.is_user() {
-                return Err(AbError::ApprovalRequired(format!("only the user can approve completion ({} cannot)", ctx.actor.label())));
-            }
-            let t = b.get_task(&task)?;
-            let issues = if t.status == TaskStatus::Review { b.evidence_issues(&t)? } else { vec![] };
-            if let Some(i) = review::integration_note(b, &t) {
-                eprintln!("{i}");
-            }
-            if !issues.is_empty() {
-                eprintln!("Open evidence issues:\n  - {}", issues.join("\n  - "));
-            }
-            let a = tty_prompt(&format!("Type the task id ({task}) to approve completion: ")).ok_or_else(need_tty)?;
-            if a != task {
-                return Err(AbError::ApprovalRequired("not confirmed".into()));
-            }
-            let o = b.approve_done(&ctx.actor, &task, &note, ack_open_issues)?;
+            let confirmation = b.confirmation_preview("task.approve_done", &task, json!({"note": note, "acknowledge_open_issues": ack_open_issues}))?.confirm_tty()?;
+            let o = b.approve_done(&ctx.actor, &task, &note, ack_open_issues, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} approved as done by you\n{}", o.task.id, o.warnings.iter().map(|w| format!("note: {w}\n")).collect::<String>()));
         }
     }

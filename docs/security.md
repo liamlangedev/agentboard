@@ -38,17 +38,21 @@ See [acceptance.md](acceptance.md) for full output. Summary:
 - replacing `bwrap` with a non-isolating fake → preflight failed, Pi not started, task returned to ready;
 - missing `bwrap` → start refused before anything was created.
 
+## Human confirmation
+
+Actor names are audit labels, not authority. Privileged actions require a GUI confirmation or an answer on the controlling terminal; flags, environment variables, JSON, reports and `--yes` cannot provide it. Confirmation is bound to the displayed action and its relevant state, is single-use, and must be repeated if that state changes. Start requests remain available to agents, but do not grant permission to start. In the GUI, the start and completion dialogs already show everything the confirmation covers, so their button is the confirmation; it only counts if the board still matches what the dialog shows. Other actions open a short review dialog first. Used confirmation ids are kept for 30 days.
+
 ## Known limits (honest list)
 
 1. **Credentials + network.** Pi needs your provider key and network. Whatever is readable inside the cage (including `models.json` with the key) could be sent out by a malicious or manipulated agent. The cage reduces *what* is readable; it does not prevent exfiltration of that.
 2. **Git metadata.** The full history and all branches of a registered repository are readable. The shared object store is writable (for commits), so a hostile agent could add or corrupt objects. Remote URLs with embedded credentials would be readable; the start preview warns if it finds any.
 3. **Worktree contents are agent-controlled.** Anything you later *run* from the worktree (Makefiles, scripts, tests) runs as you, outside the cage. Review before executing. Host-side git calls by AgentBoard disable hooks and fsmonitor; your own manual git calls do not.
 4. `extensions.worktreeConfig`: if a repo enables it, the agent can write per-worktree git config that affects git commands *you* run there. The preview warns.
-5. **Same Unix user.** Actor checks and TTY confirmations prevent instructed or accidental misuse, not a hostile local process running as you.
+5. **Same Unix user.** GUI and terminal confirmations prevent instructed or accidental misuse through ordinary interfaces, not a hostile local process running as you with access to the database or terminal.
 6. **Uncaged runs and the runner itself** are outside the cage by definition.
 7. Terminal injection (TIOCSTI) is disabled by the kernel here (`dev.tty.legacy_tiocsti=0`); `doctor` warns if that changes. AgentBoard does not use `--new-session` because it would break interactive terminal handling.
 8. No automatic secret detection is promised. Reports and events are stored as written by the agent (size- and schema-checked).
 
 ## Hermes
 
-The Hermes skill is a behaviour description. The board enforces its rules independently: Hermes (declared actor `hermes`) cannot approve completion, decide, force transitions, start uncaged, or start caged runs without a user approval or the standing permission.
+The Hermes skill is a behaviour description, not a security mechanism. Hermes can open decisions, send run reports and request starts; privileged actions need a human confirmation.

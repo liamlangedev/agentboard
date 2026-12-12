@@ -759,7 +759,7 @@ impl App {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Start Pi on this task now (caged, defaults). Branch/model: task page > More").clicked() {
+                    if link_btn(ui, &it(I_PLAY, "Pi")).on_hover_text("Preview the start and permissions before confirming").clicked() {
                         self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
@@ -1029,14 +1029,8 @@ impl App {
                     };
                     row(ui, "Cage required", self.cfg.cage.required, true);
                     row(ui, "Network inside the cage", self.cfg.cage.network, false);
-                    row(ui, "Agents may start runs without asking", self.cfg.permissions.allow_noninteractive_start, false);
                 });
-                ui.add_space(3.0);
-                let mut on = self.cfg.permissions.allow_noninteractive_start;
-                if ui.checkbox(&mut on, "Let Hermes start caged Pi runs without asking me").changed() {
-                    self.acts.push(Action::SetStandingStart(on));
-                }
-                ui.label(dim("Off: every start needs your OK in this window. On: Hermes starts runs of well-defined tasks on his own, still isolated (cage). Uncaged starts always need you. Merging and 'done' always need you."));
+                ui.label(dim("Every run start requires your confirmation."));
             });
             ui.add_space(4.0);
             if let Some(checks) = &self.doctor {

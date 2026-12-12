@@ -3,11 +3,12 @@
 //!
 //! Rules enforced here (and therefore for GUI and CLI alike):
 //! - one possibly-live run per task (DB unique index + checks);
-//! - a run needs explicit confirmation (human) or a standing permission;
+//! - every run needs explicit human confirmation of its preview;
 //! - cage is fail-closed: if required and anything about it fails, Pi is not started;
-//! - uncaged starts only by a human, with explicit confirmation, flagged forever;
+//! - uncaged starts need explicit confirmation and are flagged forever;
 //! - no automatic restarts, no automatic cleanup of worktrees/branches.
 
+use crate::authority::HumanConfirmation;
 use crate::board::{log_event, row_run, Board};
 use crate::cage::{self, CagePlan, GitMounts, PlanInput};
 use crate::config::Config;
@@ -30,9 +31,6 @@ pub struct StartOpts {
     pub base_ref: Option<String>,
     /// Start WITHOUT cage (human + explicit confirmation only).
     pub uncaged: bool,
-    /// A human has seen the preview (permissions + warnings) and confirmed.
-    /// Only honored for human actors.
-    pub confirmed: bool,
     pub extra_ro: Vec<PathBuf>,
     pub extra_rw: Vec<PathBuf>,
     pub model: Option<String>,
@@ -256,25 +254,10 @@ impl Board {
     }
 
     /// Start a run. See module docs for the rules.
-    pub fn start_run(&self, actor: &Actor, task_id: &str, opts: &StartOpts) -> AbResult<Run> {
-        // ---- authorization
-        let human = actor.is_user();
-        if opts.uncaged {
-            if !human || !opts.confirmed {
-                return Err(AbError::ApprovalRequired("an uncaged start needs explicit confirmation by the user (it is never done silently)".into()));
-            }
-        } else if !(human && opts.confirmed) && !(self.cfg.permissions.allow_noninteractive_start) {
-            return Err(AbError::ApprovalRequired(
-                "starting a run needs the user's approval (confirm in the GUI/terminal) or the standing permission permissions.allow_noninteractive_start=true".into(),
-            ));
+    pub fn start_run(&self, actor: &Actor, task_id: &str, opts: &StartOpts, confirmation: Option<HumanConfirmation>, request_id: Option<&str>) -> AbResult<Run> {
+        if confirmation.is_none() {
+            return Err(AbError::ApprovalRequired("needs human confirmation".into()));
         }
-        if !opts.uncaged && !self.cfg.cage.required {
-            // cage not required but chosen: fine.
-        }
-        if !opts.uncaged && self.cfg.cage.network && !self.cfg.cage.required {
-            // nothing extra
-        }
-        self.install_assets()?;
         let preview = self.start_preview(task_id, opts)?;
         if !preview.blockers.is_empty() {
             return Err(conflict!("cannot start: {}", preview.blockers.join("; ")));
@@ -305,6 +288,17 @@ impl Board {
         let model = preview.model.clone();
         // ---- reserve the run + move the task, atomically
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "run.start", task_id, json!({"opts": opts, "request_id": request_id}))?;
+            if let Some(request_id) = request_id {
+                let n = c.execute(
+                    "UPDATE start_requests SET status='approved', decided_at=?, decided_by=?, run_id=? WHERE id=? AND task_id=? AND status='pending'",
+                    params![ts, actor.label(), run_id, request_id, task_id],
+                )?;
+                if n != 1 {
+                    return Err(conflict!("start request {request_id} is not pending for task {task_id}"));
+                }
+                log_event(c, &actor.label(), Some(&task.project_id), Some(task_id), Some(&run_id), "run.request_approved", "", json!({"request_id": request_id}))?;
+            }
             let n: i64 = c.query_row(
                 &format!("SELECT COUNT(*) FROM runs WHERE task_id=? AND status IN {}", RunStatus::ACTIVE_SQL),
                 [task_id],
@@ -335,7 +329,7 @@ impl Board {
             )
         })?;
         // ---- prepare (any failure after this marks the run failed; nothing is deleted)
-        let prep = self.prepare_run_files(&task, &run_id, &run_dir, &wt, &workdir, &preview, opts);
+        let prep = self.install_assets().and_then(|_| self.prepare_run_files(&task, &run_id, &run_dir, &wt, &workdir, &preview, opts));
         let prep = prep.and_then(|_| {
             if preview.caged {
                 let args = self.cage_args_for(&run_id, &task, &preview.plan)?;
@@ -669,10 +663,7 @@ impl Board {
 
     /// Mark a run as interrupted / unknown by hand. For an apparently live run
     /// this requires `force` and a reason.
-    pub fn mark_run(&self, actor: &Actor, run_id: &str, status: RunStatus, reason: &str, force: bool) -> AbResult<Run> {
-        if !actor.is_user() {
-            return Err(AbError::ApprovalRequired("only the user can manually mark a run".into()));
-        }
+    pub fn mark_run(&self, actor: &Actor, run_id: &str, status: RunStatus, reason: &str, force: bool, confirmation: Option<HumanConfirmation>) -> AbResult<Run> {
         if !matches!(status, RunStatus::Interrupted | RunStatus::Unknown) {
             return Err(invalid!("a run can be marked 'interrupted' or 'unknown' by hand"));
         }
@@ -688,6 +679,7 @@ impl Board {
             return Err(conflict!("the runner process of {run_id} is verifiably alive; stop it with `run stop` or pass --force to mark it interrupted anyway"));
         }
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "run.mark", run_id, json!({"status": status.as_str(), "reason": reason, "force": force}))?;
             c.execute(
                 "UPDATE runs SET status=?, status_note=?, ended_at=CASE WHEN ?='interrupted' THEN COALESCE(ended_at, ?) ELSE ended_at END WHERE id=?",
                 params![status.as_str(), format!("marked by user: {reason}"), status.as_str(), now(), run_id],
@@ -699,14 +691,12 @@ impl Board {
 
     /// Ask the runner to stop Pi (SIGTERM to the runner, which forwards it). The
     /// signal is only sent after verifying the process identity.
-    pub fn stop_run(&self, actor: &Actor, run_id: &str) -> AbResult<String> {
-        if !actor.is_user() {
-            return Err(AbError::ApprovalRequired("only the user can stop a run".into()));
-        }
+    pub fn stop_run(&self, actor: &Actor, run_id: &str, confirmation: Option<HumanConfirmation>) -> AbResult<String> {
         let run = self.get_run(run_id)?;
         if !run.status.is_active() {
             return Err(conflict!("run {run_id} is {}; nothing to stop", run.status));
         }
+        with_tx(&self.conn, |c| self.consume_confirmation(c, confirmation, "run.stop", run_id, json!({})))?;
         match procinfo::liveness(run.boot_id.as_deref(), run.runner_pid, run.runner_starttime) {
             Liveness::Alive => {
                 let pid = run.runner_pid.unwrap() as i32;
@@ -729,14 +719,12 @@ impl Board {
     }
 
     /// Kill the (dead-pane) tmux session of an ended run. Explicit user action.
-    pub fn close_session(&self, actor: &Actor, run_id: &str) -> AbResult<()> {
-        if !actor.is_user() {
-            return Err(AbError::ApprovalRequired("only the user can close sessions".into()));
-        }
+    pub fn close_session(&self, _actor: &Actor, run_id: &str, confirmation: Option<HumanConfirmation>) -> AbResult<()> {
         let run = self.get_run(run_id)?;
         if run.status.is_active() {
             return Err(conflict!("run {run_id} is {}; stop it first", run.status));
         }
+        with_tx(&self.conn, |c| self.consume_confirmation(c, confirmation, "run.close_session", run_id, json!({})))?;
         if tmux::has_session(&self.cfg, &run.tmux_session) {
             tmux::kill_session(&self.cfg, &run.tmux_session)?;
         }

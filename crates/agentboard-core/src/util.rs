@@ -8,6 +8,11 @@ pub fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// Timestamp `days` days in the past, in the same sortable format as `now()`.
+pub fn days_ago(days: i64) -> String {
+    (Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 /// Human friendly relative time ("3m ago") for an RFC 3339 timestamp.
 pub fn ago(ts: &str) -> String {
     match chrono::DateTime::parse_from_rfc3339(ts) {

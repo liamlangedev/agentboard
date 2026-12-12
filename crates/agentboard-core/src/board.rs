@@ -2,6 +2,7 @@
 //! audit/event log. GUI, CLI and runner all go through this type, so the rules
 //! live in exactly one place.
 
+use crate::authority::HumanConfirmation;
 use crate::config::Config;
 use crate::db::{self, with_tx};
 use crate::error::{AbError, AbResult};
@@ -76,7 +77,7 @@ pub struct ProjectUpdate {
 #[derive(Clone, Debug, Default)]
 pub struct MoveOpts {
     pub reason: Option<String>,
-    /// Allow a non-standard transition. Requires a human actor and a reason.
+    /// Allow a non-standard transition. Requires human confirmation and a reason.
     pub force: bool,
     pub expected_version: Option<i64>,
 }
@@ -463,6 +464,7 @@ impl Board {
 
     // --------------------------------------------------------------- decisions
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_decision(
         &self,
         actor: &Actor,
@@ -471,6 +473,7 @@ impl Board {
         title: &str,
         body: &str,
         outcome: Option<&str>,
+        confirmation: Option<HumanConfirmation>,
     ) -> AbResult<Decision> {
         self.get_project(project_id)?;
         if let Some(t) = task_id {
@@ -491,6 +494,9 @@ impl Board {
             None => ("open", None, None),
         };
         with_tx(&self.conn, |c| {
+            if outcome.is_some() {
+                self.consume_confirmation(c, confirmation, "decision.add", project_id, json!({"task_id": task_id, "title": title, "body": body, "outcome": outcome}))?;
+            }
             c.execute(
                 "INSERT INTO decisions (id,project_id,task_id,title,body,status,outcome,created_by,created_at,decided_at,decided_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 params![id, project_id, task_id, title.trim(), body, status, outcome.unwrap_or(""), actor.label(), ts, decided_at, decided_by],
@@ -508,21 +514,15 @@ impl Board {
             .ok_or_else(|| AbError::NotFound(format!("decision {id}")))
     }
 
-    /// Record the outcome of an open decision. Decisions are the user's: only a
-    /// human actor may decide them.
-    pub fn decide(&self, actor: &Actor, id: &str, outcome: &str) -> AbResult<Decision> {
-        if !actor.is_user() {
-            return Err(AbError::ApprovalRequired(format!(
-                "decisions are taken by the user; {} may only propose them",
-                actor.label()
-            )));
-        }
+    /// Record the outcome of an open decision with human confirmation.
+    pub fn decide(&self, actor: &Actor, id: &str, outcome: &str, confirmation: Option<HumanConfirmation>) -> AbResult<Decision> {
         let d = self.get_decision(id)?;
         if outcome.trim().is_empty() {
             return Err(invalid!("outcome must not be empty"));
         }
         check_text("outcome", outcome, MAX_TEXT)?;
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "decision.decide", id, json!({"outcome": outcome}))?;
             c.execute(
                 "UPDATE decisions SET status='decided', outcome=?, decided_at=?, decided_by=? WHERE id=?",
                 params![outcome, now(), actor.label(), id],
@@ -532,12 +532,10 @@ impl Board {
         self.get_decision(id)
     }
 
-    pub fn supersede_decision(&self, actor: &Actor, id: &str, note: &str) -> AbResult<Decision> {
-        if !actor.is_user() {
-            return Err(AbError::ApprovalRequired("only the user may supersede decisions".into()));
-        }
+    pub fn supersede_decision(&self, actor: &Actor, id: &str, note: &str, confirmation: Option<HumanConfirmation>) -> AbResult<Decision> {
         let d = self.get_decision(id)?;
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "decision.supersede", id, json!({"note": note}))?;
             c.execute("UPDATE decisions SET status='superseded' WHERE id=?", [id])?;
             log_event(c, &actor.label(), Some(&d.project_id), d.task_id.as_deref(), None, "decision.superseded", &d.title, json!({"decision_id": id, "note": note}))
         })?;
@@ -824,7 +822,7 @@ impl Board {
     /// Generic status transition (all callers: GUI buttons, CLI `task move`,
     /// run start, review request). Enforces the transition table; `done` only via
     /// `approve_done`.
-    pub fn move_task(&self, actor: &Actor, id: &str, to: TaskStatus, opts: &MoveOpts) -> AbResult<MoveOutcome> {
+    pub fn move_task(&self, actor: &Actor, id: &str, to: TaskStatus, opts: &MoveOpts, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
         let t = self.get_task(id)?;
         let from = t.status;
         if let Some(v) = opts.expected_version {
@@ -841,9 +839,6 @@ impl Board {
             ));
         }
         let reason = opts.reason.clone().unwrap_or_default();
-        if opts.force && !actor.is_user() {
-            return Err(AbError::ApprovalRequired(format!("overrides (--force) are user decisions; {} cannot force anything", actor.label())));
-        }
         let mut warnings = vec![];
         if to == TaskStatus::Ready {
             let missing = missing_for_ready(&t.description, &t.goal, &t.acceptance_criteria);
@@ -866,9 +861,6 @@ impl Board {
                 return Err(conflict!(
                     "transition {from} -> {to} is not a standard transition; it needs an explicit user override with a reason (--force --reason ...)"
                 ));
-            }
-            if !actor.is_user() {
-                return Err(AbError::ApprovalRequired(format!("non-standard transitions are user decisions; {} cannot force them", actor.label())));
             }
             if reason.trim().is_empty() {
                 return Err(invalid!("a forced transition needs a documented reason"));
@@ -905,6 +897,9 @@ impl Board {
         let blocked_reason = if to == TaskStatus::Blocked { reason.clone() } else { String::new() };
         let ts = now();
         with_tx(&self.conn, |c| {
+            if opts.force {
+                self.consume_confirmation(c, confirmation, "task.move", id, json!({"to": to.as_str(), "reason": opts.reason, "force": opts.force, "expected_version": opts.expected_version}))?;
+            }
             let n = c.execute(
                 "UPDATE tasks SET status=?, blocked_reason=?, status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND version=? AND status=?",
                 params![to.as_str(), blocked_reason, ts, ts, id, t.version, from.as_str()],
@@ -933,13 +928,7 @@ impl Board {
 
     /// Explicit user approval: review -> done. Open evidence issues must be
     /// acknowledged explicitly; the acknowledgement is recorded in the history.
-    pub fn approve_done(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool) -> AbResult<MoveOutcome> {
-        if !actor.is_user() {
-            return Err(AbError::ApprovalRequired(format!(
-                "only the user can approve completion; {} may request a review instead",
-                actor.label()
-            )));
-        }
+    pub fn approve_done(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
         let t = self.get_task(id)?;
         if t.status != TaskStatus::Review {
             return Err(conflict!("task {id} is {}, not in review. Request a review first.", t.status));
@@ -957,6 +946,7 @@ impl Board {
         let integration = crate::review::integration_note(self, &t);
         let ts = now();
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "task.approve_done", id, json!({"note": note, "acknowledge_open_issues": acknowledge_open_issues}))?;
             let n = c.execute(
                 "UPDATE tasks SET status='done', blocked_reason='', status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND version=? AND status='review'",
                 params![ts, ts, id, t.version],
@@ -1075,13 +1065,15 @@ impl Board {
     }
 
     /// Store a report written by the user (e.g. for tasks done without an agent).
-    pub fn submit_user_report(&self, actor: &Actor, task_id: &str, body: &ReportBody) -> AbResult<Report> {
+    pub fn submit_user_report(&self, actor: &Actor, task_id: &str, body: &ReportBody, confirmation: Option<HumanConfirmation>) -> AbResult<Report> {
         let t = self.get_task(task_id)?;
         crate::reports::validate_body(body)?;
         let id = new_id(IdKind::Report);
+        let details = json!({"body": body});
         let mut body = body.clone();
         body.timestamp.get_or_insert_with(now);
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "report.submit", task_id, details)?;
             c.execute(
                 "INSERT INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body) VALUES (?,NULL,?,'user',NULL,?,1,NULL,?,?)",
                 params![id, task_id, now(), body.report_type.as_str(), serde_json::to_string(&body)?],
@@ -1173,16 +1165,22 @@ impl Board {
         Ok(v)
     }
 
-    pub fn close_start_request(&self, actor: &Actor, id: &str, status: &str, run_id: Option<&str>, note: &str) -> AbResult<()> {
+    pub fn close_start_request(&self, actor: &Actor, id: &str, status: &str, run_id: Option<&str>, note: &str, confirmation: Option<HumanConfirmation>) -> AbResult<()> {
         if !matches!(status, "approved" | "rejected" | "cancelled") {
             return Err(invalid!("invalid request status {status}"));
         }
-        if status != "cancelled" && !actor.is_user() {
-            return Err(AbError::ApprovalRequired("only the user approves or rejects start requests".into()));
+        if status == "approved" {
+            return Err(invalid!("start requests are approved only by starting the run atomically"));
+        }
+        if status == "cancelled" && run_id.is_some() {
+            return Err(invalid!("cancelling a request cannot attach a run"));
         }
         let r = self.get_start_request(id)?;
         let t = self.get_task(&r.task_id)?;
         with_tx(&self.conn, |c| {
+            if status == "rejected" {
+                self.consume_confirmation(c, confirmation, "request.close", id, json!({"status": status, "run_id": run_id, "note": note}))?;
+            }
             let n = c.execute(
                 "UPDATE start_requests SET status=?, decided_at=?, decided_by=?, run_id=?, note=CASE WHEN ?='' THEN note ELSE ? END WHERE id=? AND status='pending'",
                 params![status, now(), actor.label(), run_id, note, note, id],

@@ -3,6 +3,8 @@
 
 mod app;
 mod dialogs;
+#[cfg(test)]
+mod gui_tests;
 mod state;
 mod taskview;
 mod theme;
@@ -79,7 +81,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>|start:<task>|confirm-start:<task>|confirm-stop:<run>|confirm-approve:<task>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -90,6 +92,15 @@ impl App {
                     "agents" => self.acts.push(Action::Go(View::Agents)),
                     "settings" => self.acts.push(Action::Go(View::Settings)),
                     "projects" => {}
+                    // Display only: these open a dialog for a screenshot. Nothing can be confirmed from here.
+                    s if s.starts_with("start:") => self.acts.push(Action::PrepareStart { task_id: s[6..].to_string(), request: None }),
+                    s if s.starts_with("confirm-start:") => self.acts.push(Action::PrepareStart { task_id: s[14..].to_string(), request: None }),
+                    s if s.starts_with("confirm-stop:") => self.acts.push(Action::StopRun(s[13..].to_string())),
+                    s if s.starts_with("confirm-approve:") => {
+                        let id = s[16..].to_string();
+                        let issues = self.board.get_task(&id).and_then(|t| self.board.evidence_issues(&t)).unwrap_or_default();
+                        self.dialog = Some(Dialog::Approve { task_id: id, note: String::new(), ack: true, issues, integration: None });
+                    }
                     s if s.starts_with("task:") => self.acts.push(Action::OpenTask(s[5..].to_string())),
                     s if s.starts_with("board:") => self.acts.push(Action::OpenProject(s[6..].to_string())),
                     s if s.starts_with("overview:") => {
@@ -100,33 +111,9 @@ impl App {
                 }
             }
         }
-        if frames == 6 {
-            // Test aid: AGENTBOARD_GUI_SCRIPT="move <task> <status>; newtask <project> <title...>"
-            // runs actions through the same code paths as the buttons/dialogs.
-            if let Ok(script) = std::env::var("AGENTBOARD_GUI_SCRIPT") {
-                for cmd in script.split(';').map(|c| c.trim()).filter(|c| !c.is_empty()) {
-                    let parts: Vec<&str> = cmd.splitn(3, ' ').collect();
-                    match parts.as_slice() {
-                        ["move", id, st] => {
-                            if let Ok(to) = agentboard_core::model::TaskStatus::parse(st) {
-                                self.card_move(id, to);
-                            }
-                        }
-                        ["newtask", p, title] => {
-                            let d = Dialog::NewTask { project: p.to_string(), f: TaskForm { title: title.to_string(), ..Default::default() } };
-                            self.commit_dialog(d);
-                        }
-                        ["page", lane, n] => {
-                            if let (Ok(st), Ok(n)) = (agentboard_core::model::TaskStatus::parse(lane), n.parse::<usize>()) {
-                                self.lane_page.insert(st.as_str(), n);
-                            }
-                        }
-                        ["help"] => self.dialog = Some(Dialog::Help),
-                        ["start", id] => self.acts.push(Action::PrepareStart { task_id: id.to_string(), request: None }),
-                        ["newtaskdialog", p] => self.dialog = Some(Dialog::NewTask { project: p.to_string(), f: TaskForm::default() }),
-                        _ => eprintln!("unknown script command: {cmd}"),
-                    }
-                }
+        if frames == 8 && std::env::var("AGENTBOARD_GUI_VIEW").map(|v| v.starts_with("confirm-")).unwrap_or(false) {
+            if let Some(d) = self.dialog.take() {
+                if matches!(d, Dialog::Confirm { .. }) { self.dialog = Some(d) } else { self.stage_action(d) }
             }
         }
         let Some(path) = shot_path else { return };

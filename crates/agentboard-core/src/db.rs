@@ -163,9 +163,13 @@ const MIGRATIONS: &[&str] = &[
     UPDATE tasks SET position = (
         SELECT COUNT(*) FROM tasks t2
         WHERE t2.project_id = tasks.project_id
-          AND (t2.created_at < tasks.created_at OR (t2.created_at = tasks.created_at AND t2.id <= tasks.id))
+          AND (t2.created_at < tasks.created_at OR (t2.created_at = tasks.created_at AND t2.rowid <= tasks.rowid))
     );
     CREATE INDEX tasks_order ON tasks(project_id, position);
+    "#,
+    // v3: consumed preview nonces make confirmation single-use across processes.
+    r#"
+    CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL);
     "#,
 ];
 

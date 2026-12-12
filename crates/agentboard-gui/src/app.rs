@@ -6,6 +6,8 @@ use agentboard_core::review::{Overlap, ReviewInfo};
 use agentboard_core::runs::{StartOpts, StartPreview};
 use agentboard_core::terminal::OpenOutcome;
 use agentboard_core::{AbError, AbResult, Board, Config};
+use agentboard_core::authority::{ConfirmationPreview, HumanConfirmation};
+use serde_json::json;
 use eframe::egui;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -51,6 +53,7 @@ pub enum Dialog {
     StartRun {
         task_id: String,
         preview: Result<StartPreview, String>,
+        opts: StartOpts,
         base: String,
         model: String,
         uncaged: bool,
@@ -67,6 +70,10 @@ pub enum Dialog {
     AddDep { task_id: String, choices: Vec<(String, String)>, chosen: usize },
     MarkRun { run_id: String, status: RunStatus, reason: String, force: bool },
     SubmitReport { task_id: String, rtype: usize, summary: String, tests: String, open_items: String },
+    StopRun { run_id: String },
+    CloseSession { run_id: String },
+    RejectRequest { request_id: String },
+    Confirm { preview: ConfirmationPreview, action: Box<Dialog> },
     EditProject { id: String, version: i64, name: String, desc: String, goal: String, arch: String },
     Diff { run_id: String },
     Help,
@@ -120,7 +127,6 @@ pub fn width_class(ctx: &egui::Context) -> Width {
 
 pub enum Action {
     Hermes(agentboard_core::hermes::HermesMode),
-    SetStandingStart(bool),
     Refresh,
     OpenProject(String),
     OpenTask(String),
@@ -131,7 +137,7 @@ pub enum Action {
     StopRun(String),
     CloseSession(String),
     PrepareStart { task_id: String, request: Option<String> },
-    /// Start Pi right away with the defaults (caged, default branch and model, terminal opens).
+    /// Open the default start preview.
     QuickStart(String),
     RejectRequest(String),
     PrepareApprove(String),
@@ -148,15 +154,54 @@ pub enum Action {
 fn kind_of(e: &AbError) -> &'static str {
     e.kind()
 }
+fn report_body(rtype: usize, summary: &str, tests: &str, open_items: &str) -> AbResult<ReportBody> {
+    let mut entries = vec![];
+    for line in tests.lines().filter(|l| !l.trim().is_empty()) {
+        let (description, result) = line.rsplit_once("::").ok_or_else(|| {
+            AbError::Invalid(format!("test line '{line}': use 'description::passed|failed|not_run|unknown'"))
+        })?;
+        entries.push(TestEntry {
+            command_or_description: description.trim().to_string(),
+            result: TestResult::parse(result.trim())?,
+            evidence_reference: None,
+        });
+    }
+    Ok(ReportBody {
+        report_type: ReportType::ALL[rtype],
+        summary: summary.to_string(),
+        changes: vec![],
+        open_items: open_items.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect(),
+        decisions_needed: vec![],
+        tests: entries,
+        risks: vec![],
+        architecture_impact: "unknown".into(),
+        timestamp: None,
+    })
+}
+
+pub fn start_opts(opts: &StartOpts, base: &str, model: &str, uncaged: bool, open_terminal: bool) -> StartOpts {
+    let mut opts = opts.clone();
+    opts.base_ref = if base.trim().is_empty() { None } else { Some(base.trim().to_string()) };
+    opts.uncaged = uncaged;
+    opts.model = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+    opts.open_terminal = open_terminal;
+    opts
+}
+
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, board: Board) -> App {
+        App::with_ctx(cc.egui_ctx.clone(), board)
+    }
+
+    /// Build the app on any egui context (the window's, or a headless one in tests).
+    pub fn with_ctx(ctx: egui::Context, board: Board) -> App {
         let cfg = board.cfg.clone();
-        theme::apply(&cc.egui_ctx);
+        theme::apply(&ctx);
         let mut app = App {
             board,
             cfg,
-            ctx: cc.egui_ctx.clone(),
+            ctx,
             view: View::Projects,
             project_id: None,
             task_id: None,
@@ -253,10 +298,6 @@ impl App {
         }
     }
 
-    pub fn any_active_runs(&self) -> bool {
-        self.summaries.iter().any(|s| s.n_active_runs > 0)
-    }
-
     /// Called once per frame: cheap change detection, periodic reconcile, job results.
     pub fn tick(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.jobs.rx.try_recv() {
@@ -331,21 +372,79 @@ impl App {
         Actor::user("gui")
     }
 
+    pub fn stage_confirmation(&mut self, mut action: Dialog) -> AbResult<bool> {
+        if let Dialog::StartRun { opts, base, model, uncaged, open_terminal, .. } = &mut action {
+            *opts = start_opts(opts, base, model, *uncaged, *open_terminal);
+        }
+        let (kind, target, details) = match &action {
+            Dialog::StartRun { task_id, opts, request, .. } =>
+                ("run.start", task_id.as_str(), json!({"opts": opts, "request_id": request})),
+            Dialog::Approve { task_id, note, ack, issues, .. } => {
+                let task = self.board.get_task(task_id)?;
+                if self.board.evidence_issues(&task)? != *issues {
+                    return Err(AbError::Conflict("Evidence issues changed; reopen the approval and review them again".into()));
+                }
+                ("task.approve_done", task_id.as_str(), json!({"note": note, "acknowledge_open_issues": ack}))
+            }
+            Dialog::Override { task_id, to, reason } =>
+                ("task.move", task_id.as_str(), json!({"to": to.as_str(), "reason": reason, "force": true, "expected_version": null})),
+            Dialog::Decide { id, outcome, .. } =>
+                ("decision.decide", id.as_str(), json!({"outcome": outcome})),
+            Dialog::MarkRun { run_id, status, reason, force } =>
+                ("run.mark", run_id.as_str(), json!({"status": status.as_str(), "reason": reason, "force": force})),
+            Dialog::SubmitReport { task_id, rtype, summary, tests, open_items } =>
+                ("report.submit", task_id.as_str(), json!({"body": report_body(*rtype, summary, tests, open_items)?})),
+            Dialog::StopRun { run_id } => ("run.stop", run_id.as_str(), json!({})),
+            Dialog::CloseSession { run_id } => ("run.close_session", run_id.as_str(), json!({})),
+            Dialog::RejectRequest { request_id } =>
+                ("request.close", request_id.as_str(), json!({"status": "rejected", "run_id": null, "note": "rejected in GUI"})),
+            _ => return Ok(false),
+        };
+        let preview = self.board.confirmation_preview(kind, target, details)?;
+        self.dialog = Some(Dialog::Confirm { preview, action: Box::new(action) });
+        Ok(true)
+    }
+
+    /// Start and completion dialogs already show everything the user needs, so their
+    /// button is the confirmation. It only counts if the board still matches what is
+    /// on screen; otherwise the dialog refreshes and the user looks again.
+    pub fn confirm_shown_state(&mut self, d: &Dialog) -> AbResult<Option<HumanConfirmation>> {
+        match d {
+            Dialog::StartRun { task_id, preview, opts, base, model, uncaged, open_terminal, request, .. } => {
+                let opts = start_opts(opts, base, model, *uncaged, *open_terminal);
+                let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
+                let now = self.board.start_preview(task_id, &opts)?;
+                if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
+                    return Err(AbError::Conflict("The start preview changed since it was shown; check it again and confirm".into()));
+                }
+                let p = self.board.confirmation_preview("run.start", task_id, json!({"opts": opts, "request_id": request}))?;
+                Ok(Some(p.confirm_gui()))
+            }
+            Dialog::Approve { task_id, note, ack, issues, .. } => {
+                let task = self.board.get_task(task_id)?;
+                if self.board.evidence_issues(&task)? != *issues {
+                    return Err(AbError::Conflict("Evidence issues changed; reopen the approval and review them again".into()));
+                }
+                let p = self.board.confirmation_preview("task.approve_done", task_id, json!({"note": note, "acknowledge_open_issues": ack}))?;
+                Ok(Some(p.confirm_gui()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn stage_action(&mut self, action: Dialog) {
+        if let Err(e) = self.stage_confirmation(action) {
+            self.fail(&e);
+        }
+    }
+
+
     pub fn apply(&mut self, a: Action) {
         match a {
             Action::Hermes(mode) => {
                 let r = agentboard_core::hermes::launch(&self.board, &mode);
                 if let Some(m) = self.result(r) {
                     self.ok(m);
-                }
-            }
-            Action::SetStandingStart(on) => {
-                let mut cfg = self.board.cfg.clone();
-                let r = cfg.set_allow_noninteractive_start(on);
-                if self.result(r).is_some() {
-                    self.board.cfg = cfg.clone();
-                    self.cfg = cfg;
-                    self.ok(if on { "Agents may now start CAGED Pi runs without asking you." } else { "Agents need your approval for every Pi start again." });
                 }
             }
             Action::Refresh => {
@@ -371,7 +470,7 @@ impl App {
                 self.refresh();
             }
             Action::MoveTask { id, to } => {
-                let r = self.board.move_task(&self.actor(), &id, to, &MoveOpts::default());
+                let r = self.board.move_task(&self.actor(), &id, to, &MoveOpts::default(), None);
                 if let Some(o) = self.result(r) {
                     let w = if o.warnings.is_empty() { String::new() } else { format!("\nGaps: {}", o.warnings.join("; ")) };
                     self.ok(format!("Moved to {}{w}", o.task.status.label()));
@@ -393,58 +492,40 @@ impl App {
                     });
                 }
             }
-            Action::StopRun(run) => {
-                let r = self.board.stop_run(&self.actor(), &run);
-                if let Some(m) = self.result(r) {
-                    self.ok(m);
-                    self.refresh();
-                }
-            }
-            Action::CloseSession(run) => {
-                let r = self.board.close_session(&self.actor(), &run);
-                if self.result(r).is_some() {
-                    self.ok("Closed the tmux session of this run.");
-                }
-            }
+            Action::StopRun(run) => self.stage_action(Dialog::StopRun { run_id: run }),
+            Action::CloseSession(run) => self.stage_action(Dialog::CloseSession { run_id: run }),
             Action::PrepareStart { task_id, request } => {
                 let mut opts = StartOpts::default();
                 let mut base = String::new();
                 let mut model = String::new();
                 if let Some(rid) = &request {
-                    if let Ok(req) = self.board.get_start_request(rid) {
-                        if let Ok(o) = serde_json::from_value::<StartOpts>(req.options.clone()) {
-                            base = o.base_ref.clone().unwrap_or_default();
-                            model = o.model.clone().unwrap_or_default();
-                            opts = o;
-                        }
-                    }
+                    let r = self.board.get_start_request(rid).and_then(|req| {
+                        serde_json::from_value::<StartOpts>(req.options)
+                            .map_err(|e| AbError::Invalid(format!("invalid start request options: {e}")))
+                    });
+                    let Some(o) = self.result(r) else { return };
+                    base = o.base_ref.clone().unwrap_or_default();
+                    model = o.model.clone().unwrap_or_default();
+                    opts = o;
+                } else {
+                    opts.open_terminal = true;
                 }
                 let preview = self.board.start_preview(&task_id, &opts).map_err(|e| e.to_string());
                 self.dialog = Some(Dialog::StartRun {
                     task_id,
                     preview,
+                    opts: opts.clone(),
                     base,
                     model,
                     uncaged: opts.uncaged,
                     uncaged_text: String::new(),
-                    open_terminal: true,
+                    open_terminal: opts.open_terminal,
                     request,
                     show_mounts: false,
                 });
             }
-            Action::QuickStart(task_id) => {
-                let opts = StartOpts::default();
-                let preview = self.board.start_preview(&task_id, &opts).map_err(|e| e.to_string());
-                let d = Dialog::StartRun { task_id, preview, base: String::new(), model: String::new(), uncaged: false, uncaged_text: String::new(), open_terminal: true, request: None, show_mounts: false };
-                self.commit_dialog(d);
-            }
-            Action::RejectRequest(id) => {
-                let r = self.board.close_start_request(&self.actor(), &id, "rejected", None, "rejected in GUI");
-                if self.result(r).is_some() {
-                    self.ok("Start request rejected.");
-                    self.refresh();
-                }
-            }
+            Action::QuickStart(task_id) => self.apply(Action::PrepareStart { task_id, request: None }),
+            Action::RejectRequest(id) => self.stage_action(Dialog::RejectRequest { request_id: id }),
             Action::PrepareApprove(task_id) => {
                 match self.board.get_task(&task_id).and_then(|t| Ok((self.board.evidence_issues(&t)?, agentboard_core::review::integration_note(&self.board, &t)))) {
                     Ok((issues, integration)) => self.dialog = Some(Dialog::Approve { task_id, note: String::new(), ack: false, issues, integration }),
@@ -452,7 +533,7 @@ impl App {
                 }
             }
             Action::RequestReview(id) => {
-                let r = self.board.move_task(&self.actor(), &id, TaskStatus::Review, &MoveOpts::default());
+                let r = self.board.move_task(&self.actor(), &id, TaskStatus::Review, &MoveOpts::default(), None);
                 match r {
                     Ok(o) => {
                         self.ok(format!("In review. Gaps shown on the task: {}", if o.warnings.is_empty() { "none recorded".into() } else { o.warnings.join("; ") }));
@@ -501,7 +582,7 @@ impl App {
         }
     }
 
-    pub fn commit_dialog(&mut self, d: Dialog) -> bool {
+    pub fn commit_dialog(&mut self, d: Dialog, confirmation: Option<HumanConfirmation>) -> bool {
         // Returns true when the dialog is finished (successfully); false keeps it open.
         let actor = self.actor();
         match d {
@@ -579,21 +660,9 @@ impl App {
                     return true;
                 }
             }
-            Dialog::StartRun { task_id, base, model, uncaged, open_terminal, request, .. } => {
-                let opts = StartOpts {
-                    base_ref: if base.trim().is_empty() { None } else { Some(base.trim().to_string()) },
-                    uncaged,
-                    confirmed: true,
-                    extra_ro: vec![],
-                    extra_rw: vec![],
-                    model: if model.trim().is_empty() { None } else { Some(model.trim().to_string()) },
-                    open_terminal,
-                };
-                let r = self.board.start_run(&actor, &task_id, &opts);
+            Dialog::StartRun { task_id, open_terminal, request, opts, .. } => {
+                let r = self.board.start_run(&actor, &task_id, &opts, confirmation, request.as_deref());
                 if let Some(run) = self.result(r) {
-                    if let Some(rid) = request {
-                        let _ = self.board.close_start_request(&actor, &rid, "approved", Some(&run.id), "approved in GUI");
-                    }
                     self.ok(format!("Started run {}{}", run.id, if run.caged { " (caged)" } else { " (UNCAGED)" }));
                     self.refresh();
                     if open_terminal {
@@ -610,7 +679,7 @@ impl App {
                     self.fail(&AbError::ApprovalRequired("tick the box to acknowledge the open issues, or cancel and resolve them".into()));
                     return false;
                 }
-                let r = self.board.approve_done(&actor, &task_id, &note, ack);
+                let r = self.board.approve_done(&actor, &task_id, &note, ack, confirmation);
                 if let Some(o) = self.result(r) {
                     self.ok(format!("Task marked done by you. {}", o.warnings.join(" ")));
                     self.refresh();
@@ -618,14 +687,14 @@ impl App {
                 }
             }
             Dialog::Block { task_id, reason } => {
-                let r = self.board.move_task(&actor, &task_id, TaskStatus::Blocked, &MoveOpts { reason: Some(reason), ..Default::default() });
+                let r = self.board.move_task(&actor, &task_id, TaskStatus::Blocked, &MoveOpts { reason: Some(reason), ..Default::default() }, None);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
             Dialog::Override { task_id, to, reason } => {
-                let r = self.board.move_task(&actor, &task_id, to, &MoveOpts { reason: Some(reason), force: true, expected_version: None });
+                let r = self.board.move_task(&actor, &task_id, to, &MoveOpts { reason: Some(reason), force: true, expected_version: None }, confirmation);
                 if let Some(o) = self.result(r) {
                     self.ok(format!("Override recorded in the history. {}", o.warnings.join("; ")));
                     self.refresh();
@@ -633,14 +702,14 @@ impl App {
                 }
             }
             Dialog::NewDecision { project, task, title, body } => {
-                let r = self.board.add_decision(&actor, &project, task.as_deref(), &title, &body, None);
+                let r = self.board.add_decision(&actor, &project, task.as_deref(), &title, &body, None, None);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
             Dialog::Decide { id, outcome, .. } => {
-                let r = self.board.decide(&actor, &id, &outcome);
+                let r = self.board.decide(&actor, &id, &outcome, confirmation);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
@@ -656,46 +725,45 @@ impl App {
                 }
             }
             Dialog::MarkRun { run_id, status, reason, force } => {
-                let r = self.board.mark_run(&actor, &run_id, status, &reason, force);
+                let r = self.board.mark_run(&actor, &run_id, status, &reason, force, confirmation);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
             Dialog::SubmitReport { task_id, rtype, summary, tests, open_items } => {
-                let mut tl = vec![];
-                for line in tests.lines().filter(|l| !l.trim().is_empty()) {
-                    match line.rsplit_once("::") {
-                        Some((d, r)) => match TestResult::parse(r.trim()) {
-                            Ok(res) => tl.push(TestEntry { command_or_description: d.trim().to_string(), result: res, evidence_reference: None }),
-                            Err(e) => {
-                                self.fail(&e);
-                                return false;
-                            }
-                        },
-                        None => {
-                            self.fail(&AbError::Invalid(format!("test line '{line}': use 'description::passed|failed|not_run|unknown'")));
-                            return false;
-                        }
-                    }
-                }
-                let body = ReportBody {
-                    report_type: ReportType::ALL[rtype],
-                    summary,
-                    changes: vec![],
-                    open_items: open_items.lines().filter(|l| !l.trim().is_empty()).map(|s| s.to_string()).collect(),
-                    decisions_needed: vec![],
-                    tests: tl,
-                    risks: vec![],
-                    architecture_impact: "unknown".into(),
-                    timestamp: None,
-                };
-                let r = self.board.submit_user_report(&actor, &task_id, &body);
+                let r = report_body(rtype, &summary, &tests, &open_items);
+                let Some(body) = self.result(r) else { return false };
+                let r = self.board.submit_user_report(&actor, &task_id, &body, confirmation);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
+            Dialog::StopRun { run_id } => {
+                let r = self.board.stop_run(&actor, &run_id, confirmation);
+                if let Some(message) = self.result(r) {
+                    self.ok(message);
+                    self.refresh();
+                    return true;
+                }
+            }
+            Dialog::CloseSession { run_id } => {
+                let r = self.board.close_session(&actor, &run_id, confirmation);
+                if self.result(r).is_some() {
+                    self.ok("Closed the tmux session of this run.");
+                    return true;
+                }
+            }
+            Dialog::RejectRequest { request_id } => {
+                let r = self.board.close_start_request(&actor, &request_id, "rejected", None, "rejected in GUI", confirmation);
+                if self.result(r).is_some() {
+                    self.ok("Start request rejected.");
+                    self.refresh();
+                    return true;
+                }
+            }
+            Dialog::Confirm { .. } => return false,
             Dialog::Diff { .. } | Dialog::Help => return true,
         }
         false

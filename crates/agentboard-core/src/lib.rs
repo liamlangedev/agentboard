@@ -1,6 +1,7 @@
 //! AgentBoard core: the single implementation of board rules, shared by the
 //! GUI, the CLI and the tmux runner.
 
+pub mod authority;
 pub mod board;
 pub mod cage;
 pub mod config;
@@ -25,3 +26,4 @@ pub mod util;
 pub use board::Board;
 pub use config::Config;
 pub use error::{AbError, AbResult};
+pub use authority::{ConfirmationPreview, HumanConfirmation};

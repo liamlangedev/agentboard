@@ -75,7 +75,7 @@ impl App {
                     }
                 }
                 (None, TaskStatus::Ready | TaskStatus::InProgress) => {
-                    if primary(ui, &it(I_PLAY, "Start Pi")).on_hover_text("Starts right away: caged, default branch and model. Options: More").clicked() {
+                    if primary(ui, &it(I_PLAY, "Start Pi")).on_hover_text("Preview the start and permissions before confirming").clicked() {
                         self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }

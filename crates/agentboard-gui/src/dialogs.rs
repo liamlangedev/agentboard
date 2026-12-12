@@ -19,7 +19,11 @@ fn buttons(ui: &mut egui::Ui, ok_label: &str, enabled: bool) -> Outcome {
     let mut out = Outcome::Keep;
     ui.add_space(3.0);
     ui.horizontal(|ui| {
-        if ui.add_enabled(enabled, egui::Button::new(RichText::new(ok_label).strong())).clicked() {
+        let ok = ui.add_enabled(enabled, egui::Button::new(RichText::new(ok_label).strong()));
+        // Where the primary button is this frame; the headless GUI tests click there.
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("dialog_ok"), (ok.rect, enabled)));
+        if ok.clicked() {
             out = Outcome::Commit;
         }
         if ui.button("Cancel (Esc)").clicked() {
@@ -86,6 +90,8 @@ impl App {
             Dialog::AddDep { .. } => "Add dependency",
             Dialog::MarkRun { .. } => "Mark run",
             Dialog::SubmitReport { .. } => "Submit a report",
+            Dialog::Confirm { .. } => "Review and confirm",
+            Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => "Confirm action",
             Dialog::Diff { .. } => "Diff against base",
             Dialog::Help => "How AgentBoard works",
         };
@@ -139,7 +145,7 @@ impl App {
                         task_form(ui, f, &repos, false);
                         outcome = buttons(ui, "Save", !f.title.trim().is_empty());
                     }
-                    Dialog::StartRun { preview, base, model, uncaged, uncaged_text, open_terminal, show_mounts, task_id, request } => {
+                    Dialog::StartRun { preview, opts, base, model, uncaged, uncaged_text, open_terminal, show_mounts, task_id, request } => {
                         let mut refresh = false;
                         match preview {
                             Err(e) => {
@@ -158,9 +164,8 @@ impl App {
                                 };
                                 if p.caged {
                                     ui.label(format!("Pi will work in {where_}."));
-                                    ui.label("It can only see that folder, not your other files or projects. It has internet access (it needs it to talk to the model).");
+                                    ui.label("The cage exposes the mounts and permissions listed in the confirmation preview, including any credentials or extra folders.");
                                     ui.label("It cannot merge, push or mark the task done. You do that, after checking.");
-                                    ui.label("A terminal window opens so you can watch and talk to it.");
                                 } else {
                                     ui.colored_label(RED(), "UNCAGED: Pi gets full access to everything your user can touch.");
                                 }
@@ -198,15 +203,15 @@ impl App {
                                 ui.separator();
                                 ui.horizontal(|ui| {
                                     ui.label("Start from branch (empty = default)");
-                                    if ui.text_edit_singleline(base).lost_focus() {
+                                    if ui.text_edit_singleline(base).changed() {
                                         refresh = true;
                                     }
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Model (empty = Pi default)");
-                                    ui.text_edit_singleline(model);
+                                    if ui.text_edit_singleline(model).changed() { refresh = true; }
                                 });
-                                ui.checkbox(open_terminal, "Open a terminal window after the start");
+                                if ui.checkbox(open_terminal, "Open a terminal window after the start").changed() { refresh = true; }
                                 egui::CollapsingHeader::new(RichText::new("Advanced: start WITHOUT cage").color(RED())).show(ui, |ui| {
                                     ui.colored_label(RED(), "An uncaged Pi can read, change and delete everything your user can, including other projects, credentials and devices. The run is marked UNCAGED everywhere.");
                                     if ui.checkbox(uncaged, "I want to start this run uncaged").changed() {
@@ -223,12 +228,11 @@ impl App {
                             }
                         }
                         if refresh {
-                            let opts = agentboard_core::runs::StartOpts {
-                                base_ref: if base.trim().is_empty() { None } else { Some(base.trim().to_string()) },
-                                uncaged: *uncaged,
-                                model: if model.trim().is_empty() { None } else { Some(model.trim().to_string()) },
-                                ..Default::default()
-                            };
+                            let mut opts = opts.clone();
+                            opts.base_ref = if base.trim().is_empty() { None } else { Some(base.trim().to_string()) };
+                            opts.uncaged = *uncaged;
+                            opts.model = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                            opts.open_terminal = *open_terminal;
                             *preview = self.board.start_preview(task_id, &opts).map_err(|e| e.to_string());
                         }
                     }
@@ -303,6 +307,15 @@ impl App {
                         multiline(ui, "Open items, one per line", open_items, 3);
                         outcome = buttons(ui, "Submit report", !summary.trim().is_empty());
                     }
+                    Dialog::Confirm { preview, .. } => {
+                        for line in preview.summary() {
+                            ui.label(line);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Nothing happens unless you confirm. If the board changes meanwhile, you are asked again.").weak());
+                        outcome = buttons(ui, "Confirm", true);
+                    }
+                    Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => {}
                     Dialog::Diff { run_id } => {
                         match diffs.get(run_id) {
                             None => {
@@ -369,9 +382,43 @@ impl App {
             Outcome::Keep => self.dialog = Some(d),
             Outcome::Cancel => {}
             Outcome::Commit => {
-                let keep = !self.commit_dialog(d.clone());
-                if keep {
-                    self.dialog = Some(d);
+                if let Dialog::Confirm { preview, action } = d {
+                    let confirmation = preview.confirm_gui();
+                    if !self.commit_dialog(*action.clone(), Some(confirmation))
+                        && !matches!(&*action, Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. }) {
+                        self.dialog = Some(*action);
+                    }
+                } else if matches!(d, Dialog::StartRun { .. } | Dialog::Approve { .. }) {
+                    // Approve: the ack checkbox rule is enforced by commit_dialog.
+                    match self.confirm_shown_state(&d) {
+                        Ok(c) => {
+                            if !self.commit_dialog(d.clone(), c) {
+                                self.dialog = Some(d);
+                            }
+                        }
+                        Err(e) => {
+                            self.fail(&e);
+                            // Show the current state again instead of the stale one.
+                            if let Dialog::StartRun { task_id, opts, base, model, uncaged, open_terminal, preview, .. } = &mut d {
+                                let o = crate::app::start_opts(opts, base, model, *uncaged, *open_terminal);
+                                *preview = self.board.start_preview(task_id, &o).map_err(|e| e.to_string());
+                            }
+                            self.dialog = Some(d);
+                        }
+                    }
+                } else {
+                    match self.stage_confirmation(d.clone()) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            if !self.commit_dialog(d.clone(), None) {
+                                self.dialog = Some(d);
+                            }
+                        }
+                        Err(e) => {
+                            self.fail(&e);
+                            self.dialog = Some(d);
+                        }
+                    }
                 }
             }
         }

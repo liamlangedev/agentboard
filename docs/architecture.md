@@ -50,7 +50,7 @@ Run status (technical): `starting, running, waiting_for_user, exited, failed, in
 ## Runs
 
 1. Preview (read-only): status, dependencies, base commit, uncommitted changes in the original checkout (shown, never copied), branch/worktree names, full cage plan, blockers.
-2. Approval: GUI dialog or interactive CLI confirmation. Non-human actors create a **start request** instead, unless the user set `permissions.allow_noninteractive_start = true` (never applies to uncaged runs).
+2. Approval: a human confirmation of the displayed preview, in the GUI or on the controlling terminal (see `security.md`). Non-human actors can only create a **start request**; the user approves it the same way.
 3. Reservation in one transaction (run row `starting` + task `in_progress`).
 4. Worktree `…/worktrees/<project>/<task>/<run>` on new branch `ab/<run>/<task>` from the documented base commit. Existing branches/paths are never reused.
 5. Run dir: `input/brief.md` (task, decisions, rules), curated `pi-agent/settings.json` (no packages/extensions), `output/`, `artifacts/`, `sessions/`.

@@ -114,8 +114,7 @@ impl Default for HermesConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
-    /// Allow `run start --yes` without an interactive confirmation (e.g. by Hermes).
-    /// Only ever applies to caged runs. Uncaged starts always need interactive approval.
+    /// Legacy configuration, retained for loading old files. It grants no authority.
     pub allow_noninteractive_start: bool,
 }
 
@@ -332,25 +331,6 @@ impl Config {
         Ok(d)
     }
 
-    /// Persist one permission flag into the config file (other keys are kept; comments are not).
-    pub fn set_allow_noninteractive_start(&mut self, on: bool) -> AbResult<()> {
-        let path = self.source.clone().unwrap_or_else(default_config_path);
-        let mut table: toml::Table = if path.exists() {
-            std::fs::read_to_string(&path)?.parse().map_err(|e| AbError::Invalid(format!("config {}: {e}", path.display())))?
-        } else {
-            toml::Table::new()
-        };
-        let perms = table.entry("permissions").or_insert_with(|| toml::Value::Table(toml::Table::new()));
-        if let Some(t) = perms.as_table_mut() {
-            t.insert("allow_noninteractive_start".into(), toml::Value::Boolean(on));
-        }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        crate::util::write_atomic(&path, toml::to_string_pretty(&table).map_err(|e| AbError::Other(e.to_string()))?.as_bytes())?;
-        self.permissions.allow_noninteractive_start = on;
-        Ok(())
-    }
 
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()

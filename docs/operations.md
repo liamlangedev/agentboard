@@ -31,7 +31,7 @@ must_be_hidden = ["/home/me/secret-stuff"]
 command = ["alacritty", "--class", "{class},{instance}", "-T", "{title}", "-e"]
 
 [permissions]
-allow_noninteractive_start = false   # true lets Hermes start CAGED runs without asking
+allow_noninteractive_start = false   # legacy, ignored: every start needs a human confirmation
 ```
 
 ## Backup and restore
