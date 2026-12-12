@@ -10,22 +10,20 @@ Every caged run is built from explicit bind mounts only:
 |---|---|---|
 | `/usr` (+ `/bin`, `/lib`, `/lib64`, `/sbin` symlinks) | ro | programs and libraries |
 | selected `/etc` files (resolv.conf, hosts, nsswitch, ssl, ca-certificates, passwd, group, ld.so.cache, alternatives, localtime, gitconfig, mime.types) | ro | DNS, TLS, user names |
-| `/opt/pi`, `/opt/node` | ro | the managed Pi release and its Node.js (Pi runs) |
-| `/opt/omp/omp` | ro | the omp program, exactly the file whose path, sha256 and version the start showed (omp runs) |
+| `/opt/omp/omp` | ro | the omp program, exactly the file whose path, sha256 and version the start showed |
 | the workspace (worktree, registered folder, or empty private dir) at its real path | **rw** | the task's work |
 | git common dir | ro | history, all branches, config, hooks |
-| `objects/`, the run's own `refs/heads/ab/<run>/`, its reflog dir, the worktree's metadata dir | **rw** | so Pi can commit on its own branch |
+| `objects/`, the run's own `refs/heads/ab/<run>/`, its reflog dir, the worktree's metadata dir | **rw** | so the agent can commit on its own branch |
 | `/agentboard/in` | ro | task brief |
-| `/agentboard/out`, `/agentboard/artifacts`, `/agentboard/sessions` | **rw** | reports/events, evidence, Pi session log of this run only |
-| `/agentboard/pi-agent` (+ `models.json` from `~/.pi/agent`, ro) | rw / ro | Pi runs: curated Pi config; **models.json contains your provider API key** |
-| `/agentboard/omp-agent`, `$HOME/.omp/logs` | rw | omp runs: omp's own config.yml (pinned settings only), databases, caches, and its log files, all of this run only. Nothing of your `~/.omp` is mounted. |
-| `/agentboard/cred/token` | ro, **[CREDENTIALS]** | omp runs: one access token of your provider login for this run, deleted when the run ends |
-| `/agentboard/ext/agentboard.ts`, `/agentboard/ext/agentboard-omp.ts` | ro | AgentBoard extension of the harness in use |
+| `/agentboard/out`, `/agentboard/artifacts`, `/agentboard/sessions` | **rw** | reports/events, evidence, the session log of this run only |
+| `/agentboard/omp-agent`, `$HOME/.omp/logs` | rw | omp's own config.yml (pinned settings only), databases, caches, and its log files, all of this run only. Nothing of your `~/.omp` is mounted. |
+| `/agentboard/cred/token` | ro, **[CREDENTIALS]** | one access token of your provider login for this run, deleted when the run ends |
+| `/agentboard/ext/agentboard-omp.ts` | ro | the AgentBoard extension |
 | hardware nodes (`cage.devices = "all"`) | `--dev-bind` | serial, USB, hidraw, i2c, spi, gpio, video and sound nodes that exist at start; see below |
 
 Also: new user/PID/IPC/UTS/cgroup namespaces (`--unshare-all`), network shared (`--share-net`, configurable), private `/tmp`, `$HOME` is an empty tmpfs, a minimal `/dev` of its own (null, zero, random, tty, **its own** `/dev/pts` and `/dev/shm`) plus the hardware nodes below, empty environment plus a fixed allowlist (`--clearenv`), `--die-with-parent`.
 
-Not visible: your home directory contents, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.hermes`, `~/.omp`, `~/.pi/agent` (except the mounted `models.json` for Pi runs), `~/Schreibtisch`, `~/Projekte`, other runs, the board database, the X11 socket, `/run/user`, `/sys`, block devices, the host's `/dev/pts` and `/dev/shm`, `/dev/input`, `/dev/dri`.
+Not visible: your home directory contents, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.hermes`, `~/.omp`, `~/.pi/agent` (Pi is no longer used; still hidden), `~/Schreibtisch`, `~/Projekte`, other runs, the board database, the X11 socket, `/run/user`, `/sys`, block devices, the host's `/dev/pts` and `/dev/shm`, `/dev/input`, `/dev/dri`.
 
 ## Advisory sessions: orchestrator and Challenge
 
@@ -80,8 +78,8 @@ See [acceptance.md](acceptance.md) for full output. Summary:
 - canary file in `$HOME` and a file in `~/Projekte/...` → hidden; DB, `~/.ssh`, `~/.pi/agent`, `~/.hermes`, `~/.config` → hidden;
 - workspace writable, `/usr` read-only;
 - `.git/config`, `.git/hooks/*`, `.git/HEAD`, `packed-refs`, other branches' refs → read-only; `objects/` writable;
-- a commit by Pi inside the cage landed on its own branch; `main` and the original checkout stayed untouched;
-- replacing `bwrap` with a non-isolating fake → preflight failed, Pi not started, task returned to ready;
+- a commit by the agent inside the cage (recorded when Pi was still a worker) landed on its own branch; `main` and the original checkout stayed untouched;
+- replacing `bwrap` with a non-isolating fake → preflight failed, the agent not started, task returned to ready;
 - missing `bwrap` → start refused before anything was created.
 
 Tested for omp 19.4.11 without any model call (`cargo test --workspace`; the tests use a stand-in script, and the installed omp with a scripted provider and a fake login):
@@ -90,7 +88,7 @@ Tested for omp 19.4.11 without any model call (`cargo test --workspace`; the tes
 - a workspace carrying `.omp/extensions/x.ts`, `.omp/hooks/pre/x.ts`, `.mcp.json` and `AGENTS.md` loads none of it (as a control, the same files are all loaded when the restrictions are switched off by hand);
 - a scripted turn through the real omp: reports and lifecycle events arrive, a sub-agent's `agentboard_report` call fails (tool not found), and the provider receives only the scripted requests (without the pinned settings omp sends one extra billed request after every turn, a "composer prediction");
 - devices: existing host nodes (`/dev/ttyS0`, `/dev/bus/usb`, … whatever the machine has) are visible as device nodes with `all`, none is visible with `none`, the cage's `/dev/pts` and `/dev/shm` are its own, no block device is ever visible;
-- a plot is saved (`matplotlib`, PNG) inside Pi and omp cages without setup.
+- a plot is saved (`matplotlib`, PNG) inside the cage without setup.
 
 ## What protects you (there is no confirmation layer)
 
@@ -100,7 +98,7 @@ AgentBoard used to ask for a confirmation (a GUI click or a typed answer on the 
 2. **Agents have no database access and no CLI.** Workers write report and event *files*; the orchestrator talks to a bridge of typed operations; a Challenge has neither. Only the host process reads and writes the board.
 3. **The bridge allowlist.** There is no operation to decide, supersede, start, force, approve, mark done, stop, mark a run, register a path, go uncaged or touch another project; unknown operations and arguments are refused and logged.
 4. **Ideas only.** What the orchestrator creates is `backlog` and cannot be made `ready` or changed in status by it; only you mark a task ready, start runs, decide and complete.
-5. **Actor checks in the core.** The actor `user` (the GUI, and the CLI in a terminal or with `--actor user`) is trusted. Any other actor (`hermes`, `orchestrator`, `agent`, `script`, a Challenge) is refused for deciding (including recording a decision with an outcome), superseding, forcing a transition, approving completion, marking or stopping or closing a run, starting runs, orchestrators and Challenges, approving or rejecting start requests, registering paths and writing a report as the owner. A refusal exits with code 5 and is not a prompt. Start requests remain available to agents; they grant nothing.
+5. **Actor checks in the core.** The actor `user` (the GUI, and the CLI in a terminal or with `--actor user`) is trusted. Any other actor (`orchestrator`, `agent`, `script`, a Challenge) is refused for deciding (including recording a decision with an outcome), superseding, forcing a transition, approving completion, marking or stopping or closing a run, starting runs, orchestrators and Challenges, approving or rejecting start requests, registering paths and writing a report as the owner. A refusal exits with code 5 and is not a prompt. Start requests remain available to agents; they grant nothing.
 6. **Visibility.** Whatever a non-owner actor creates or changes on a task or a decision is marked until you open it: the chip "new from orchestrator" on the board card, in the task view and in `task list` / `task show`, plus one lowest-priority line in "Needs you" (`new from agents: N tasks, M decisions`) that never blocks anything. The change feed ("Since you last looked" on the project board, `agentboard changes`) lists the raw events since you last opened the project, grouped by actor and kind: new and changed tasks, decisions opened, reports received, runs started and ended, messages sent. A resumed orchestrator is told the same delta. Nothing is summarised.
 7. **Data checks that stay.** A review is stale when the selected final report, the state of the work or the evidence issues changed since you looked (`review is stale, look again`), the start preview in the GUI is refused when it changed after it was shown, and the done dialog still lists the open evidence issues and wants them acknowledged. These are consistency checks of what you read, not approvals.
 
@@ -135,10 +133,10 @@ omp can encrypt the logins in its own `agent.db` with a master key kept in the d
 
 What AgentBoard does instead (the least exposed way that works for sessions of several hours): when a run starts, **on the host**, `omp token <provider>` returns the provider's current *access token* (a JWT for `openai-codex`; if less than 12 hours of its life are left, it is refreshed once first, which only changes your own login store). The token is written to `<run>/credentials/token` (directory 0700, file 0600), mounted read-only, read by a launcher into the environment variable the provider's omp reads (`OPENAI_CODEX_OAUTH_TOKEN`; env vars are the lowest-ranked credential source, and the cage has no other). Not exposed: the refresh token, the master key, your other providers' logins, the login database. The token is deleted when the run ends and by `reconcile` after a crash; it is not in the database, the audit log or the run's JSON.
 
-Remaining risk, same class as Pi's `models.json`: the agent (and anything it runs, including sub-agents, shell commands and MCP/hook code it writes itself) can read that token and, with network on, send it out. A stolen access token is valid until it expires (for `openai-codex` the token's own `exp` is read and shown in the runner banner; the lifetime was not measured here) and cannot be refreshed by the thief. `omp login` again or logging out of the provider ends it earlier. A host process of your user can read the token file and `/proc/<omp pid>/environ`, like it can read your omp login store.
+Remaining risk, same class as any provider credential: the agent (and anything it runs, including sub-agents, shell commands and MCP/hook code it writes itself) can read that token and, with network on, send it out. A stolen access token is valid until it expires (for `openai-codex` the token's own `exp` is read and shown in the runner banner; the lifetime was not measured here) and cannot be refreshed by the thief. `omp login` again or logging out of the provider ends it earlier. A host process of your user can read the token file and `/proc/<omp pid>/environ`, like it can read your omp login store.
 
 Unverified without a real model call: that the model request is accepted with an environment-supplied token (verified: omp lists the provider's models as available from it; the request path derives the account id from the token itself).
 
-## Hermes
+## Removed: Hermes and Pi
 
-The Hermes skill is a behaviour description, not a security mechanism. Hermes can create ideas and tasks, open decisions and request starts (everything it creates shows as "new from hermes" until you open it); deciding, starting, forcing, approving and registering paths are refused for its actor.
+Hermes (the former planner CLI client and its skill) and Pi (the former worker program) were removed at the cutover. The orchestrator replaces Hermes; its limits are described above. Cages of old Pi runs are still readable (`cage-inspect`); no Pi process or credential file (`models.json`) is mounted or read any more. Everything a non-owner actor creates shows as "new" (hover: "new from <actor>") until you open it; deciding, starting, forcing, approving and registering paths are refused for every non-owner actor.

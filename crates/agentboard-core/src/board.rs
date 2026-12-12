@@ -26,7 +26,7 @@ enum RegistrationGate {
 }
 
 /// Privileged actions (decide, start, force, approve done, register a path) belong to the actor `user`.
-/// The actor is an audit label supplied by the caller: it keeps Hermes, the orchestrator and agents
+/// The actor is an audit label supplied by the caller: it keeps the orchestrator and agents
 /// honest, it is not protection against another process of the same OS user (see docs/security.md).
 pub(crate) fn require_user(actor: &Actor, what: &str) -> AbResult<()> {
     if actor.is_user() {
@@ -929,7 +929,7 @@ impl Board {
             if !missing.is_empty() {
                 if !opts.force {
                     return Err(conflict!(
-                        "not ready yet - the task is still missing: {}. Edit the task (or let Hermes define it with you); the user can override with a reason.",
+                        "not ready yet - the task is still missing: {}. Edit the task (or discuss it with the orchestrator); the user can override with a reason.",
                         missing.join("; ")
                     ));
                 }

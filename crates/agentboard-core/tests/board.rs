@@ -17,8 +17,8 @@ fn board(dir: &Path) -> Board {
 fn user() -> Actor {
     Actor::user("test")
 }
-fn hermes() -> Actor {
-    Actor { kind: "hermes".into(), via: "cli".into() }
+fn script_actor() -> Actor {
+    Actor { kind: "script".into(), via: "cli".into() }
 }
 
 fn new_task(b: &Board, p: &str, title: &str) -> Task {
@@ -56,7 +56,7 @@ fn standard_transitions_and_guards() {
     // review needs a final report
     assert!(matches!(mv(TaskStatus::Review, false), Err(AbError::Conflict(_))));
     // a declared non-user cannot force, even with a reason
-    let r = b.move_task(&hermes(), &t.id, TaskStatus::Review, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None });
+    let r = b.move_task(&script_actor(), &t.id, TaskStatus::Review, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None });
     assert!(matches!(r, Err(AbError::ApprovalRequired(_))));
     // user override works, needs reason, and is recorded
     assert!(b.move_task(&user(), &t.id, TaskStatus::Review, &MoveOpts { reason: None, force: true, expected_version: None }).is_err());
@@ -91,11 +91,11 @@ fn done_requires_user_review_and_acknowledgement() {
         schema_version: 1,
         proposals: vec![],
     };
-    assert!(matches!(b.submit_user_report(&hermes(), &t.id, &body), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.submit_user_report(&script_actor(), &t.id, &body), Err(AbError::ApprovalRequired(_))));
     b.submit_user_report(&user(), &t.id, &body).unwrap();
     b.move_task(&user(), &t.id, TaskStatus::Review, &MoveOpts::default()).unwrap();
     // a declared actor cannot approve
-    assert!(matches!(b.approve_done(&hermes(), &t.id, "", true), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.approve_done(&script_actor(), &t.id, "", true), Err(AbError::ApprovalRequired(_))));
     // user must acknowledge the not_run test
     let issues = b.evidence_issues(&b.get_task(&t.id).unwrap()).unwrap();
     assert!(issues.iter().any(|i| i.contains("not_run")), "{issues:?}");
@@ -233,8 +233,8 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
     let snapshot = |p: &Path| Command::new("git").arg("-C").arg(p).args(["status", "--porcelain"]).output().unwrap().stdout;
     let before = snapshot(&repo);
     // registering is the owner's: an agent's label is refused and nothing is registered
-    assert!(matches!(b.add_repository(&hermes(), &p.id, repo.to_str().unwrap(), "", Some("main")), Err(AbError::ApprovalRequired(_))));
-    assert!(matches!(b.add_work_folder(&hermes(), &p.id, repo.to_str().unwrap(), ""), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.add_repository(&script_actor(), &p.id, repo.to_str().unwrap(), "", Some("main")), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.add_work_folder(&script_actor(), &p.id, repo.to_str().unwrap(), ""), Err(AbError::ApprovalRequired(_))));
     assert!(b.list_repositories(&p.id).unwrap().is_empty());
     let r = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main")).unwrap();
     assert_eq!(snapshot(&repo), before);
@@ -255,12 +255,12 @@ fn only_the_user_starts_runs_and_nothing_is_created_by_a_refused_start() {
     let p = b.create_project(&user(), "P", "", "").unwrap();
     let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "t".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let mut o = agentboard_core::runs::StartOpts::default();
-    assert!(matches!(b.start_run(&hermes(), &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.start_run(&script_actor(), &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
     o.uncaged = true;
-    assert!(matches!(b.start_run(&hermes(), &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.start_run(&script_actor(), &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
     let orchestrator = agentboard_core::bridge::actor();
     assert!(matches!(b.start_run(&orchestrator, &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
-    assert!(matches!(b.start_runs_batch(&hermes(), &[agentboard_core::runs::BatchItem { task_id: t.id.clone(), request_id: None, opts: Default::default() }]), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.start_runs_batch(&script_actor(), &[agentboard_core::runs::BatchItem { task_id: t.id.clone(), request_id: None, opts: Default::default() }]), Err(AbError::ApprovalRequired(_))));
     assert_eq!(b.list_runs(None, false).unwrap().len(), 0, "nothing may be created by refused starts");
 }
 
@@ -298,11 +298,11 @@ fn ready_means_well_defined() {
     let e = b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap_err();
     assert!(e.to_string().contains("acceptance criteria"), "{e}");
     // an override is the owner's and needs a reason
-    assert!(matches!(b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.move_task(&script_actor(), &t.id, TaskStatus::Ready, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }), Err(AbError::ApprovalRequired(_))));
     assert!(b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts { reason: None, force: true, expected_version: None }).is_err());
-    // defining it makes it ready for everyone (incl. Hermes)
-    b.update_task(&hermes(), &t.id, &TaskUpdate { description: Some("build X".into()), acceptance_criteria: Some("X passes tests".into()), ..Default::default() }, None).unwrap();
-    b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    // defining it makes it ready for everyone (incl. scripts)
+    b.update_task(&script_actor(), &t.id, &TaskUpdate { description: Some("build X".into()), acceptance_criteria: Some("X passes tests".into()), ..Default::default() }, None).unwrap();
+    b.move_task(&script_actor(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
     let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, agentboard_core::db::SCHEMA_VERSION, "the migration must bring a v3 database to the current version");
     let run = b.get_run("r-aaaaaaaaa1").unwrap();
-    assert_eq!(run.harness, Harness::Pi, "runs from before omp existed are Pi runs");
+    assert_eq!(run.harness, Harness::Pi, "runs from before omp existed stay readable as Pi runs (shown as \"pi (removed)\")");
     assert_eq!(run.status, RunStatus::Exited);
     // new rows can carry the other value, and an unknown one is refused when read
     b.conn.execute("UPDATE runs SET harness='omp' WHERE id='r-aaaaaaaaa1'", []).unwrap();
@@ -402,18 +402,38 @@ fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
     assert!(b.list_task_notes(&t.id).unwrap().is_empty());
 }
 
+fn write_standin_omp(path: &std::path::Path) {
+    use agentboard_core::omp;
+    let flags: String = omp::REQUIRED_FLAGS.iter().map(|f| format!("      {f}=<value>\n")).collect();
+    let mut m = serde_json::Map::new();
+    for (k, v) in omp::required_settings() {
+        m.insert(k.to_string(), json!({"value": v}));
+    }
+    let body = format!(
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\nesac\nexit 1\n",
+        serde_json::Value::Object(m)
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn simultaneous_starts_claim_one_start_request() {
     let d = tempfile::tempdir().unwrap();
     let mut cfg = Config::default();
     cfg.paths.data_dir = Some(d.path().join("data"));
-    cfg.pi.agent_dir = d.path().join("no-agent");
-    cfg.pi.release_dir = Some(d.path().join("no-release"));
+    // a stand-in that answers like omp for the checks of a start; there is no tmux, so the start fails closed
+    let omp_path = d.path().join("bin/omp");
+    write_standin_omp(&omp_path);
+    cfg.omp.binary = Some(omp_path);
+    cfg.omp.model = Some("stand/model".into());
+    cfg.omp.credential_provider = Some("none".into());
     cfg.tmux.binary = d.path().join("no-tmux").display().to_string();
     let b = Board::open(cfg.clone()).unwrap();
     let p = b.create_project(&user(), "P", "", "").unwrap();
     let t = b.create_task(&user(), &NewTask { project_id: p.id, title: "T".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
-    let request = b.create_start_request(&hermes(), &t.id, json!({}), "please start").unwrap();
+    let request = b.create_start_request(&script_actor(), &t.id, json!({}), "please start").unwrap();
     let opts = agentboard_core::runs::StartOpts { uncaged: true, ..Default::default() };
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let threads: Vec<_> = (0..2).map(|_| {
@@ -445,7 +465,7 @@ fn users_act_without_any_confirmation_and_other_actors_cannot_decide_force_start
     let p = b.create_project(&user(), "P", "", "").unwrap();
     // deciding: the user just does it; nobody else can, not even by recording a decision with an outcome
     let q = b.add_decision(&orchestrator, &p.id, None, "Which?", "", None).unwrap();
-    for who in [hermes(), orchestrator.clone(), Actor { kind: "agent".into(), via: "x".into() }] {
+    for who in [script_actor(), orchestrator.clone(), Actor { kind: "agent".into(), via: "x".into() }] {
         assert!(matches!(b.decide(&who, &q.id, "A"), Err(AbError::ApprovalRequired(_))), "{}", who.label());
         assert!(matches!(b.supersede_decision(&who, &q.id, ""), Err(AbError::ApprovalRequired(_))));
         assert!(matches!(b.add_decision(&who, &p.id, None, "Done deal", "", Some("A")), Err(AbError::ApprovalRequired(_))));
@@ -454,12 +474,12 @@ fn users_act_without_any_confirmation_and_other_actors_cannot_decide_force_start
     assert_eq!(b.decide(&user(), &q.id, "A").unwrap().status, DecisionStatus::Decided);
     // forcing, completing and the start-request verdict are the owner's
     let t = new_task(&b, &p.id, "T");
-    assert!(matches!(b.move_task(&hermes(), &t.id, TaskStatus::Done, &MoveOpts::default()), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.move_task(&script_actor(), &t.id, TaskStatus::Done, &MoveOpts::default()), Err(AbError::ApprovalRequired(_))));
     assert!(matches!(b.move_task(&orchestrator, &t.id, TaskStatus::InProgress, &MoveOpts { reason: Some("r".into()), force: true, expected_version: None }), Err(AbError::ApprovalRequired(_))));
     assert!(matches!(b.approve_done(&orchestrator, &t.id, "", true), Err(AbError::ApprovalRequired(_))));
-    let req = b.create_start_request(&hermes(), &t.id, json!({}), "").unwrap();
-    assert!(matches!(b.close_start_request(&hermes(), &req.id, "rejected", None, ""), Err(AbError::ApprovalRequired(_))));
-    b.close_start_request(&hermes(), &req.id, "cancelled", None, "withdrawn").unwrap();
+    let req = b.create_start_request(&script_actor(), &t.id, json!({}), "").unwrap();
+    assert!(matches!(b.close_start_request(&script_actor(), &req.id, "rejected", None, ""), Err(AbError::ApprovalRequired(_))));
+    b.close_start_request(&script_actor(), &req.id, "cancelled", None, "withdrawn").unwrap();
     // the orchestrator cannot even create or move a task into ready
     let ready = NewTask { project_id: p.id.clone(), title: "r".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() };
     assert!(matches!(b.create_task(&orchestrator, &ready), Err(AbError::ApprovalRequired(_))));
@@ -469,9 +489,9 @@ fn users_act_without_any_confirmation_and_other_actors_cannot_decide_force_start
     b.move_task(&user(), &idea.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
     // stop, mark and close are the owner's too
     insert_run(&b, &t, "r-aaaaaaaaa1", "running").unwrap();
-    assert!(matches!(b.stop_run(&hermes(), "r-aaaaaaaaa1"), Err(AbError::ApprovalRequired(_))));
-    assert!(matches!(b.mark_run(&hermes(), "r-aaaaaaaaa1", RunStatus::Interrupted, "x", true), Err(AbError::ApprovalRequired(_))));
-    assert!(matches!(b.close_session(&hermes(), "r-aaaaaaaaa1"), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.stop_run(&script_actor(), "r-aaaaaaaaa1"), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.mark_run(&script_actor(), "r-aaaaaaaaa1", RunStatus::Interrupted, "x", true), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.close_session(&script_actor(), "r-aaaaaaaaa1"), Err(AbError::ApprovalRequired(_))));
 }
 
 #[test]

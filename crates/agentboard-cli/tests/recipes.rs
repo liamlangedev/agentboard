@@ -27,7 +27,7 @@ struct Setup {
 }
 
 fn setup(tag: &str) -> Setup {
-    // no agent configured anywhere: the default config points at no Pi, no omp
+    // no agent configured anywhere: the default config points at no omp
     let s = Scratch::new(tag, "");
     let work = s.path().join("work");
     std::fs::create_dir_all(work.join("data")).unwrap();
@@ -71,7 +71,7 @@ fn approve_and_run_are_the_owners_actions_and_need_no_agent() {
     let t = text(&o);
     assert!(t.contains("toy-error") && t.contains("python3 run.py") && t.contains("UNTRUSTED"), "{t}");
     // nobody but the owner approves
-    for who in ["agent", "orchestrator", "hermes", "script"] {
+    for who in ["agent", "orchestrator", "script"] {
         let o = as_actor(&x.s, who, &["recipe", "approve", r]);
         assert_eq!(code(&o), 5, "{who}: {}", text(&o));
     }
@@ -85,7 +85,7 @@ fn approve_and_run_are_the_owners_actions_and_need_no_agent() {
     let t = text(&o);
     assert!(t.contains("toy-error") && t.contains("sha256 of the files") && t.contains("pinned toy-error 1"), "{t}");
     // a non-owner cannot run it, owner can
-    for who in ["agent", "orchestrator", "hermes", "script"] {
+    for who in ["agent", "orchestrator", "script"] {
         let o = as_actor(&x.s, who, &["recipe", "run", r, "--candidate", "r-aaaaaaaaa1"]);
         assert_eq!(code(&o), 5, "{who}: {}", text(&o));
     }

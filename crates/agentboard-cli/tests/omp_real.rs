@@ -316,7 +316,7 @@ fn attach_window(s: &Scratch, run: &str) -> (std::process::Child, std::fs::File)
 }
 
 /// Lifecycle parity: closing the terminal of an IDLE worker ends it (the runner knows "idle" from the
-/// extension's signals, which the real omp provides), as it does for Pi.
+/// extension's signals, which the real omp provides).
 #[test]
 fn closing_the_terminal_of_an_idle_real_omp_ends_it() {
     let Some(bin) = real_omp() else {

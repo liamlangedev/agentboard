@@ -1,6 +1,6 @@
 //! omp (oh-my-pi) as a worker harness.
 //!
-//! omp is one self-contained executable. A run uses it from inside the same bubblewrap cage as Pi:
+//! omp is one self-contained executable. A run uses it from inside the bubblewrap cage:
 //! the binary is mounted read-only, HOME is an empty tmpfs and omp's agent directory is a per-run
 //! directory holding only the settings AgentBoard writes (no login, no history, no extensions). The
 //! provider login is handed over as one short-lived access token in a read-only file, which a tiny
@@ -62,7 +62,7 @@ impl BinaryIdentity {
 /// `cage-inspect` never recompute it from a configuration that may have changed since).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentPlan {
-    /// "pi" | "omp"
+    /// "omp"
     pub harness: String,
     pub binary: Option<BinaryIdentity>,
     /// Provider whose login token is handed to the run, and the variable omp reads it from.

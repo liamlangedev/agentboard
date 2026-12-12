@@ -171,7 +171,8 @@ const MIGRATIONS: &[&str] = &[
     r#"
     CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL);
     "#,
-    // v4: the agent program of a run (pi | omp). Existing runs were all Pi runs.
+    // v4: the agent program of a run (pi | omp). Existing runs were all Pi runs; Pi was removed at the
+    // cutover, those runs keep reading as 'pi' (shown as "pi (removed)").
     r#"
     ALTER TABLE runs ADD COLUMN harness TEXT NOT NULL DEFAULT 'pi';
     "#,

@@ -7,7 +7,7 @@
 //!   network access and passes no credential). The answer is cached for about a minute; the cache
 //!   keeps the time it was fetched so the display can show its age. A failed fetch is `unknown` with
 //!   the reason, never the previous numbers.
-//! - Per-run tokens: summed from the omp/Pi session journal in the run's `sessions` directory.
+//! - Per-run tokens: summed from the omp session journal in the run's `sessions` directory.
 //! - Cost: only from `[prices.<model>]` in the configuration. There is no built-in price table.
 
 use crate::config::{Config, ModelPrice};

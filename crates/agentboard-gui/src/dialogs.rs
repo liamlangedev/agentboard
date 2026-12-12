@@ -79,13 +79,22 @@ fn sanitize_text(s: &str) -> String {
 }
 
 /// What an advisory session is, what it may touch and what the owner is told before opening it.
+/// "omp <version>" (omp's own version string may already start with "omp").
+fn omp_label(b: Option<&agentboard_core::omp::BinaryIdentity>) -> String {
+    match b.map(|b| b.version.trim()) {
+        Some(v) if v.starts_with("omp") => v.to_string(),
+        Some(v) => format!("omp {v}"),
+        None => "omp".to_string(),
+    }
+}
+
 fn advisory_summary(ui: &mut egui::Ui, p: &agentboard_core::advisory::AdvisoryPreview, intro: &str) {
     ui.label(RichText::new(format!("Project {}", one_line(&p.project_name))).strong());
     ui.label(intro);
     ui.horizontal_wrapped(|ui| {
         chip(ui, "isolated (cage)", GREEN());
         chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
-        chip(ui, &format!("agent: {}", p.binary.as_ref().map(|b| b.version.clone()).unwrap_or_else(|| "omp".into())), GRAY());
+        chip(ui, &omp_label(p.binary.as_ref()), GRAY());
         chip(ui, &format!("model: {}", p.model.clone().unwrap_or_else(|| "none".into())), GRAY());
         chip(ui, "no database, no hardware", GRAY());
         if p.resume { chip(ui, "continues its session", BLUE()); }
@@ -216,7 +225,7 @@ impl App {
                                     if p.caged { chip(ui, "isolated (cage)", GREEN()); } else { chip(ui, "NO CAGE", RED()); }
                                     chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
                                     if p.base_commit.is_some() { chip(ui, "repo copy", GRAY()); }
-                                    chip(ui, &format!("agent: {}", p.binary.as_ref().map(|b| b.version.clone()).unwrap_or_else(|| who.to_string())), GRAY());
+                                    chip(ui, &omp_label(p.binary.as_ref()), GRAY());
                                     if !p.plan.device_nodes.is_empty() { chip(ui, "devices: all hardware", AMBER()); }
                                 });
                                 for w in p.warnings.iter().filter(|w| w.contains("uncommitted") || w.contains("dependencies") || w.contains("credentials") || w.contains("devices:") || w.contains(".env") || w.contains("omp version")) {
@@ -259,21 +268,7 @@ impl App {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label("Agent");
-                                    // Only an explicit choice is stored; untouched, the configured default applies.
-                                    for h in Harness::ALL {
-                                        let choice = ui.selectable_label(p.harness == *h, h.label());
-                                        // Where the choice is drawn; the headless GUI tests click there.
-                                        #[cfg(test)]
-                                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("harness_choice", h.as_str())), choice.rect));
-                                        if choice.clicked() && p.harness != *h {
-                                            opts.harness = Some(*h);
-                                            refresh = true;
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(if p.harness == Harness::Omp { "Model (required unless set in the configuration)".to_string() } else { format!("Model (empty = {who} default)") });
+                                    ui.label("Model (required unless set in the configuration)");
                                     if ui.text_edit_singleline(model).changed() { refresh = true; }
                                 });
                                 if ui.checkbox(open_terminal, "Open a terminal window after the start").changed() { refresh = true; }
@@ -302,7 +297,7 @@ impl App {
                         ui.label(dim_text("Only the name is created. Its orchestrator then asks you about the project; nothing else is set up before you agree to it."));
                         outcome = buttons(ui, "Create and open the orchestrator", !name.trim().is_empty());
                     }
-                    Dialog::Orchestrator { project, preview, model } => {
+                    Dialog::Orchestrator { project, focus, preview, model } => {
                         let mut refresh = false;
                         match preview {
                             Err(e) => {
@@ -310,6 +305,9 @@ impl App {
                                 outcome = buttons(ui, "Open", false);
                             }
                             Ok(p) => {
+                                if let Some(t) = &p.focus_task {
+                                    ui.label(RichText::new(format!("Opened from task {t}: its opening message names this task so the orchestrator starts with it.")).strong());
+                                }
                                 advisory_summary(ui, p, "The orchestrator is an omp session you talk to in a terminal window, one per project, resumable. A first open sends it the current board state, a resumed session only what changed since its last open.");
                                 ui.horizontal(|ui| {
                                     ui.label("Model (required unless set in the configuration)");
@@ -322,7 +320,7 @@ impl App {
                         }
                         if refresh {
                             let m = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
-                            *preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, m.as_deref()).map_err(|e| e.to_string());
+                            *preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, m.as_deref()).map(|mut p| { p.focus_task = focus.clone(); p }).map_err(|e| e.to_string());
                         }
                     }
                     Dialog::ChallengePreview { id, preview } => {
@@ -468,13 +466,13 @@ impl App {
                     Dialog::Help => {
                         let h = |ui: &mut egui::Ui, t: &str| { ui.add_space(3.0); ui.label(RichText::new(t).size(15.5).color(CREAM())); };
                         h(ui, "What is this?");
-                        ui.label("A task board for working with AI coding agents (Pi or omp) without losing control. You create tasks, the agent works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
+                        ui.label("A task board for working with AI coding agents (omp) without losing control. You create tasks, the agent works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
                         h(ui, "The lanes");
-                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; Hermes can help you define an idea, or you fill it in via Edit.\nIn progress: an agent (Pi or omp), or you, is working on it. A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 9 cards shows 9 at a time: use the arrows in its header.");
+                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; the orchestrator can help you define an idea (\"Discuss with orchestrator\"), or you fill it in via Edit.\nIn progress: an agent (omp), or you, is working on it. A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 9 cards shows 9 at a time: use the arrows in its header.");
                         h(ui, "What the labels on a card mean");
-                        ui.label("Agent working = Pi or omp is busy right now.\nAgent idle = it answered and waits for your next message in its terminal.\nAgent exited = its program ended normally (this does not mean the task is finished).\nAgent interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = the agent sent its final report (a claim, not proof).\nended without report = the agent stopped before reporting: check manually.\ncaged = the agent runs isolated; red UNCAGED = no isolation at all.");
+                        ui.label("Agent working = omp is busy right now.\nAgent idle = it answered and waits for your next message in its terminal.\nAgent exited = its program ended normally (this does not mean the task is finished).\nAgent interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = the agent sent its final report (a claim, not proof).\nended without report = the agent stopped before reporting: check manually.\ncaged = the agent runs isolated; red UNCAGED = no isolation at all.");
                         h(ui, "Orchestrator, messages, Challenge");
-                        ui.label("Each project has one orchestrator: an omp session you talk to in a terminal (button \"Orchestrator\" on the board). It continues where it stopped and gets the current board state when it first opens and only what changed when it opens again. It creates ideas (it cannot mark a task ready), orders tasks, opens decisions, asks for worker starts and messages running workers; it cannot decide, start, approve or register folders, that stays with you. What agents created or changed shows \"new from ...\" until you open it. Several start requests can be ticked in the Agents view and started with one click. A message to a worker is shown on its run: queued, delivered or delivery unknown. \"Challenge a claim\" starts a fresh read-only session that sees only one claim and its evidence; its answer is stored as a draft note, never as a verdict.");
+                        ui.label("Each project has one orchestrator: an omp session you talk to in a terminal (button \"Orchestrator\" on the board). It continues where it stopped and gets the current board state when it first opens and only what changed when it opens again. It creates ideas (it cannot mark a task ready), orders tasks, opens decisions, asks for worker starts and messages running workers; it cannot decide, start, approve or register folders, that stays with you. What agents created or changed shows the chip \"new\" (hover: who) until you open it. Several start requests can be ticked in the Agents view and started with one click. A message to a worker is shown on its run: queued, delivered or delivery unknown. \"Challenge a claim\" starts a fresh read-only session that sees only one claim and its evidence; its answer is stored as a draft note, never as a verdict.");
                         h(ui, "Same file / merge conflict");
                         ui.label("Each run works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
                         h(ui, "Closing the window");
@@ -516,9 +514,9 @@ impl App {
                                     let o = crate::app::start_opts(opts, base, model, *uncaged, *open_terminal);
                                     *preview = self.board.start_preview(task_id, &o).map_err(|e| e.to_string());
                                 }
-                                Dialog::Orchestrator { project, preview, model } => {
+                                Dialog::Orchestrator { project, focus, preview, model } => {
                                     let m = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
-                                    *preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, m.as_deref()).map_err(|e| e.to_string());
+                                    *preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, m.as_deref()).map(|mut p| { p.focus_task = focus.clone(); p }).map_err(|e| e.to_string());
                                 }
                                 Dialog::ChallengePreview { id, preview } => {
                                     *preview = self.board.get_advisory(id).and_then(|a| {

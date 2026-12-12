@@ -3,25 +3,25 @@
 A local, native Kanban board (Rust + egui) for working with AI agents **under your control**:
 
 - **you** decide, review and approve;
-- **Hermes** plans and coordinates through a small CLI and a skill;
-- **Pi** or **omp** agents (chosen per run) do the hands-on work in real terminal windows (tmux + Alacritty under bspwm) that you can watch and talk to;
+- the **orchestrator** (an omp session per project, in a terminal) plans and coordinates with you through typed board operations;
+- **omp** agents do the hands-on work in real terminal windows (tmux + Alacritty under bspwm) that you can watch and talk to;
 - every code task runs in its **own git worktree and branch**;
 - every run is **caged with bubblewrap**: it sees its workspace, not your other projects or personal files.
 
 No server, no web dashboard, no cloud database. One SQLite file is the source of truth.
 
-> Status: version 1 for Ubuntu 24.04 · X11 · bspwm. See [docs/acceptance.md](docs/acceptance.md) for what was actually tested and what is still open.
+> Status: Ubuntu 24.04 · X11 · bspwm. Hermes and Pi were removed at the cutover (omp is the only agent program); runs made with Pi stay readable as "pi (removed)". See [docs/acceptance.md](docs/acceptance.md) for what was actually tested and what is still open.
 
 ## What it deliberately does *not* do
 
 - It never marks a task done on its own. A finished process, a report and a finished task are three different things.
 - It never merges, pushes, deletes branches/worktrees or installs packages.
-- It never starts Pi outside the cage silently. If the cage cannot be verified, the run fails.
+- It never starts an agent outside the cage silently. If the cage cannot be verified, the run fails.
 - It shows `unknown` when it cannot know something, instead of guessing.
 
 ## Install
 
-Requirements: Rust (stable), `git`, `tmux` (3.2+), `bubblewrap`, a terminal emulator (default: Alacritty), Pi installed with its managed installer (`~/.pi/agent`) and/or a single `omp` binary (tested: 19.4.11). Optional: `bspc` + `xprop` for focusing existing terminal windows.
+Requirements: Rust (stable), `git`, `tmux` (3.2+), `bubblewrap`, a terminal emulator (default: Alacritty), a single `omp` binary (tested: 19.4.11). Optional: `bspc` + `xprop` for focusing existing terminal windows.
 
 ```sh
 cargo install --path crates/agentboard-cli   # -> agentboard  (CLI + tmux runner)
@@ -29,21 +29,15 @@ cargo install --path crates/agentboard-gui   # -> agentboard-gui
 agentboard doctor                            # read-only environment check
 ```
 
-For Hermes, copy the skill:
-
-```sh
-mkdir -p ~/.hermes/skills/agentboard && cp hermes-skill/agentboard/SKILL.md ~/.hermes/skills/agentboard/
-```
-
 ## Quick start
 
 ```sh
 agentboard project create "My tool" --goal "What it should achieve"
-agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified; your command, Hermes cannot run it
+agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified; your command, the orchestrator cannot run it
 agentboard task create p-xxxxxxxxxx "Add CSV export" --type code --repo g-xxxxxxxxxx \
     --acceptance "unit tests pass" --evidence "test output" --ready
 agentboard run start t-xxxxxxxxxx           # starts it and opens a terminal (`run preview` shows the permissions first)
-agentboard overview p-xxxxxxxxxx            # compact view (what Hermes reads)
+agentboard overview p-xxxxxxxxxx            # compact view (what the orchestrator reads)
 agentboard review show t-xxxxxxxxxx         # diff stats, merge state, overlaps, evidence gaps
 agentboard review approve t-xxxxxxxxxx      # your explicit approval (one command; agents are refused)
 ```

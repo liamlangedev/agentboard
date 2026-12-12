@@ -56,7 +56,7 @@ pub fn project(p: &Project, repos: &[Repository], folders: &[WorkFolder], decisi
 
 /// The marker for something an agent created or changed that you have not opened yet.
 pub fn chip(from: Option<String>) -> String {
-    from.map(|f| format!("  [new from {f}]")).unwrap_or_default()
+    from.map(|_| "  [new]".to_string()).unwrap_or_default()
 }
 
 fn decisions_block(d: &[Decision]) -> String {
@@ -86,7 +86,7 @@ pub fn tasks(v: &[Task], total: usize, offset: usize) -> String {
 pub fn task_detail(t: &Task, rs: ReportState, runs: &[Run], reports: &[Report], issues: &[String], integration: Option<&str>, decisions: &[Decision]) -> String {
     let mut s = format!("{} [{}]\n", one_line(&t.title), t.id);
     if let Some(f) = t.unseen_from() {
-        s.push_str(&format!("[new from {f}]  (shown until you open it; created by {})\n", t.created_by));
+        s.push_str(&format!("[new]  (new from {f}; shown until you open it; created by {})\n", t.created_by));
     } else if !t.created_by.starts_with("user@") && !t.created_by.is_empty() {
         s.push_str(&format!("created by {}\n", t.created_by));
     }

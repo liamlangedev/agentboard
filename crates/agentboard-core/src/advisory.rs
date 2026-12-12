@@ -106,6 +106,9 @@ pub struct AdvisoryPreview {
     pub access: String,
     /// An orchestrator session of this project exists already and will be continued.
     pub resume: bool,
+    /// The owner opens the orchestrator to discuss this task: its opening (or delta) message names it.
+    /// Set by `open_orchestrator`, never by the preview.
+    pub focus_task: Option<String>,
     pub warnings: Vec<String>,
     pub blockers: Vec<String>,
 }
@@ -303,15 +306,20 @@ impl Board {
             if self.cfg.cage.network { "on" } else { "off" },
             if bridge { "; the board only through the bridge (this project's typed operations)" } else { "" },
         );
-        Ok(AdvisoryPreview { kind, project_id: project.id, project_name: project.name, binary, model: model_out, plan, access, resume, warnings, blockers })
+        Ok(AdvisoryPreview { kind, project_id: project.id, project_name: project.name, binary, model: model_out, plan, access, resume, focus_task: None, warnings, blockers })
     }
 
     // ------------------------------------------------------------------------ open
 
     /// Open the orchestrator of a project: attach to the live session, or start (or continue) it. Starting
     /// is the owner's action (the GUI and CLI show the preview first).
-    pub fn open_orchestrator(&self, actor: &Actor, project_id: &str, model: Option<&str>) -> AbResult<OpenOutcome> {
+    pub fn open_orchestrator(&self, actor: &Actor, project_id: &str, model: Option<&str>, focus_task: Option<&str>) -> AbResult<OpenOutcome> {
         self.get_project(project_id)?;
+        if let Some(t) = focus_task {
+            if self.get_task(t)?.project_id != project_id {
+                return Err(invalid!("task {t} belongs to another project"));
+            }
+        }
         self.reconcile_advisory()?;
         if let Some(live) = self.live_orchestrator(project_id)? {
             if tmux::has_session(&self.cfg, &live.tmux_session) {
@@ -319,7 +327,8 @@ impl Board {
             }
         }
         crate::board::require_user(actor, "opening the orchestrator")?;
-        let preview = self.advisory_preview(AdvisoryKind::Orchestrator, project_id, None, None, model)?;
+        let mut preview = self.advisory_preview(AdvisoryKind::Orchestrator, project_id, None, None, model)?;
+        preview.focus_task = focus_task.map(str::to_string);
         if !preview.blockers.is_empty() {
             return Err(conflict!("cannot open the orchestrator: {}", preview.blockers.join("; ")));
         }
@@ -439,7 +448,14 @@ impl Board {
                     }
                 };
                 self.record_orchestrator_open(&adv.project_id, newest)?;
-                write_atomic(&dir.join("input/opening.md"), format!("{head}{state}").as_bytes())?;
+                let focus = match &preview.focus_task {
+                    Some(t) => {
+                        let t = self.get_task(t)?;
+                        format!("The owner opened you from the card of task {} \"{}\" (status {}). Focus on this task first: look at it, tell the owner how it stands and what you suggest (for an idea: what is missing before it can be ready; for a task in progress or review: what the reports and diffs say), and ask your first question about it. Then continue with the project as usual.\n\n", t.id, t.title, t.status)
+                    }
+                    None => String::new(),
+                };
+                write_atomic(&dir.join("input/opening.md"), format!("{head}{focus}{state}").as_bytes())?;
             }
             AdvisoryKind::Challenge => {
                 write_atomic(&dir.join("input/brief.md"), CHALLENGE_PROMPT.as_bytes())?;

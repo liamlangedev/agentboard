@@ -75,7 +75,7 @@ fn proposal_keep_and_dismiss_are_plain_owner_commands_and_never_duplicate() {
     let list = f.s.json(&["proposal", "list", "--project", &f.project]);
     assert_eq!(list.as_array().unwrap().len(), 2);
     // an agent actor is refused
-    let out = f.s.detached(&["--json", "--actor", "hermes", "proposal", "keep", &f.proposal_report, "1"]);
+    let out = f.s.detached(&["--json", "--actor", "script", "proposal", "keep", &f.proposal_report, "1"]);
     assert_eq!(out.status.code(), Some(5), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(f.s.board().list_tasks(&f.project, None).unwrap().len(), 1);
     // the owner keeps #1 with one command, no prompt, no terminal

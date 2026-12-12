@@ -1,7 +1,7 @@
 // AgentBoard omp extension (oh-my-pi 19.4.11).
 //
 // Loaded ONLY in AgentBoard runs of omp (`omp -e <this file> --no-extensions ...`). It has the same
-// contract as pi-extension/agentboard.ts (the Pi version) and does two things:
+// contract as the former Pi worker extension (removed at the cutover) and does two things:
 //
 // 1. Registers the `agentboard_report` tool. omp uses it to submit structured progress / question /
 //    final reports. Each report is written atomically (tmp file + rename) into this run's dedicated

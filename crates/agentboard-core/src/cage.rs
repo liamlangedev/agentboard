@@ -1,4 +1,4 @@
-//! bubblewrap cage for agent runs (Pi or omp).
+//! bubblewrap cage for agent runs (omp).
 //!
 //! The cage is built from explicit bind mounts only (no `--bind / /`). The plan
 //! is computed once per run, stored with the run (shown in GUI/CLI as the
@@ -21,11 +21,7 @@ use std::process::Command;
 pub const IN_DIR: &str = "/agentboard/in";
 pub const OUT_DIR: &str = "/agentboard/out";
 pub const ARTIFACTS_DIR: &str = "/agentboard/artifacts";
-pub const PI_AGENT_DIR: &str = "/agentboard/pi-agent";
 pub const SESSIONS_DIR: &str = "/agentboard/sessions";
-pub const EXT_PATH: &str = "/agentboard/ext/agentboard.ts";
-pub const PI_RELEASE: &str = "/opt/pi";
-pub const NODE_DIR: &str = "/opt/node";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Mount {
@@ -35,7 +31,7 @@ pub struct Mount {
     /// Optional mount (skipped when the host path does not exist).
     pub optional: bool,
     pub why: String,
-    /// Mount exposes credentials (e.g. Pi's models.json with API keys, omp's login token).
+    /// Mount exposes credentials (omp's login token).
     #[serde(default)]
     pub credential: bool,
 }
@@ -67,7 +63,7 @@ pub struct CagePlan {
     /// previewed. Old runs have none.
     #[serde(default)]
     pub device_nodes: Vec<DeviceNode>,
-    /// Which agent program this plan is for. Absent in plans of runs from before omp existed (Pi).
+    /// Which agent program this plan is for. Absent in plans of runs from before omp existed (Pi, removed at the cutover; such plans stay readable).
     #[serde(default)]
     pub agent: Option<AgentPlan>,
     /// Extra environment variables of the cage (advisory sessions: role, bridge socket). Old plans: none.
@@ -119,16 +115,11 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         mm.optional = true;
         mounts.push(mm);
     }
-    let omp_mode = inp.harness == Harness::Omp;
-    if omp_mode {
-        let bin = inp.agent.as_ref().and_then(|a| a.binary.as_ref()).ok_or_else(|| AbError::Environment("omp binary identity missing from the plan".into()))?;
-        mounts.push(m(&bin.path, omp::BIN_INSIDE, false, &format!("omp program (read-only; {})", bin.short())));
-    } else {
-        let release = cfg.pi_release_dir()?;
-        let node = cfg.pi_node_dir()?;
-        mounts.push(m(&release, PI_RELEASE, false, "Pi program (managed release)"));
-        mounts.push(m(&node, NODE_DIR, false, "Node.js runtime used by Pi"));
+    if inp.harness != Harness::Omp {
+        return Err(AbError::Invalid(format!("the {} agent program was removed; omp is the only one", inp.harness.as_str())));
     }
+    let bin = inp.agent.as_ref().and_then(|a| a.binary.as_ref()).ok_or_else(|| AbError::Environment("omp binary identity missing from the plan".into()))?;
+    mounts.push(m(&bin.path, omp::BIN_INSIDE, false, &format!("omp program (read-only; {})", bin.short())));
     mounts.push(m(inp.workdir, inp.workdir.display().to_string(), true, "task workspace"));
     if let Some(g) = &inp.git {
         match cfg.cage.git_metadata.as_str() {
@@ -163,32 +154,18 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
     mounts.push(m(inp.run_dir.join("input"), IN_DIR, false, "task brief (read-only)"));
     mounts.push(m(inp.run_dir.join("output"), OUT_DIR, true, "reports and lifecycle events of this run only"));
     mounts.push(m(inp.run_dir.join("artifacts"), ARTIFACTS_DIR, true, "evidence files (test output, measurements) of this run"));
-    if omp_mode {
-        mounts.push(m(inp.run_dir.join("omp-agent"), omp::AGENT_DIR_INSIDE, true, "omp's own config, databases and caches for this run (no login, no extensions)"));
-        mounts.push(m(inp.run_dir.join("omp-logs"), home().join(".omp/logs").display().to_string(), true, "omp log files of this run"));
-        if let Some(a) = &inp.agent {
-            if let (Some(p), Some(_)) = (&a.credential_provider, &a.credential_env) {
-                let mut mm = m(inp.run_dir.join("credentials/token"), omp::CRED_INSIDE, false, &format!("login of provider {p}: one access token for this run (read-only; deleted when the run ends)"));
-                mm.optional = true;
-                mm.credential = true;
-                mounts.push(mm);
-            }
+    mounts.push(m(inp.run_dir.join("omp-agent"), omp::AGENT_DIR_INSIDE, true, "omp's own config, databases and caches for this run (no login, no extensions)"));
+    mounts.push(m(inp.run_dir.join("omp-logs"), home().join(".omp/logs").display().to_string(), true, "omp log files of this run"));
+    if let Some(a) = &inp.agent {
+        if let (Some(p), Some(_)) = (&a.credential_provider, &a.credential_env) {
+            let mut mm = m(inp.run_dir.join("credentials/token"), omp::CRED_INSIDE, false, &format!("login of provider {p}: one access token for this run (read-only; deleted when the run ends)"));
+            mm.optional = true;
+            mm.credential = true;
+            mounts.push(mm);
         }
-        mounts.push(m(inp.run_dir.join("sessions"), SESSIONS_DIR, true, "omp session log of this run"));
-        mounts.push(m(inp.extension_host_path, omp::EXT_INSIDE, false, "AgentBoard omp extension"));
-    } else {
-        mounts.push(m(inp.run_dir.join("pi-agent"), PI_AGENT_DIR, true, "curated per-run Pi config (no extensions, no packages)"));
-        for f in &cfg.pi.credential_files {
-            let host = cfg.pi.agent_dir.join(f);
-            if host.exists() {
-                let mut mm = m(&host, format!("{PI_AGENT_DIR}/{f}"), false, "Pi provider configuration / credentials (read-only)");
-                mm.credential = true;
-                mounts.push(mm);
-            }
-        }
-        mounts.push(m(inp.run_dir.join("sessions"), SESSIONS_DIR, true, "Pi session log of this run"));
-        mounts.push(m(inp.extension_host_path, EXT_PATH, false, "AgentBoard Pi extension"));
     }
+    mounts.push(m(inp.run_dir.join("sessions"), SESSIONS_DIR, true, "omp session log of this run"));
+    mounts.push(m(inp.extension_host_path, omp::EXT_INSIDE, false, "AgentBoard omp extension"));
     for p in inp.extra_ro {
         mounts.push(m(p, p.display().to_string(), false, "extra path granted by user (read-only)"));
     }
@@ -243,13 +220,9 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         processes: "may start processes inside the cage (own PID namespace); all are killed when the run ends".into(),
         env_passed: {
             let mut v: Vec<String> = vec!["PATH".into(), "HOME".into(), "TERM".into(), "LANG".into(), "COLORTERM".into()];
-            if omp_mode {
-                v.extend(["PI_CODING_AGENT_DIR".into(), "PI_BUILD_URL".into()]);
-                if let Some(env) = inp.agent.as_ref().and_then(|a| a.credential_env.clone()) {
-                    v.push(format!("{env} (login token, set by the launcher inside the cage)"));
-                }
-            } else {
-                v.extend(["PI_CODING_AGENT_DIR".into(), "PI_SKIP_VERSION_CHECK".into(), "PI_TELEMETRY".into()]);
+            v.extend(["PI_CODING_AGENT_DIR".into(), "PI_BUILD_URL".into()]);
+            if let Some(env) = inp.agent.as_ref().and_then(|a| a.credential_env.clone()) {
+                v.push(format!("{env} (login token, set by the launcher inside the cage)"));
             }
             v.extend(["MPLBACKEND".into(), "MPLCONFIGDIR".into(), "MATPLOTLIBRC".into()]);
             v.extend(["AGENTBOARD_OUT".into(), "AGENTBOARD_RUN_ID".into(), "AGENTBOARD_TASK_ID".into(), "GIT_AUTHOR_*/GIT_COMMITTER_*".into()]);
@@ -510,10 +483,7 @@ fn hidden_paths(cfg: &Config, mounts: &[Mount]) -> Vec<String> {
 }
 
 pub fn uncaged_plan(workdir: &Path, agent: Option<AgentPlan>) -> CagePlan {
-    let who = match agent.as_ref().map(|a| a.harness.as_str()) {
-        Some("omp") => "omp",
-        _ => "Pi",
-    };
+    let who = "omp";
     CagePlan {
         caged: false,
         network: true,
@@ -584,23 +554,18 @@ pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, gi
     let h = home();
     a.push("--clearenv".into());
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into());
-    let omp_mode = plan.harness() == Harness::Omp;
+    // Plans of runs from before the cutover (Pi) are rebuilt only for inspection: they get the omp
+    // environment, which is what a cage looks like from outside; nothing is started from them.
     let mut envs: Vec<(String, String)> = vec![
-        ("PATH".into(), if omp_mode { "/usr/local/bin:/usr/bin:/bin".to_string() } else { format!("{NODE_DIR}/bin:/usr/local/bin:/usr/bin:/bin") }),
+        ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".to_string()),
         ("HOME".into(), h.display().to_string()),
         ("TERM".into(), term),
         ("COLORTERM".into(), "truecolor".into()),
         ("LANG".into(), "C.UTF-8".into()),
     ];
-    if omp_mode {
-        envs.push(("PI_CODING_AGENT_DIR".into(), omp::AGENT_DIR_INSIDE.into()));
-        envs.push(("PI_BUILD_URL".into(), omp::UPDATE_ORIGIN_DISABLED.into()));
-        envs.push(("AGENTBOARD_HARNESS".into(), "omp".into()));
-    } else {
-        envs.push(("PI_CODING_AGENT_DIR".into(), PI_AGENT_DIR.into()));
-        envs.push(("PI_SKIP_VERSION_CHECK".into(), "1".into()));
-        envs.push(("PI_TELEMETRY".into(), "0".into()));
-    }
+    envs.push(("PI_CODING_AGENT_DIR".into(), omp::AGENT_DIR_INSIDE.into()));
+    envs.push(("PI_BUILD_URL".into(), omp::UPDATE_ORIGIN_DISABLED.into()));
+    envs.push(("AGENTBOARD_HARNESS".into(), "omp".into()));
     // Plots: system Matplotlib looks for /etc/matplotlibrc, which the cage does not have, and fails
     // on import. A run-local rc file (written into the read-only input dir), a headless backend and a
     // writable config dir let a plot be saved without any setup by the agent.

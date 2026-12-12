@@ -99,13 +99,17 @@ fn a_good_stand_in_gives_a_clean_preview_with_identity_devices_and_one_credentia
     assert!(pv.plan.devices.starts_with("all hardware"));
     assert!(pv.warnings.iter().any(|w| w.contains("devices:") && w.contains("flash")), "the preview must say what hardware access means: {:?}", pv.warnings);
     assert!(pv.warnings.iter().any(|w| w.contains("credentials")), "network + credentials warning stays: {:?}", pv.warnings);
-    // the default harness is still Pi, omp only when asked for
-    assert_eq!(b.start_preview(&task, &StartOpts::default()).unwrap().harness, Harness::Pi);
+    // omp is the default and the only agent program
+    assert_eq!(b.start_preview(&task, &StartOpts::default()).unwrap().harness, Harness::Omp);
+    let pi = b.start_preview(&task, &StartOpts { harness: Some(Harness::Pi), ..Default::default() }).unwrap();
+    assert!(pi.blockers.iter().any(|x| x.contains("'pi' was removed") && x.contains("omp is the only one")), "{:?}", pi.blockers);
+    assert!(matches!(owner_start(&b, &task, &StartOpts { harness: Some(Harness::Pi), ..Default::default() }), Err(AbError::Conflict(_))));
+    assert!(b.list_runs(None, false).unwrap().is_empty(), "a refused Pi start leaves no run");
+    // an old configuration that still says harness = "pi" cannot start anything either
     let mut cfg = f.config();
-    cfg.run.harness = "omp".into();
+    cfg.run.harness = "pi".into();
     let (b2, task2) = f.board(cfg);
-    assert_eq!(b2.start_preview(&task2, &StartOpts::default()).unwrap().harness, Harness::Omp, "[run] harness flips the default");
-    assert_eq!(b2.start_preview(&task2, &StartOpts { harness: Some(Harness::Pi), ..Default::default() }).unwrap().harness, Harness::Pi, "a run can still choose Pi");
+    assert!(blockers(&b2, &task2, &StartOpts::default()).iter().any(|x| x.contains("removed")), "{:?}", blockers(&b2, &task2, &StartOpts::default()));
 }
 
 #[test]
@@ -230,14 +234,12 @@ fn devices_all_none_and_nonsense() {
 }
 
 #[test]
-fn a_project_env_file_is_flagged_for_omp_only() {
+fn a_project_env_file_is_flagged() {
     let f = Fixture::new();
     std::fs::write(f.dir.path().join("work/.env"), "OPENAI_BASE_URL=http://example.invalid\n").unwrap();
     let (b, task) = f.board(f.config());
     let omp_pv = b.start_preview(&task, &omp_opts()).unwrap();
     assert!(omp_pv.warnings.iter().any(|w| w.contains(".env")), "{:?}", omp_pv.warnings);
-    let pi_pv = b.start_preview(&task, &StartOpts::default()).unwrap();
-    assert!(!pi_pv.warnings.iter().any(|w| w.contains(".env")));
 }
 
 #[test]
@@ -257,8 +259,8 @@ fn the_pinned_settings_are_valid_yaml_for_the_check_and_stored_with_the_run_dir_
     assert!(!y.contains("apiKey") && !y.contains("token"));
 }
 
-/// A cage plan stored by the version before omp existed still reads, still means Pi, and builds the
-/// same cage (no devices, Pi environment).
+/// A cage plan stored by the version before omp existed still reads (cage-inspect), still means Pi
+/// (removed) and builds the same mounts (no devices). Nothing can be started from it.
 #[test]
 fn a_plan_stored_before_omp_existed_reads_as_pi_with_no_devices() {
     let old = json!({
@@ -273,5 +275,5 @@ fn a_plan_stored_before_omp_existed_reads_as_pi_with_no_devices() {
     let args: Vec<String> = agentboard_core::cage::bwrap_args(&Config::default(), &plan, "r-aaaaaaaaaa", "t-aaaaaaaaaa", ("n", "e")).iter().map(|a| a.to_string_lossy().to_string()).collect();
     assert!(!args.iter().any(|a| a == "--dev-bind-try"), "an old run gets no hardware");
     let joined = args.join(" ");
-    assert!(joined.contains("PI_CODING_AGENT_DIR /agentboard/pi-agent") && !joined.contains("AGENTBOARD_HARNESS"), "{joined}");
+    assert!(joined.contains("--ro-bind /usr /usr"), "{joined}");
 }

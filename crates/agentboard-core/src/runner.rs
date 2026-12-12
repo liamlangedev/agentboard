@@ -1,6 +1,6 @@
 //! The runner: executes inside the tmux session of a run (`agentboard runner <run-id>`).
 //!
-//! It starts the agent (Pi or omp) interactively (caged unless the run was explicitly
+//! It starts the agent (omp) interactively (caged unless the run was explicitly
 //! started uncaged), keeps the terminal attached to it, records its process identity and
 //! its end, and ingests reports/lifecycle events from the run's output
 //! directory while it runs. It never retries and never starts the agent twice.

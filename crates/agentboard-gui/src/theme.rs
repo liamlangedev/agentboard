@@ -1,6 +1,6 @@
 //! Look & feel. Colors and fonts follow the user's Alacritty configuration
 //! (`~/.config/alacritty/alacritty.toml`), so AgentBoard matches the terminals
-//! the Pi runs are shown in. Falls back to a Gruvbox-dark palette.
+//! the agent runs are shown in. Falls back to a Gruvbox-dark palette.
 #![allow(non_snake_case)]
 
 use agentboard_core::model::{RunStatus, TaskStatus};
@@ -366,7 +366,7 @@ pub fn mono(text: impl Into<String>) -> RichText {
 
 pub fn hint_for(kind: &str) -> &'static str {
     match kind {
-        "conflict" => "If it says \"not ready yet\": fill in the missing parts via Edit (or ask Hermes). Otherwise reload (R) and retry.",
+        "conflict" => "If it says \"not ready yet\": fill in the missing parts via Edit (or discuss it with the orchestrator). Otherwise reload (R) and retry.",
         "approval_required" => "This needs an explicit decision from you in the matching dialog.",
         "invalid" => "Correct the input and try again.",
         "not_found" => "The item no longer exists; reload the board (R).",
@@ -387,6 +387,15 @@ pub fn ghost(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(TEXT())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(2.0_f32, BORDER())).corner_radius(egui::CornerRadius::ZERO))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+/// Header button without any border: `fill` is its background (a brighter one marks the main entry).
+pub fn flat_btn(ui: &mut egui::Ui, text: &str, fill: Color32) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).color(TEXT())).fill(fill).stroke(egui::Stroke::NONE).corner_radius(egui::CornerRadius::ZERO))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Fill of the board header's "Orchestrator" button: brighter than cards and panels (the selected-card tone).
+pub fn highlight_fill() -> Color32 { mix(CARD_HOVER(), TEXT(), 0.14) }
 
 /// Compact text button for dense places (cards, rows).
 pub fn link_btn(ui: &mut egui::Ui, text: &str) -> egui::Response {

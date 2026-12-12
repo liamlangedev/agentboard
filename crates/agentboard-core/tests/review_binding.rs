@@ -17,8 +17,8 @@ fn board(dir: &Path) -> Board {
 fn user() -> Actor {
     Actor::user("test")
 }
-fn hermes() -> Actor {
-    Actor { kind: "hermes".into(), via: "cli".into() }
+fn script_actor() -> Actor {
+    Actor { kind: "script".into(), via: "cli".into() }
 }
 fn git(dir: &Path, args: &[&str]) {
     let o = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
@@ -316,7 +316,7 @@ fn approval_says_review_is_stale_when_the_work_a_final_or_a_decision_changes() {
     std::fs::write(repo.join("work.txt"), "w").unwrap();
     // 3. a decision added after
     let seen = stamp(&b);
-    b.add_decision(&hermes(), &p.id, Some(&t.id), "Late question", "", None).unwrap();
+    b.add_decision(&script_actor(), &p.id, Some(&t.id), "Late question", "", None).unwrap();
     assert!(matches!(approve(&seen), Err(AbError::Conflict(m)) if m.contains("review is stale")));
     let dec = b.list_decisions(&p.id, Some(DecisionStatus::Open)).unwrap().remove(0);
     b.decide(&user(), &dec.id, "answered").unwrap();
@@ -464,8 +464,8 @@ fn keep_creates_one_linked_backlog_task_and_dismiss_is_recorded() {
     let rep = proposal_report(&b, &t, &run, "1.json", 3);
     assert_eq!(b.list_proposals(Some(&p.id), None, None, true).unwrap().len(), 3);
     // an agent actor cannot decide
-    assert!(matches!(b.keep_proposal(&hermes(), &rep, 1), Err(AbError::ApprovalRequired(_))));
-    assert!(matches!(b.dismiss_proposal(&hermes(), &rep, 1, ""), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.keep_proposal(&script_actor(), &rep, 1), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.dismiss_proposal(&script_actor(), &rep, 1, ""), Err(AbError::ApprovalRequired(_))));
     let task = b.keep_proposal(&user(), &rep, 1).unwrap();
     assert_eq!(task.status, TaskStatus::Backlog);
     assert_eq!(task.title, "Idea 1");
@@ -549,7 +549,7 @@ fn needs_you_has_a_fixed_priority_order_and_leaves_out_proposals() {
     let t4b = new_task(&b, &p.id, "review no final");
     to_review(&b, &t4b);
     // 3: an open decision
-    b.add_decision(&hermes(), &p.id, None, "Which database?", "context", None).unwrap();
+    b.add_decision(&script_actor(), &p.id, None, "Which database?", "context", None).unwrap();
     // 2: a question; and a proposal-only progress report which must never show
     let t2 = new_task(&b, &p.id, "question");
     let r2 = insert_run(&b, &t2, "r-2222222222", "running", &repo, "2026-01-01T00:00:00.000Z");
@@ -559,7 +559,7 @@ fn needs_you_has_a_fixed_priority_order_and_leaves_out_proposals() {
     proposal_report(&b, &t_prop, &rp, "1.json", 2);
     // 1: a start request, in the other project
     let t1 = new_task(&b, &q.id, "start");
-    b.create_start_request(&hermes(), &t1.id, json!({}), "please").unwrap();
+    b.create_start_request(&script_actor(), &t1.id, json!({}), "please").unwrap();
 
     let items = needs_you(&b, None).unwrap();
     let cats: Vec<(u8, &str)> = items.iter().map(|i| (i.priority, i.category.as_str())).collect();
@@ -570,7 +570,7 @@ fn needs_you_has_a_fixed_priority_order_and_leaves_out_proposals() {
     assert_eq!(items[3].ref_id, t4.id);
     // per project
     assert_eq!(needs_you(&b, Some(&q.id)).unwrap().len(), 1);
-    assert_eq!(needs_you(&b, Some(&p.id)).unwrap().len(), 6, "five waiting items and the group of what Hermes created");
+    assert_eq!(needs_you(&b, Some(&p.id)).unwrap().len(), 6, "five waiting items and the group of what the script created");
     // the same board, asked again, from a new handle (a restarted GUI): same items, same order
     let again = needs_you(&board(d.path()), None).unwrap();
     assert_eq!(again, items);

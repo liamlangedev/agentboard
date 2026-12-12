@@ -1,5 +1,7 @@
 # Acceptance results
 
+> Historical record: the results below were obtained with Pi and Hermes, which were removed from AgentBoard at the cutover (step 7). The wording is kept as it was; omp is now the only agent program and the orchestrator replaces Hermes.
+
 Machine: the author's laptop (Intel i5-1145G7, 8 threads, 15 GiB RAM), Ubuntu 24.04, kernel 7.0, X11 + bspwm, Alacritty 0.17, tmux 3.4, git 2.43, bubblewrap 0.9, Pi 1.6.1 (managed install), Hermes 0.23.6. Pi runs used Pi's default model (a cheap, fast one). All tests ran against scratch data (`AGENTBOARD_DATA_DIR=/tmp/...`) and a purpose-made test repository; no existing project was touched. Real Pi runs were made for tests 4-9, 11, 13; a real Hermes run for test 14.
 
 Automated: `cargo test` runs 12 tests (state transitions and guards, approvals, concurrent writers, one-active-run-per-task, dependency cycles, untrusted report ingest incl. symlink/oversize/foreign run id, activity only from explicit signals, repo registration does not modify the repo, start/uncaged authorization, export contents).

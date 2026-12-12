@@ -100,9 +100,6 @@ impl App {
         ui.horizontal(|ui| {
             page_header(ui, "Projects", "");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ghost(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
-                    self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
-                }
                 let b = primary(ui, &it(I_BOLT, "New project with orchestrator"));
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("new_orchestrated_project"), b.rect));
@@ -123,9 +120,6 @@ impl App {
                 ui.add_space(6.0);
                 if primary(ui, &it(I_BOLT, "New project with orchestrator")).clicked() {
                     self.dialog = Some(Dialog::NewOrchestratedProject { name: String::new() });
-                }
-                if ghost(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
-                    self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
                 }
             });
             return;
@@ -216,11 +210,11 @@ impl App {
                     self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
                 }
                 self.project_menu(ui, &pd);
-                let b = ghost(ui, &it(I_BOLT, "Orchestrator")).on_hover_text("Talk to this project's orchestrator in a terminal (resumable; it gets the current board state)");
+                let b = flat_btn(ui, &it(I_BOLT, "Orchestrator"), highlight_fill()).on_hover_text("Talk to this project's orchestrator in a terminal (resumable; it gets the current board state)");
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("orchestrator_button"), b.rect));
                 if b.clicked() {
-                    self.acts.push(Action::OpenOrchestrator(pd.project.id.clone()));
+                    self.acts.push(Action::OpenOrchestrator(pd.project.id.clone(), None));
                 }
             });
         });
@@ -348,10 +342,15 @@ impl App {
         self.pd = Some(pd);
     }
 
-    /// Cards in a grid of `per_row` columns, each `card_w` wide.
+    /// Cards in a grid of `per_row` columns, each `card_w` wide. The cards of one row all get the height
+    /// of the tallest one (measured in the previous frame, see `card_ui`).
     fn lane_cards(&mut self, ui: &mut egui::Ui, cards: &[&TaskCard], per_row: usize, card_w: f32, gap: f32, rank_base: usize) {
         let mut idx = rank_base;
         for row in cards.chunks(per_row) {
+            let target = row
+                .iter()
+                .map(|c| ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new(("card_natural_h", c.task.id.clone())))).unwrap_or(0.0))
+                .fold(0.0_f32, f32::max);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for c in row {
@@ -359,7 +358,7 @@ impl App {
                     let rank = idx;
                     ui.vertical(|ui| {
                         ui.set_width(card_w);
-                        self.card_ui(ui, c, rank);
+                        self.card_ui(ui, c, rank, target);
                     });
                 }
             });
@@ -483,7 +482,7 @@ impl App {
                             let (txt, col) = match d.status { DecisionStatus::Open => ("open", AMBER()), DecisionStatus::Decided => ("decided", GREEN()), DecisionStatus::Superseded => ("superseded", MUTED()) };
                             chip(ui, txt, col);
                             if let Some(from) = d.unseen_from() {
-                                chip(ui, &format!("new from {from}"), BLUE());
+                                chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}; shown until you have opened it"));
                             }
                             ui.label(RichText::new(clip(&one_line(&d.title), 70)).color(CREAM()));
                             if d.status == DecisionStatus::Open && ghost(ui, "Decide").clicked() {
@@ -529,6 +528,11 @@ impl App {
     }
 
     fn project_menu(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+        // no border; the fill stays the default one
+        let wd = &mut ui.visuals_mut().widgets;
+        for w in [&mut wd.inactive, &mut wd.hovered, &mut wd.active, &mut wd.open] {
+            w.bg_stroke = egui::Stroke::NONE;
+        }
         ui.menu_button(RichText::new(it(I_FOLDER, "Project")).color(TEXT()), |ui| {
                     if ui.button(it(I_EDIT, "Edit goal & architecture")).clicked() {
                         self.dialog = Some(Dialog::EditProject { id: pd.project.id.clone(), version: pd.project.version, name: pd.project.name.clone(), desc: pd.project.description.clone(), goal: pd.project.goal.clone(), arch: pd.project.architecture.clone() });
@@ -739,7 +743,9 @@ impl App {
         }
     }
 
-    fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard, rank: usize) {
+    /// `row_h`: natural content height of the tallest card of this row (0 = unknown); a shorter card pads
+    /// itself above its button row so that the buttons sit at the bottom and all cards of the row are equally tall.
+    fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard, rank: usize, row_h: f32) {
         let t = &c.task;
         let selected = self.sel_task.as_deref() == Some(&t.id);
         let idle_queue = matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready);
@@ -757,6 +763,7 @@ impl App {
             ui.style_mut().interaction.selectable_labels = false; // chrome on cards is clickable; real content opts in below
             ui.spacing_mut().item_spacing = egui::vec2(3.0, 1.0);
             ui.set_width(ui.available_width());
+            let top = ui.cursor().top();
             // row 1: type + flags + age
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -771,7 +778,7 @@ impl App {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
                 if let Some(from) = t.unseen_from() {
-                    let r = chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created or changed by {from} since you last opened it; opening the task clears this"));
+                    let r = chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}: created or changed by {from} since you last opened it; opening the task clears this"));
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("new_chip", t.id.clone())), r.rect));
                     let _ = r;
@@ -825,6 +832,17 @@ impl App {
             if t.status == TaskStatus::Review && !c.issues.is_empty() {
                 one(ui, format!("{} open evidence issue(s)", c.issues.len()), AMBER());
             }
+            // Fill up to the height of the row's tallest card, so the button row sits at the card's bottom.
+            let ctx = ui.ctx().clone();
+            let row_key = egui::Id::new(("card_buttons_h", t.id.clone()));
+            let buttons_h = ctx.data(|d| d.get_temp::<f32>(row_key)).unwrap_or(0.0);
+            let used = ui.cursor().top() - top;
+            let spacing_y = ui.spacing().item_spacing.y;
+            let want = row_h - used - buttons_h;
+            let pad = if buttons_h > 0.0 && want > spacing_y + 0.5 { want - spacing_y } else { 0.0 };
+            if pad > 0.0 {
+                ui.add_space(pad);
+            }
             // actions: contextual ones inline, moves in a menu
             let row = ui.horizontal(|ui| {
                 // text-style buttons: no border or fill, flush with the card text
@@ -837,8 +855,11 @@ impl App {
                     w.bg_fill = Color32::TRANSPARENT;
                 }
                 let active = c.run.as_ref().map(|r| r.status.is_active()).unwrap_or(false);
-                if t.status == TaskStatus::Backlog && link_btn(ui, &it(I_BOLT, "Hermes")).on_hover_text("Define this idea with Hermes").clicked() {
-                    self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
+                if t.status == TaskStatus::Backlog {
+                    let label = if ui.available_width() >= 290.0 { "Discuss with orchestrator" } else { "Discuss" };
+                    if link_btn(ui, &it(I_BOLT, label)).on_hover_text("Open this project's orchestrator and name this task, so it starts with it").clicked() {
+                        self.acts.push(Action::OpenOrchestrator(t.project_id.clone(), Some(t.id.clone())));
+                    }
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
                     if link_btn(ui, &it(I_PLAY, "Start")).on_hover_text("Preview the start and permissions, then start").clicked() {
@@ -872,8 +893,22 @@ impl App {
                     });
                 }
             });
+            let natural = (ui.min_rect().bottom() - top) - if pad > 0.0 { pad + spacing_y } else { 0.0 };
+            let nat_key = egui::Id::new(("card_natural_h", t.id.clone()));
+            let (old_nat, old_btn) = (ctx.data(|d| d.get_temp::<f32>(nat_key)).unwrap_or(0.0), buttons_h);
+            ctx.data_mut(|d| {
+                d.insert_temp(nat_key, natural);
+                d.insert_temp(row_key, row.response.rect.height());
+            });
+            if (old_nat - natural).abs() > 0.5 || (old_btn - row.response.rect.height()).abs() > 0.5 {
+                ctx.request_repaint();
+            }
+            #[cfg(test)]
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(("card_buttons_rect", t.id.clone())), row.response.rect));
             ui.rect_contains_pointer(row.response.rect)
         });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("card_rect", t.id.clone())), resp.response.rect));
         // the whole card is the click target: click selects, double-click opens (buttons keep their own clicks)
         if !resp.inner && ui.rect_contains_pointer(resp.response.rect) {
             if ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
@@ -1112,7 +1147,7 @@ impl App {
                 self.dialog = Some(Dialog::MarkRun { run_id: r.id.clone(), status: RunStatus::Interrupted, reason: String::new(), force: false });
                 ui.close_menu();
             }
-        } else if ui.button(it(I_CROSS, "Close tmux window")).on_hover_text("Kills the finished tmux session; Pi's session log stays in the run directory").clicked() {
+        } else if ui.button(it(I_CROSS, "Close tmux window")).on_hover_text("Kills the finished tmux session; the session log stays in the run directory").clicked() {
             self.acts.push(Action::CloseSession(r.id.clone()));
             ui.close_menu();
         }

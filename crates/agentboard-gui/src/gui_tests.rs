@@ -16,6 +16,7 @@ struct Gui {
     ctx: egui::Context,
     time: f64,
     height: f32,
+    width: f32,
     _dir: tempfile::TempDir,
 }
 
@@ -23,7 +24,7 @@ fn user() -> Actor {
     Actor::user("test")
 }
 fn planner() -> Actor {
-    Actor { kind: "hermes".into(), via: "cli".into() }
+    Actor { kind: "script".into(), via: "cli".into() }
 }
 
 impl Gui {
@@ -39,8 +40,6 @@ impl Gui {
             cfg.paths.data_dir = Some(dir.path().join("data"));
             cfg.tmux.socket = format!("ab-guitest-{}", std::process::id());
             // Nothing here may launch a real agent: a start attempt ends in a failed run record.
-            cfg.pi.agent_dir = dir.path().join("no-agent");
-            cfg.pi.release_dir = Some(dir.path().join("no-release"));
             cfg.tmux.binary = dir.path().join("no-tmux").display().to_string();
             // the Agents header calls `omp usage`: never the real one in a test
             cfg.omp.binary = Some(dir.path().join("no-omp"));
@@ -49,13 +48,13 @@ impl Gui {
         };
         let ctx = egui::Context::default();
         let app = App::with_ctx(ctx.clone(), open());
-        Gui { app, other: open(), ctx, time: 0.0, height: 900.0, _dir: dir }
+        Gui { app, other: open(), ctx, time: 0.0, height: 900.0, width: 1400.0, _dir: dir }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.05;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, self.height))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.width, self.height))),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -81,19 +80,6 @@ impl Gui {
     fn click_ok(&mut self) {
         let (rect, enabled) = self.ok_button().expect("no dialog with a primary button is open");
         assert!(enabled, "the primary button is disabled");
-        let pos = rect.center();
-        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        self.frame(vec![egui::Event::PointerMoved(pos)]);
-        self.frame(vec![button(true)]);
-        self.frame(vec![button(false)]);
-        self.settle();
-    }
-
-    /// Click the segment of the start dialog's agent selector that is labelled `harness` ("pi" | "omp").
-    fn click_harness(&mut self, harness: &str) {
-        let id = egui::Id::new(("harness_choice", harness.to_string()));
-        self.settle();
-        let rect = self.ctx.data(|d| d.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("the start dialog shows no agent selector entry '{harness}'"));
         let pos = rect.center();
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![egui::Event::PointerMoved(pos)]);
@@ -198,7 +184,12 @@ fn stopping_a_run_is_one_click_without_a_dialog() {
 
 #[test]
 fn the_start_button_starts_exactly_what_the_dialog_shows() {
-    let mut g = Gui::new();
+    let mut g = Gui::with_config(|cfg, dir| {
+        write_standin_omp(&dir.join("bin/omp"));
+        cfg.omp.binary = Some(dir.join("bin/omp"));
+        cfg.omp.model = Some("stand/model".into());
+        cfg.omp.credential_provider = Some("none".into());
+    });
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let t = g.task(&p.id, "T");
     g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
@@ -221,7 +212,7 @@ fn the_start_button_starts_exactly_what_the_dialog_shows() {
     g.click_ok();
     let runs = g.other.list_runs_for_task(&t.id).unwrap();
     assert_eq!(runs.len(), 1, "{:?}", runs.iter().map(|r| &r.status).collect::<Vec<_>>());
-    // No Pi release and no tmux in this test: the attempt must fail closed, not launch.
+    // No tmux in this test: the attempt must fail closed, not launch.
     assert_eq!(runs[0].status, RunStatus::Failed);
     assert!(runs[0].status_note.contains("fail-closed") || runs[0].status_note.contains("start failed"), "{}", runs[0].status_note);
     let e = g.error().unwrap_or_default();
@@ -248,7 +239,7 @@ fn write_standin_omp(path: &std::path::Path) {
 }
 
 #[test]
-fn the_start_dialog_offers_the_agent_and_shows_the_harness_and_the_program() {
+fn the_start_dialog_shows_omp_and_the_program_and_has_no_agent_selector() {
     let mut g = Gui::with_config(|cfg, dir| {
         write_standin_omp(&dir.join("bin/omp"));
         cfg.omp.binary = Some(dir.join("bin/omp"));
@@ -265,15 +256,10 @@ fn the_start_dialog_offers_the_agent_and_shows_the_harness_and_the_program() {
         Some(Dialog::StartRun { preview: Ok(p), opts, .. }) => (p.harness, opts.harness, p.binary.clone()),
         other => panic!("expected the start dialog with a preview, got {}", if other.is_some() { "another dialog" } else { "nothing" }),
     };
-    // Untouched, the configured default applies (Pi) and no explicit choice is stored.
+    // omp is the only agent: no selector, no explicit choice stored, the program identity is shown.
     let (h, explicit, binary) = shown(&g);
-    assert_eq!((h, explicit), (Harness::Pi, None));
-    assert!(binary.is_none());
-
-    // Choosing omp in the dialog re-previews with omp: the program identity is now part of what is shown.
-    g.click_harness("omp");
-    let (h, explicit, binary) = shown(&g);
-    assert_eq!((h, explicit), (Harness::Omp, Some(Harness::Omp)));
+    assert_eq!((h, explicit), (Harness::Omp, None));
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("harness_choice", "pi")))).is_none(), "no agent selector any more");
     let binary = binary.expect("the omp preview names the exact program");
     assert_eq!(binary.version, "omp/19.4.11");
     assert_eq!(binary.sha256.len(), 64);
@@ -284,11 +270,6 @@ fn the_start_dialog_offers_the_agent_and_shows_the_harness_and_the_program() {
     // The dialog's preview carries the login and the devices too
     assert_eq!(pv.plan.agent.as_ref().and_then(|a| a.credential_provider.as_deref()), Some("standin"));
     assert!(!pv.plan.devices.is_empty());
-
-    // Switching back is possible, and the choice is explicit then
-    g.click_harness("pi");
-    assert_eq!(shown(&g).1, Some(Harness::Pi));
-    g.click_harness("omp");
 
     // The click on the primary button starts exactly this omp start: a run row with harness omp exists
     // (it fails closed afterwards because this test has no tmux).
@@ -536,7 +517,7 @@ fn needs_you_in_the_gui_is_the_core_list_in_the_same_order_and_survives_a_restar
     g.other.move_task(&user(), &ready.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
     g.other.create_start_request(&planner(), &ready.id, serde_json::json!({}), "").unwrap();
     let expected = agentboard_core::needsyou::needs_you(&g.other, Some(&p.id)).unwrap();
-    assert_eq!(expected.iter().map(|i| i.priority).collect::<Vec<_>>(), [1, 3, 4, 7], "the decision Hermes opened is also a lowest-priority group of what agents created");
+    assert_eq!(expected.iter().map(|i| i.priority).collect::<Vec<_>>(), [1, 3, 4, 7], "the decision the script opened is also a lowest-priority group of what agents created");
 
     g.app.open_project(&p.id);
     g.app.attention_open = true;
@@ -796,4 +777,60 @@ fn the_task_view_and_the_overview_show_tokens_from_the_session_log_and_an_estima
     g.settle();
     let o = usage_text(&g, "project_usage_text").expect("the overview shows the project's usage");
     assert!(o.contains("1 run(s) with unknown usage") && o.contains("cost 3.0000"), "{o}");
+}
+
+/// The cards of one row of a lane are equally tall and their button rows end at the same height.
+#[test]
+fn cards_of_one_row_are_equally_tall_and_their_buttons_sit_at_the_bottom() {
+    let mut g = Gui::new();
+    g.width = 1000.0; // not wide: lanes are stacked and cards flow in rows of three
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    // three ideas: a plain one, one with an open decision and a dependency, one that waits for two others
+    let a = g.task(&p.id, "Plain idea");
+    let b = g.task(&p.id, "An idea with a decision and a dependency, so that its card has more chips and a longer title that wraps");
+    let c = g.task(&p.id, "Third");
+    g.other.add_decision(&user(), &p.id, Some(&b.id), "Which sensor?", "", None).unwrap();
+    g.other.add_dependency(&user(), &b.id, &c.id).unwrap();
+    // three in progress, one of them blocked with a reason (an extra line on its card)
+    let ids: Vec<String> = (1..=3).map(|n| g.task(&p.id, &format!("Work {n}")).id).collect();
+    for id in &ids {
+        g.other.move_task(&user(), id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+        g.other.move_task(&user(), id, TaskStatus::InProgress, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }).unwrap();
+    }
+    g.other.move_task(&user(), &ids[1], TaskStatus::Blocked, &MoveOpts { reason: Some("waits for a part that was ordered a week ago and has not arrived".into()), ..Default::default() }).unwrap();
+    g.app.open_project(&p.id);
+    g.settle();
+    g.settle();
+    let rect = |id: &str| g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("card_rect", id.to_string())))).unwrap_or_else(|| panic!("card {id} not drawn"));
+    let btn = |id: &str| g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("card_buttons_rect", id.to_string())))).unwrap_or_else(|| panic!("buttons of {id} not drawn"));
+    for row in [vec![&a.id, &b.id, &c.id], ids.iter().collect::<Vec<_>>()] {
+        let heights: Vec<f32> = row.iter().map(|id| rect(id).height()).collect();
+        let tallest = heights.iter().cloned().fold(0.0_f32, f32::max);
+        assert!(tallest - heights.iter().cloned().fold(f32::MAX, f32::min) < 1.5, "heights of a row differ: {heights:?}");
+        let bottoms: Vec<f32> = row.iter().map(|id| rect(id).bottom() - btn(id).bottom()).collect();
+        assert!(bottoms.iter().all(|b| (b - bottoms[0]).abs() < 1.5), "button rows are not at the same distance from the card bottom: {bottoms:?}");
+        let tops: Vec<f32> = row.iter().map(|id| btn(id).top()).collect();
+        assert!(tops.iter().all(|t| (t - tops[0]).abs() < 1.5), "button rows are not aligned across the row: {tops:?}");
+    }
+    // and the cards really differ in content: without the equalisation the plain one is shorter
+    let natural = |id: &str| g.ctx.data(|d| d.get_temp::<f32>(egui::Id::new(("card_natural_h", id.to_string())))).unwrap();
+    assert!(natural(&b.id) > natural(&a.id) + 3.0 || natural(&ids[1]) > natural(&ids[0]) + 3.0, "the test needs cards of different content height");
+}
+
+/// "Discuss with orchestrator" opens the orchestrator dialog for that task; the opening message names it.
+#[test]
+fn discuss_with_orchestrator_names_the_task_in_the_dialog() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Idea to discuss");
+    g.app.apply(Action::OpenOrchestrator(p.id.clone(), Some(t.id.clone())));
+    match &g.app.dialog {
+        Some(Dialog::Orchestrator { focus, preview, .. }) => {
+            assert_eq!(focus.as_deref(), Some(t.id.as_str()));
+            if let Ok(pv) = preview {
+                assert_eq!(pv.focus_task.as_deref(), Some(t.id.as_str()));
+            }
+        }
+        _ => panic!("the orchestrator dialog should be open"),
+    }
 }

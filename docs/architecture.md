@@ -1,15 +1,15 @@
 # Architecture
 
 ```
- you ──► agentboard-gui (egui)      Hermes ──► agentboard CLI (+ skill)
+ you ──► agentboard-gui (egui)      you / scripts ──► agentboard CLI
               │                                     │
               └──────────────► agentboard-core ◄────┘          (one rules implementation)
                                    │   │   │
                      SQLite (WAL)  │   │   └─ git (argv, hooks/fsmonitor disabled on host calls)
                                    │   └───── tmux -L agentboard  ──►  agentboard runner <run>
-                                   │                                     └─ bwrap … pi | omp (interactive TUI)
+                                   │                                     └─ bwrap … omp (interactive TUI)
                                    ├───────── run dir: input/ output/ artifacts/ sessions/
-                                   │            + pi-agent/ (Pi) or omp-agent/ omp-logs/ credentials/ (omp)
+                                   │            + omp-agent/ omp-logs/ credentials/
                                    └───────── orchestrators/<project>/ and challenges/<o-id>/ (advisory omp sessions)
                                                  bridge socket served by the session's runner (orchestrator only)
 ```
@@ -21,12 +21,10 @@
 | `agentboard-core` | advisory sessions (orchestrator, Challenge), the board bridge, messages to workers, combined starts, data model, SQLite schema + migrations, transition rules, approvals, runs (start/reconcile/stop), cage plan + preflight, devices, omp harness (binary identity, pinned settings, login hand-over), report ingest, git, tmux, terminal, review, overview, export, doctor |
 | `agentboard-cli` | binary `agentboard`: human text + `--json`, stable exit codes; hidden `runner` subcommand executed inside tmux |
 | `agentboard-gui` | binary `agentboard-gui`: projects, board, task, agents, settings views |
-| `pi-extension/agentboard.ts` | Pi extension loaded only in AgentBoard runs (`pi -ne -e …`): `agentboard_report` tool + lifecycle signals |
-| `pi-extension/agentboard-omp.ts` | the same contract for omp (`omp -e … --no-extensions`); omp's events are mapped, main agent only |
+| `pi-extension/agentboard-omp.ts` | omp extension of worker runs: `agentboard_report` tool + lifecycle signals (`omp -e … --no-extensions`); omp's events are mapped, main agent only |
 | `pi-extension/agentboard-advisor.ts` | omp extension of the advisory roles: lifecycle signals, the `board_*` tools (client of the bridge socket) or `challenge_answer` |
-| `hermes-skill/agentboard` | behaviour rules for Hermes (not a security mechanism) |
 
-The GUI and the CLI never implement rules themselves; both call `Board` methods. The GUI acts as actor `user@gui`; the CLI's actor is `user` in an interactive terminal, `script` otherwise, or whatever `--actor`/`AGENTBOARD_ACTOR` declares (`hermes`).
+The GUI and the CLI never implement rules themselves; both call `Board` methods. The GUI acts as actor `user@gui`; the CLI's actor is `user` in an interactive terminal, `script` otherwise, or whatever `--actor`/`AGENTBOARD_ACTOR` declares (`orchestrator`, `agent`, ...).
 
 ## Data model (SQLite)
 
@@ -50,28 +48,28 @@ Run status (technical): `starting, running, waiting_for_user, exited, failed, in
 - `exited` = exit code 0 = process success only.
 - Process identity = (boot id, pid, start time from `/proc/<pid>/stat`). A bare PID is never trusted.
 - `reconcile()` (GUI start, every 5 s while runs are active, most CLI reads): runner verifiably alive → fine; runner gone + agent gone → `interrupted`; runner gone but the agent alive → `unknown`; reboot → `interrupted`; not enough information → `unknown`. Nothing is ever restarted. It also deletes login tokens of runs that are no longer active.
-- The columns `runs.pi_pid` / `pi_starttime` keep their names from the Pi-only days and mean "the agent process the runner spawned" (bwrap when caged) for Pi and omp alike.
+- The columns `runs.pi_pid` / `pi_starttime` keep their names from the Pi-only days and mean "the agent process the runner spawned" (bwrap when caged); reconcile reads them the same way for old Pi runs (liveness only).
 - "Last activity" is `last_event_at`: the time of the last recorded event, never an estimate.
 
 ## Runs
 
-1. Preview (read-only): **agent (Pi or omp, and for omp the exact program: path, sha256, version)**, model, status, dependencies, base commit, uncommitted changes in the original checkout (shown, never copied), branch/worktree names, full cage plan (mounts, devices found, the login that would be handed over), blockers.
+1. Preview (read-only): **agent (omp: the exact program: path, sha256, version)**, model, status, dependencies, base commit, uncommitted changes in the original checkout (shown, never copied), branch/worktree names, full cage plan (mounts, devices found, the login that would be handed over), blockers.
 2. Start: the owner reads the preview (GUI start dialog, button "Start"; `run preview` in the CLI) and starts with one click or one command; there is no confirmation step after it (see `security.md`). Other actors can only create a **start request**; the owner starts it the same way (`run approve`, or "Review & approve" in the GUI).
 3. Reservation in one transaction (run row `starting` + task `in_progress`).
 4. Worktree `…/worktrees/<project>/<task>/<run>` on new branch `ab/<run>/<task>` from the documented base commit. Existing branches/paths are never reused.
-5. Run dir: `input/brief.md` (task, decisions, rules) and `input/matplotlibrc`, then for Pi the curated `pi-agent/settings.json` (no packages/extensions), for omp `omp-agent/config.yml` (the pinned settings), `omp-logs/` and `credentials/token`; `output/`, `artifacts/`, `sessions/`.
-6. omp only: capability checks (required flags in `omp --help`, every pinned setting reported back by `omp config list --scope global --json`), then the login token is fetched on the host. Cage preflight (fail-closed), then `tmux -L agentboard new-session … agentboard runner <run>`.
+5. Run dir: `input/brief.md` (task, decisions, rules) and `input/matplotlibrc`, then `omp-agent/config.yml` (the pinned settings), `omp-logs/` and `credentials/token`; `output/`, `artifacts/`, `sessions/`.
+6. Capability checks (required flags in `omp --help`, every pinned setting reported back by `omp config list --scope global --json`), then the login token is fetched on the host. Cage preflight (fail-closed), then `tmux -L agentboard new-session … agentboard runner <run>`.
 7. Runner: claims the run (CAS), re-checks the previewed omp program (sha256), re-runs the preflight, starts the agent interactively, ingests reports/events every second, records the exit and its cause, deletes the login token, leaves the pane open for reading (`remain-on-exit`). Closing the last window of an idle worker ends it (about three seconds later); a working one keeps running.
 
 ## Reports
 
-The agent (Pi or omp) calls the `agentboard_report` tool (extension); the extension writes `output/reports/<ts>-<rand>.json` atomically (tmp + rename) and appends lifecycle events to `output/events.jsonl`. The host validates everything: schema, run/task ids, size caps, list limits; files opened with `O_NOFOLLOW` and their real path verified (no symlink tricks); invalid reports are stored as rejected with the reason. Nothing in a report is ever executed.
+The agent (omp) calls the `agentboard_report` tool (extension); the extension writes `output/reports/<ts>-<rand>.json` atomically (tmp + rename) and appends lifecycle events to `output/events.jsonl`. The host validates everything: schema, run/task ids, size caps, list limits; files opened with `O_NOFOLLOW` and their real path verified (no symlink tricks); invalid reports are stored as rejected with the reason. Nothing in a report is ever executed.
 
 ## omp as a worker (verified against omp 19.4.11)
 
-The harness is chosen per run (`run start --harness omp`, the Agent selector of the start dialog; `[run] harness` sets the default and stays `pi` until you change it). It is stored on the run (`runs.harness`, migration v4; older runs read as `pi`) and is part of the preview.
+omp is the only agent program (Pi was removed at the cutover; `--harness pi` and `[run] harness = "pi"` are refused). The harness is stored on the run (`runs.harness`, migration v4); runs from before the cutover read as `pi` and show as "pi (removed)": they stay fully readable (reports, diffs, candidates, session files, export, backup, reconcile, cage-inspect), nothing can be started from them.
 
-- **Launch.** Interactive TUI in tmux, same cage rules as Pi (see `security.md`). One omp binary, mounted read-only at `/opt/omp/omp`; the approved path, sha256 and `--version` string are recorded with the run and re-checked by the runner. Flags: `-e <AgentBoard extension> --no-extensions --no-context-files --no-rules --no-skills --no-spotlight --no-judge --no-title --session-dir <run>/sessions --append-system-prompt <brief> --model … [--thinking …] [first message]`. No `--offline` flag is passed so the requested web search and URL reading can use the enabled network; the effect of omp's `--offline` option on those tools was not tested. There is no `--tools` restriction: omp's `task` (sub-agent) tool stays enabled; its sub-agents run in the same cage and inside the same process.
+- **Launch.** Interactive TUI in tmux, cage rules in `security.md`. One omp binary, mounted read-only at `/opt/omp/omp`; the approved path, sha256 and `--version` string are recorded with the run and re-checked by the runner. Flags: `-e <AgentBoard extension> --no-extensions --no-context-files --no-rules --no-skills --no-spotlight --no-judge --no-title --session-dir <run>/sessions --append-system-prompt <brief> --model … [--thinking …] [first message]`. No `--offline` flag is passed so the requested web search and URL reading can use the enabled network; the effect of omp's `--offline` option on those tools was not tested. There is no `--tools` restriction: omp's `task` (sub-agent) tool stays enabled; its sub-agents run in the same cage and inside the same process.
 - **Settings.** omp's agent directory is a per-run directory whose `config.yml` holds only the pinned settings (no setup wizard, no update check, no composer prediction or recap requests, no cache warming, no telemetry, no memory, no project MCP servers, no per-command approvals, no automatic issue reports). omp silently ignores a setting name it does not know, so after writing the file AgentBoard asks omp (`config list --scope global --json`, inside a throw-away cage) whether each pinned setting is recognised with the expected value; any miss, and any required flag missing from `omp --help`, refuses the start and names it.
 - **Login.** `omp token <provider>` runs on the host (omp's own login store and key vault); the token goes into `credentials/token` (0600) and is mounted read-only. A launcher inside the cage reads it into the environment of the omp process (`OPENAI_CODEX_OAUTH_TOKEN` for `openai-codex`; other providers need `[omp] credential_env`). It is never on a command line, in the database or in the audit log, and it is deleted when the run ends (or by `reconcile` after a crash). A token with less than 12 hours left is refreshed first.
 - **Extension signals** (`pi-extension/agentboard-omp.ts`, main agent only; omp's sub-agents also load the extension, so `agentboard_report` is withdrawn from them and every lifecycle handler checks `ctx.agent.kind`):
@@ -147,7 +145,7 @@ There is no operation for deciding, superseding, starting, approving, marking do
 `crates/agentboard-core/src/usage.rs`. Nothing limits, warns or blocks; every number says where it comes from.
 
 - **Provider windows.** The host runs `omp usage --json` (omp's own command; no arguments besides these, no credential on the command line, never in a cage). The JSON (`reports[].limits[]` with `window.label`, `window.resetsAt`, `amount.usedFraction`, `status`) is parsed defensively; account emails and ids in it are never read or stored (accounts of one provider are only numbered). The answer is cached for 60 s per omp binary; the cache keeps the time it was fetched and the display shows that age. The GUI fetches in a background thread and never blocks a frame. Missing binary, non-zero exit, no answer in 20 s, non-JSON or unrecognised structure, or no account: `unknown (reason)` and no numbers, never the previous answer. Verified format: omp 19.4.11 (the plain-text output is not parsed).
-- **Per-run tokens.** All `*.jsonl` files below `<run dir>/sessions` (omp and Pi journals alike): every record with `message.role = "assistant"` and a `usage` object counts as one model call; `input`, `cacheRead`, `cacheWrite` and `output` are summed, also per model (`provider/model`). Lines that are not JSON are counted and reported, not summed. No journal or none readable: `unknown`, never 0. Results are cached by file size and modification time. Not covered: orchestrator and Challenge sessions (they are not runs). The journal's own `cost` fields are ignored.
+- **Per-run tokens.** All `*.jsonl` files below `<run dir>/sessions` (omp journals; old Pi journals are read the same way): every record with `message.role = "assistant"` and a `usage` object counts as one model call; `input`, `cacheRead`, `cacheWrite` and `output` are summed, also per model (`provider/model`). Lines that are not JSON are counted and reported, not summed. No journal or none readable: `unknown`, never 0. Results are cached by file size and modification time. Not covered: orchestrator and Challenge sessions (they are not runs). The journal's own `cost` fields are ignored.
 - **Cost.** Only when `[prices."<model>"]` (`input`, `cache_read`, `output`, per million tokens, any currency) is configured: tokens times the price of the model name `provider/model` or, failing that, the bare model name. Models without an entry are listed as not priced and not counted. Cache-write tokens are shown in JSON but not priced. There is no built-in table.
 - Shown in: the Agents view header (windows), the task view (per run), the project Overview (per project), `agentboard usage`, `agentboard run show <run>`.
 
@@ -158,9 +156,9 @@ There is no operation for deciding, superseding, starting, approving, marking do
 | egui/eframe 0.31 (glow, x11 only) | native, small, no web stack; immediate-mode fits a frequently changing board. Pinned to a version whose API was verified while building. |
 | rusqlite 0.34 with bundled SQLite | no system SQLite needed, WAL + `VACUUM INTO` available |
 | tmux with a dedicated socket (`-L agentboard`) | sessions survive GUI restarts; you attach from any terminal; never touches your own tmux sessions |
-| Pi and omp in their normal interactive TUI (not RPC, not print mode) | you must be able to steer the agent directly; RPC would replace the terminal. Structured state comes from our own extension instead. |
+| omp in its normal interactive TUI (not RPC, not print mode) | you must be able to steer the agent directly; RPC would replace the terminal. Structured state comes from our own extension instead. |
 | omp: `-e` plus `--no-extensions` (not `--trusted-extension`) | the pinned omp 19.4.11 documents `--trusted-extension` but does not list it in `--help`; explicit-only loading with `-e` is what was tested (workspace extensions, hooks, MCP servers and context files stay unloaded) |
-| `PI_CODING_AGENT_DIR` = curated per-run dir | Pi loads none of your installed extensions/packages; only `models.json` (provider config incl. API key) is mounted read-only |
+| `PI_CODING_AGENT_DIR` = per-run dir (omp reads this name too) | omp loads none of your installed extensions or settings; only the pinned `config.yml` exists there |
 | bubblewrap | available, unprivileged user namespaces work on this machine (Ubuntu ships an AppArmor profile for bwrap); no daemon |
 | git through argv with `core.hooksPath=/dev/null` and `core.fsmonitor=false` on host calls | the agent controls worktree contents; host-side git must not execute anything from them |
 | `git merge-tree --write-tree` for conflict checks | read-only dry run, does not touch any checkout |

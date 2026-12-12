@@ -14,17 +14,19 @@ pub struct Config {
     pub paths: PathsConfig,
     pub terminal: TerminalConfig,
     pub tmux: TmuxConfig,
-    pub pi: PiConfig,
     pub omp: OmpConfig,
     pub run: RunConfig,
     pub cage: CageConfig,
     pub permissions: PermissionsConfig,
-    pub hermes: HermesConfig,
     /// `[prices.<model>]`: per million tokens, for the optional cost estimate. No built-in table.
     pub prices: std::collections::BTreeMap<String, ModelPrice>,
     /// Loaded from this file (not serialized).
     #[serde(skip)]
     pub source: Option<PathBuf>,
+    /// Sections of an old configuration that no longer do anything (`[pi]`, `[hermes]`); ignored on
+    /// load, reported by `doctor` (not serialized).
+    #[serde(skip)]
+    pub legacy_keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,7 +36,7 @@ pub struct PathsConfig {
     pub data_dir: Option<PathBuf>,
     /// Defaults to <data_dir>/worktrees.
     pub worktree_dir: Option<PathBuf>,
-    /// Where new project folders are created (Hermes asks first). Defaults to ~/Agentboard.
+    /// Where new project folders are created (the orchestrator asks first). Defaults to ~/Agentboard.
     pub projects_dir: Option<PathBuf>,
     /// Refuse to create worktrees / run dirs when less space is free.
     pub min_free_mb: u64,
@@ -59,34 +61,11 @@ pub struct TmuxConfig {
     pub socket: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PiConfig {
-    /// Pi's normal config directory (models.json with provider settings lives here).
-    pub agent_dir: PathBuf,
-    /// Pi launcher used for uncaged runs.
-    pub launcher: PathBuf,
-    /// Directory containing the managed Pi release (node_modules/.bin/pi). Auto-detected when empty.
-    pub release_dir: Option<PathBuf>,
-    /// Node.js installation used by Pi. Auto-detected when empty.
-    pub node_dir: Option<PathBuf>,
-    /// Model passed with --model. None = Pi's default model.
-    pub model: Option<String>,
-    /// Keys copied from Pi's settings.json into the per-run curated settings.
-    /// `packages` / `extensions` are deliberately not copied.
-    pub settings_keys: Vec<String>,
-    /// Files from agent_dir bind-mounted read-only into the curated per-run Pi
-    /// config dir. They may contain credentials (models.json holds API keys).
-    pub credential_files: Vec<String>,
-    /// Send an initial "start the task" message so Pi begins immediately.
-    pub autostart: bool,
-}
-
 /// Which agent program new runs use unless the start says otherwise.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunConfig {
-    /// "pi" (default until the owner flips it) or "omp".
+    /// "omp" (the only agent program). Old configurations with "pi" are refused at the start of a run.
     pub harness: String,
 }
 
@@ -125,14 +104,14 @@ impl Default for OmpConfig {
 
 impl Default for RunConfig {
     fn default() -> Self {
-        RunConfig { harness: "pi".into() }
+        RunConfig { harness: "omp".into() }
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CageConfig {
-    /// When true, Pi is never started outside the cage unless the user
+    /// When true, the agent is never started outside the cage unless the user
     /// explicitly chooses an uncaged start for one run.
     pub required: bool,
     pub bwrap: PathBuf,
@@ -160,20 +139,6 @@ pub struct ModelPrice {
     pub input: f64,
     pub cache_read: f64,
     pub output: f64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HermesConfig {
-    pub binary: String,
-    /// Extra arguments for `hermes chat` (e.g. ["-m", "provider/model"]).
-    pub args: Vec<String>,
-}
-
-impl Default for HermesConfig {
-    fn default() -> Self {
-        HermesConfig { binary: "hermes".into(), args: vec![] }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -222,34 +187,6 @@ impl Default for TmuxConfig {
     }
 }
 
-impl Default for PiConfig {
-    fn default() -> Self {
-        let agent = home().join(".pi/agent");
-        PiConfig {
-            launcher: agent.join("bin/pi"),
-            agent_dir: agent,
-            release_dir: None,
-            node_dir: None,
-            model: None,
-            settings_keys: [
-                "defaultProvider",
-                "defaultModel",
-                "defaultThinkingLevel",
-                "enabledModels",
-                "compaction",
-                "retry",
-                "theme",
-                "hideThinkingBlock",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            credential_files: vec!["models.json".into()],
-            autostart: true,
-        }
-    }
-}
-
 impl Default for CageConfig {
     fn default() -> Self {
         CageConfig {
@@ -293,17 +230,19 @@ impl Default for Config {
             paths: PathsConfig::default(),
             terminal: TerminalConfig::default(),
             tmux: TmuxConfig::default(),
-            pi: PiConfig::default(),
             omp: OmpConfig::default(),
             run: RunConfig::default(),
             cage: CageConfig::default(),
             permissions: PermissionsConfig::default(),
-            hermes: HermesConfig::default(),
             prices: Default::default(),
             source: None,
+            legacy_keys: vec![],
         }
     }
 }
+
+/// Configuration sections of removed features: still accepted in old files, ignored.
+pub const LEGACY_SECTIONS: &[&str] = &["pi", "hermes"];
 
 pub fn default_config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("AGENTBOARD_CONFIG") {
@@ -319,14 +258,19 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> AbResult<Config> {
+        let mut legacy_keys = vec![];
         let mut cfg = if path.exists() {
             let text = std::fs::read_to_string(path)?;
+            if let Ok(toml::Value::Table(t)) = toml::from_str::<toml::Value>(&text) {
+                legacy_keys = LEGACY_SECTIONS.iter().filter(|k| t.contains_key(**k)).map(|k| k.to_string()).collect();
+            }
             toml::from_str::<Config>(&text)
                 .map_err(|e| AbError::Invalid(format!("config {}: {e}", path.display())))?
         } else {
             Config::default()
         };
         cfg.source = Some(path.to_path_buf());
+        cfg.legacy_keys = legacy_keys;
         Ok(cfg)
     }
 
@@ -363,44 +307,6 @@ impl Config {
     pub fn assets_dir(&self) -> PathBuf {
         self.data_dir().join("assets")
     }
-
-    /// Resolve the Pi release directory (contains node_modules/.bin/pi).
-    pub fn pi_release_dir(&self) -> AbResult<PathBuf> {
-        if let Some(d) = &self.pi.release_dir {
-            return Ok(d.clone());
-        }
-        let install = self.pi.agent_dir.join("install");
-        let ver = std::fs::read_to_string(install.join("current-version")).map_err(|e| {
-            AbError::Environment(format!(
-                "cannot read Pi version file {}: {e}",
-                install.join("current-version").display()
-            ))
-        })?;
-        let ver = ver.trim();
-        if ver.is_empty() || ver.contains('/') || ver.starts_with('.') {
-            return Err(AbError::Environment(format!("invalid Pi version string '{ver}'")));
-        }
-        let dir = install.join("releases").join(ver);
-        if !dir.join("node_modules/.bin/pi").exists() {
-            return Err(AbError::Environment(format!("Pi executable missing in {}", dir.display())));
-        }
-        Ok(dir)
-    }
-
-    /// Resolve the Node.js installation used by Pi (canonical path, no symlinks).
-    pub fn pi_node_dir(&self) -> AbResult<PathBuf> {
-        let d = match &self.pi.node_dir {
-            Some(d) => d.clone(),
-            None => xdg("XDG_DATA_HOME", ".local/share").join("pi-node/current"),
-        };
-        let d = std::fs::canonicalize(&d)
-            .map_err(|e| AbError::Environment(format!("Pi node dir {}: {e}", d.display())))?;
-        if !d.join("bin/node").exists() {
-            return Err(AbError::Environment(format!("node binary missing in {}", d.display())));
-        }
-        Ok(d)
-    }
-
 
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()

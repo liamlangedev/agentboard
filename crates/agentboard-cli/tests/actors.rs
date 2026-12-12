@@ -73,7 +73,7 @@ fn other_actors_cannot_decide_force_start_approve_or_register_and_nothing_change
     let (project, task, decision, request) = fixture(dir);
     let board = board_with_run(dir, &project, &task, "r-aaaaaaaaaa", "interrupted");
     let before_events = board.list_events(None, None, None, 1000, 0).unwrap().len();
-    for actor in ["script", "hermes", "agent", "orchestrator"] {
+    for actor in ["script", "agent", "orchestrator"] {
         for action in owner_actions(&project, &task, &decision, &request) {
             let mut args = vec!["--json", "--actor", actor];
             args.extend(action.iter().copied());
@@ -150,7 +150,7 @@ fn a_stale_review_is_refused_even_for_the_user() {
     let t = board.get_task(&task).unwrap();
     board.move_task(&agentboard_core::model::Actor::user("t"), &task, agentboard_core::model::TaskStatus::Review, &agentboard_core::board::MoveOpts { reason: Some("r".into()), force: true, expected_version: None }).unwrap();
     let stamp = board.review_binding(&board.get_task(&task).unwrap(), None).unwrap().stamp();
-    board.add_decision(&agentboard_core::model::Actor { kind: "hermes".into(), via: "cli".into() }, &project, Some(&t.id), "late question", "", None).unwrap();
+    board.add_decision(&agentboard_core::model::Actor { kind: "script".into(), via: "cli".into() }, &project, Some(&t.id), "late question", "", None).unwrap();
     let e = board.approve_done_selected(&agentboard_core::model::Actor::user("t"), &task, "", true, None, Some(&stamp)).unwrap_err();
     assert!(e.to_string().contains("review is stale, look again"), "{e}");
 }
@@ -168,15 +168,22 @@ fn a_start_by_the_user_launches_one_run_and_only_one_and_stop_is_one_command() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let socket = format!("ab-authtest-{}", std::process::id());
-    let fake_pi = dir.join("release/node_modules/.bin/pi");
-    std::fs::create_dir_all(fake_pi.parent().unwrap()).unwrap();
-    std::fs::write(&fake_pi, "#!/bin/sh\nexec sleep 120\n").unwrap();
-    std::fs::set_permissions(&fake_pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::create_dir_all(dir.join("node/bin")).unwrap();
-    std::fs::write(dir.join("node/bin/node"), "").unwrap();
+    // stand-in omp: answers the checks of a start, then, as the agent, just waits
+    let fake_omp = dir.join("bin/omp");
+    {
+        let flags: String = agentboard_core::omp::REQUIRED_FLAGS.iter().map(|f| format!("      {f}=<value>\n")).collect();
+        let mut m = serde_json::Map::new();
+        for (k, v) in agentboard_core::omp::required_settings() {
+            m.insert(k.to_string(), serde_json::json!({"value": v}));
+        }
+        let body = format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\nesac\nexec sleep 120\n", serde_json::Value::Object(m));
+        std::fs::create_dir_all(fake_omp.parent().unwrap()).unwrap();
+        std::fs::write(&fake_omp, body).unwrap();
+        std::fs::set_permissions(&fake_omp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
     std::fs::create_dir_all(dir.join("work")).unwrap();
     std::fs::write(dir.join("absent.toml"), format!(
-        "[paths]\ndata_dir = \"{d}/data\"\n[tmux]\nsocket = \"{socket}\"\n[cage]\nrequired = false\n[pi]\nagent_dir = \"{d}/agent\"\nrelease_dir = \"{d}/release\"\nnode_dir = \"{d}/node\"\nautostart = false\n", d = dir.display())).unwrap();
+        "[paths]\ndata_dir = \"{d}/data\"\n[tmux]\nsocket = \"{socket}\"\n[cage]\nrequired = false\n[omp]\nbinary = \"{d}/bin/omp\"\nmodel = \"stand/model\"\ncredential_provider = \"none\"\nautostart = false\n", d = dir.display())).unwrap();
 
     let project = create(dir, &["project", "create", "e2e"])["id"].as_str().unwrap().to_owned();
     {
@@ -190,7 +197,7 @@ fn a_start_by_the_user_launches_one_run_and_only_one_and_stop_is_one_command() {
     let start = ["--json", "--actor", "user", "run", "start", &task, "--uncaged", "--no-terminal"];
 
     // An agent's label cannot start it: it only leaves a request.
-    let refused = detached(dir, &["--json", "--actor", "hermes", "run", "start", &task, "--uncaged", "--no-terminal"], false);
+    let refused = detached(dir, &["--json", "--actor", "script", "run", "start", &task, "--uncaged", "--no-terminal"], false);
     assert_eq!(refused.status.code(), Some(5));
     assert!(create_list(dir).is_empty(), "a start by another actor must not create a run");
 
@@ -218,7 +225,7 @@ fn a_start_by_the_user_launches_one_run_and_only_one_and_stop_is_one_command() {
 
     // Stopping is one command of the user's; another actor cannot.
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    assert_eq!(detached(dir, &["--json", "--actor", "hermes", "run", "stop", &run], false).status.code(), Some(5));
+    assert_eq!(detached(dir, &["--json", "--actor", "script", "run", "stop", &run], false).status.code(), Some(5));
     assert!(detached(dir, &stop, false).status.success());
     let mut ended = false;
     for _ in 0..60 {

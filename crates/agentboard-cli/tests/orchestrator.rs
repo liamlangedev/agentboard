@@ -103,7 +103,7 @@ fn the_orchestrator_is_caged_attaches_once_serves_the_bridge_and_resumes_with_fr
     std::fs::write(od.join("scratch/calls.json"), calls.to_string()).unwrap();
 
     // another actor cannot open it: no session
-    let refused = s.detached(&["--json", "--actor", "hermes", "orchestrator", "open", &project, "--no-terminal"]);
+    let refused = s.detached(&["--json", "--actor", "script", "orchestrator", "open", &project, "--no-terminal"]);
     assert_eq!(refused.status.code(), Some(5), "{}", String::from_utf8_lossy(&refused.stderr));
     assert!(s.json(&["orchestrator", "list"]).as_array().unwrap().is_empty());
 
@@ -230,7 +230,7 @@ fn a_new_project_shell_gets_its_orchestrator_with_the_interview_prompt() {
     standin_omp(&d.join("bin/omp"), "cp /agentboard/in/opening.md /agentboard/out/opening-seen.md\nexec sleep 300\n");
     s.use_omp(&d.join("bin/omp"), "");
     let args = ["--json", "--actor", "user", "orchestrator", "new", "Silent speech glasses", "--no-terminal"];
-    assert!(!s.detached(&["--json", "--actor", "hermes", "orchestrator", "new", "Silent speech glasses", "--no-terminal"]).status.success());
+    assert!(!s.detached(&["--json", "--actor", "script", "orchestrator", "new", "Silent speech glasses", "--no-terminal"]).status.success());
     assert!(s.detached(&args).status.success());
     let projects = s.json(&["project", "list"]);
     // the attempt by another actor left a bare project shell (harmless: its orchestrator can still be opened later)
@@ -512,4 +512,28 @@ exec sleep 300
     let mine = all.as_array().unwrap().iter().find(|c| c["claim"] == "the plot shows a trend").expect("the request is recorded");
     assert_eq!(mine["status"], "requested", "it waits for the owner: {mine}");
     assert!(s.detached(&own).status.success(), "the owner's own call starts one");
+}
+
+/// "Discuss with orchestrator": `orchestrator open --task` names the task in the opening message of a
+/// fresh session; a task of another project is refused.
+#[test]
+fn opening_the_orchestrator_for_a_task_names_that_task_in_its_opening_message() {
+    let s = Scratch::new("orchfocus", "");
+    let d = s.path().to_path_buf();
+    standin_omp(&d.join("bin/omp"), "cp /agentboard/in/opening.md /agentboard/out/opening-seen.md\nexec sleep 300\n");
+    s.use_omp(&d.join("bin/omp"), "");
+    let project = s.create(&["project", "create", "Focus"])["id"].as_str().unwrap().to_owned();
+    let other = s.create(&["project", "create", "Other"])["id"].as_str().unwrap().to_owned();
+    let task = s.create(&["task", "create", &project, "The sensor idea"])["id"].as_str().unwrap().to_owned();
+    let foreign = s.create(&["task", "create", &other, "Not here"])["id"].as_str().unwrap().to_owned();
+    let refused = s.detached(&["--json", "--actor", "user", "orchestrator", "open", &project, "--task", &foreign, "--no-terminal"]);
+    assert!(!refused.status.success(), "a task of another project must be refused");
+    assert!(s.json(&["orchestrator", "list"]).as_array().unwrap().is_empty());
+    let out = s.detached(&["--json", "--actor", "user", "orchestrator", "open", &project, "--task", &task, "--no-terminal"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let seen = d.join("data/orchestrators").join(&project).join("output/opening-seen.md");
+    assert!(s.wait_file(&seen, 40), "opening message not seen");
+    let text = std::fs::read_to_string(seen).unwrap();
+    assert!(text.contains(&task) && text.contains("The sensor idea") && text.contains("Focus on this task first"), "{text}");
+    assert!(!text.contains(&foreign));
 }

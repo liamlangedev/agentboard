@@ -4,7 +4,7 @@
 //! Rules enforced here (and therefore for GUI and CLI alike):
 //! - one possibly-live run per task (DB unique index + checks);
 //! - only the user starts runs (the preview is shown to the owner first by the GUI and CLI);
-//! - cage is fail-closed: if required and anything about it fails, the agent (Pi or omp) is not started;
+//! - cage is fail-closed: if required and anything about it fails, the agent (omp) is not started;
 //! - uncaged starts are an explicit option and are flagged forever;
 //! - no automatic restarts, no automatic cleanup of worktrees/branches.
 
@@ -35,8 +35,8 @@ pub struct StartOpts {
     pub extra_rw: Vec<PathBuf>,
     pub model: Option<String>,
     pub open_terminal: bool,
-    /// Agent program for this run. None: the configured default (`[run] harness`, "pi" until the
-    /// owner changes it). Old stored start requests have no such field.
+    /// Agent program for this run. None: the configured default (`[run] harness`, "omp"). Only omp
+    /// can be started; old stored start requests may carry "pi" and are refused.
     #[serde(default)]
     pub harness: Option<Harness>,
 }
@@ -85,6 +85,11 @@ pub struct BatchOutcome {
 }
 
 /// Replace the placeholder run id of a preview by the real one.
+/// Said wherever a start with the removed Pi harness is refused.
+pub fn removed_harness_message(h: Harness) -> String {
+    format!("the agent program '{}' was removed from AgentBoard; omp is the only one (old runs stay readable)", h.as_str())
+}
+
 fn with_run_id(mut p: StartPreview, run_id: &str) -> StartPreview {
     let swap = |s: &str| s.replace("r-0000000000", run_id);
     p.branch = p.branch.map(|b| swap(&b));
@@ -186,14 +191,17 @@ impl Board {
             Some(h) => h,
             None => Harness::parse(&self.cfg.run.harness).unwrap_or_else(|e| {
                 blockers.push(format!("[run] harness in the configuration: {e}"));
-                Harness::Pi
+                Harness::Omp
             }),
         };
+        if harness != Harness::Omp {
+            blockers.push(removed_harness_message(harness));
+        }
         let who = harness.label();
         // omp: the exact program, the model and the login it needs are part of what the preview shows.
         let mut binary: Option<BinaryIdentity> = None;
         let mut agent: Option<AgentPlan> = None;
-        let mut model_shown: Option<String> = opts.model.clone().or(self.cfg.pi.model.clone());
+        let mut model_shown: Option<String> = opts.model.clone();
         if harness == Harness::Omp {
             model_shown = None;
             match omp::identity(&self.cfg) {
@@ -309,7 +317,7 @@ impl Board {
             workdir = run_dir.join("workspace");
             warnings.push("no repository and no work folder: the run gets an empty private workspace".into());
         }
-        let ext = if harness == Harness::Omp { self.omp_extension_host_path() } else { self.extension_host_path() };
+        let ext = self.omp_extension_host_path();
         let plan = if caged && !(harness == Harness::Omp && agent.as_ref().and_then(|a| a.binary.as_ref()).is_none()) {
             match cage::plan(&PlanInput {
                 cfg: &self.cfg,
@@ -342,9 +350,6 @@ impl Board {
                 blockers.push(format!("cage unavailable: {e}"));
             }
         }
-        if harness == Harness::Pi && self.cfg.pi_release_dir().is_err() {
-            blockers.push("Pi installation not found (see `agentboard doctor`)".into());
-        }
         let _ = who;
         let _ = repo_path;
         Ok(StartPreview {
@@ -366,20 +371,13 @@ impl Board {
         })
     }
 
-    /// Path of the AgentBoard Pi extension on the host. Copied into the data dir
-    /// by `install_assets`, so the cage never needs the source checkout.
-    pub fn extension_host_path(&self) -> PathBuf {
-        self.cfg.assets_dir().join("pi-extension/agentboard.ts")
-    }
-
-    /// Path of the AgentBoard omp extension on the host (same idea as the Pi one).
+    /// Path of the AgentBoard omp extension on the host Copied into the data dir by `install_assets`, so the cage never needs the source checkout.
     pub fn omp_extension_host_path(&self) -> PathBuf {
         self.cfg.assets_dir().join("pi-extension/agentboard-omp.ts")
     }
 
-    /// Write bundled assets (Pi and omp extensions) into the data directory.
+    /// Write bundled assets (omp extensions) into the data directory.
     pub fn install_assets(&self) -> AbResult<()> {
-        write_atomic(&self.extension_host_path(), include_bytes!("../../../pi-extension/agentboard.ts"))?;
         write_atomic(&self.omp_extension_host_path(), omp::extension_source())?;
         write_atomic(&self.advisory_extension_host_path(), crate::advisory::extension_source())?;
         Ok(())
@@ -563,8 +561,10 @@ impl Board {
     #[allow(clippy::too_many_arguments)]
     fn prepare_run_files(&self, task: &Task, run_id: &str, run_dir: &Path, wt: &Path, workdir: &Path, pv: &StartPreview, opts: &StartOpts) -> AbResult<()> {
         let omp_run = pv.harness == Harness::Omp;
-        let agent_dirs: &[&str] = if omp_run { &["omp-agent", "omp-logs"] } else { &["pi-agent"] };
-        for d in ["input", "output", "artifacts", "sessions"].iter().chain(agent_dirs) {
+        if !omp_run {
+            return Err(AbError::Invalid(removed_harness_message(pv.harness)));
+        }
+        for d in ["input", "output", "artifacts", "sessions", "omp-agent", "omp-logs"] {
             std::fs::create_dir_all(run_dir.join(d))?;
         }
         #[cfg(unix)]
@@ -594,9 +594,6 @@ impl Board {
         } else {
             std::fs::create_dir_all(workdir)?;
         }
-        if !omp_run {
-            self.prepare_pi_config(run_dir, pv)?;
-        }
         // Brief (input for the agent). Untrusted-ness of its content is irrelevant here:
         // it is user-authored task text.
         let brief = self.render_brief(task, run_id, pv)?;
@@ -605,60 +602,6 @@ impl Board {
         write_atomic(&run_dir.join("input/matplotlibrc"), b"# AgentBoard: headless plots without any setup by the agent\nbackend: Agg\n")?;
         write_atomic(&run_dir.join("input/task.json"), serde_json::to_string_pretty(task)?.as_bytes())?;
         let _ = opts;
-        Ok(())
-    }
-
-    /// Curated Pi config (no extensions, no packages). Credentials are mounted (caged) or symlinked
-    /// (uncaged); never copied.
-    fn prepare_pi_config(&self, run_dir: &Path, pv: &StartPreview) -> AbResult<()> {
-        let pi_dir = run_dir.join("pi-agent");
-        let src = self.cfg.pi.agent_dir.join("settings.json");
-        let mut keep = serde_json::Map::new();
-        if let Ok(text) = std::fs::read_to_string(&src) {
-            if let Ok(serde_json::Value::Object(o)) = serde_json::from_str::<serde_json::Value>(&text) {
-                for k in &self.cfg.pi.settings_keys {
-                    if let Some(v) = o.get(k) {
-                        keep.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-        keep.remove("packages");
-        keep.remove("extensions");
-        write_atomic(&pi_dir.join("settings.json"), serde_json::to_string_pretty(&serde_json::Value::Object(keep))?.as_bytes())?;
-        // Pi looks for its helper tools (fd, ripgrep) in <agent dir>/bin and downloads them when
-        // missing. The per-run agent dir starts empty, so hand over the ones the user already has
-        // (hard link, else copy) instead of downloading them again in every run.
-        let host_bin = self.cfg.pi.agent_dir.join("bin");
-        for tool in ["fd", "rg"] {
-            let from = host_bin.join(tool);
-            let to = pi_dir.join("bin").join(tool);
-            if from.is_file() && !to.exists() {
-                std::fs::create_dir_all(pi_dir.join("bin"))?;
-                if std::fs::hard_link(&from, &to).is_err() {
-                    std::fs::copy(&from, &to)?;
-                }
-            }
-        }
-        if !pv.caged {
-            for f in &self.cfg.pi.credential_files {
-                let host = self.cfg.pi.agent_dir.join(f);
-                let link = pi_dir.join(f);
-                if host.exists() && !link.exists() {
-                    std::os::unix::fs::symlink(&host, &link)?;
-                }
-            }
-        } else {
-            // Mount points for credential files must exist in the source dir.
-            for f in &self.cfg.pi.credential_files {
-                if self.cfg.pi.agent_dir.join(f).exists() {
-                    let mp = pi_dir.join(f);
-                    if !mp.exists() {
-                        std::fs::write(&mp, b"")?;
-                    }
-                }
-            }
-        }
         Ok(())
     }
 
@@ -736,55 +679,13 @@ impl Board {
         Ok(s)
     }
 
-    /// Argv + env for Pi, for caged (paths inside the cage) or uncaged runs.
-    fn pi_command(&self, run: &Run, plan: &CagePlan) -> AbResult<AgentCommand> {
-        let run_dir = self.cfg.run_dir(&run.id);
-        let brief_prompt = "Start working on the task described in the AgentBoard brief that was appended to your system prompt. Report with agentboard_report, and send a final report when you stop.".to_string();
-        let mut args: Vec<String> = vec!["-ne".into(), "-na".into(), "--no-mcp".into(), "-e".into()];
-        let mut env: Vec<(String, String)> = vec![];
-        let pi_bin;
-        if plan.caged {
-            pi_bin = format!("{}/node_modules/.bin/pi", cage::PI_RELEASE);
-            args.extend([cage::EXT_PATH.to_string(), "--session-dir".into(), cage::SESSIONS_DIR.into(), "--append-system-prompt".into(), format!("{}/brief.md", cage::IN_DIR)]);
-        } else {
-            pi_bin = self.cfg.pi_release_dir()?.join("node_modules/.bin/pi").display().to_string();
-            args.extend([
-                self.extension_host_path().display().to_string(),
-                "--session-dir".into(),
-                run_dir.join("sessions").display().to_string(),
-                "--append-system-prompt".into(),
-                run_dir.join("input/brief.md").display().to_string(),
-            ]);
-            let node = self.cfg.pi_node_dir()?;
-            let path = std::env::var("PATH").unwrap_or_default();
-            env.push(("PATH".into(), format!("{}/bin:{path}", node.display())));
-            env.push(("PI_CODING_AGENT_DIR".into(), run_dir.join("pi-agent").display().to_string()));
-            env.push(("PI_SKIP_VERSION_CHECK".into(), "1".into()));
-            env.push(("AGENTBOARD_OUT".into(), run_dir.join("output").display().to_string()));
-            env.push(("AGENTBOARD_RUN_ID".into(), run.id.clone()));
-            env.push(("AGENTBOARD_TASK_ID".into(), run.task_id.clone()));
-            env.push(("AGENTBOARD_CAGED".into(), "0".into()));
-        }
-        if let Some(m) = &run.model {
-            args.push("--model".into());
-            args.push(m.clone());
-        }
-        if self.cfg.pi.autostart {
-            args.push("--".into());
-            args.push(brief_prompt);
-        }
-        let mut argv = vec![pi_bin];
-        argv.extend(args);
-        Ok((argv, env))
-    }
-
-    /// Argv + env of the agent of a run (Pi or omp), caged or not.
+    /// Argv + env of the agent of a run (omp), caged or not.
     pub fn agent_command(&self, run: &Run, plan: &CagePlan) -> AbResult<AgentCommand> {
         if run.harness != plan.harness() {
             return Err(AbError::Invalid(format!("run says {} but its stored cage plan is for {}", run.harness, plan.harness())));
         }
         match run.harness {
-            Harness::Pi => self.pi_command(run, plan),
+            Harness::Pi => Err(AbError::Invalid(removed_harness_message(Harness::Pi))),
             Harness::Omp => {
                 let agent = plan.agent.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no agent section".into()))?;
                 let bin = agent.binary.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no omp binary identity".into()))?;
@@ -821,7 +722,7 @@ impl Board {
             let session = tmux::has_session(&self.cfg, &run.tmux_session);
             let pane = if session { tmux::pane_info(&self.cfg, &run.tmux_session) } else { None };
             let runner = procinfo::liveness(run.boot_id.as_deref(), run.runner_pid, run.runner_starttime);
-            let pi = procinfo::liveness(run.boot_id.as_deref(), run.pi_pid, run.pi_starttime);
+            let agent_proc = procinfo::liveness(run.boot_id.as_deref(), run.pi_pid, run.pi_starttime);
             let rebooted = match (&run.boot_id, procinfo::boot_id()) {
                 (Some(a), Some(b)) => a != &b,
                 _ => false,
@@ -835,7 +736,7 @@ impl Board {
                 } else {
                     (None, String::new())
                 }
-            } else if pi == Liveness::Alive {
+            } else if agent_proc == Liveness::Alive {
                 (Some(RunStatus::Unknown), format!("runner process is gone but the {} process still appears alive; state unclear", run.harness.label()))
             } else if runner == Liveness::Gone {
                 let why = if !session {

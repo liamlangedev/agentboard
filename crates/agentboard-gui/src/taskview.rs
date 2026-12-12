@@ -74,7 +74,7 @@ impl App {
             chip(ui, t.status.label(), task_color(t.status));
             chip(ui, t.task_type.as_str(), GRAY());
             if let Some(from) = t.unseen_from() {
-                let r = chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created by {}; shown until you have opened it", t.created_by));
+                let r = chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}: created by {}; shown until you have opened it", t.created_by));
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("task_new_chip", t.id.clone())), r.rect));
                 let _ = r;
@@ -86,6 +86,9 @@ impl App {
             if !td.runs.is_empty() { chip(ui, td.report_state.label(), report_color(td.report_state)); }
             ui.label(dim(format!("status changed {}", ago(&t.status_changed_at))));
         });
+        if let Some(from) = t.unseen_from() {
+            ui.label(dim(format!("new from {from} (created by {}); shown until you have opened it", t.created_by)));
+        }
         if t.status == TaskStatus::Blocked {
             banner(ui, RED(), |ui| ui.label(RichText::new(it(I_BAN, &format!("Blocked: {}", one_line(&t.blocked_reason)))).color(RED())));
         }
@@ -98,13 +101,13 @@ impl App {
                     }
                 }
                 (None, TaskStatus::Ready | TaskStatus::InProgress) => {
-                    if primary(ui, &it(I_PLAY, "Start Pi")).on_hover_text("Preview the start and permissions, then start").clicked() {
+                    if primary(ui, &it(I_PLAY, "Start agent")).on_hover_text("Preview the start and permissions, then start").clicked() {
                         self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
                 (None, TaskStatus::Backlog) => {
-                    if primary(ui, &it(I_BOLT, "Define with Hermes")).clicked() {
-                        self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
+                    if primary(ui, &it(I_BOLT, "Discuss with orchestrator")).on_hover_text("Open this project's orchestrator and name this task, so it starts with it").clicked() {
+                        self.acts.push(Action::OpenOrchestrator(t.project_id.clone(), Some(t.id.clone())));
                     }
                 }
                 (None, TaskStatus::Review) => {
@@ -126,7 +129,7 @@ impl App {
                 self.dialog = Some(Dialog::EditTask { task_id: t.id.clone(), version: t.version, f: form_from(&t) });
             }
             ui.menu_button(RichText::new("More...").color(TEXT()), |ui| {
-                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, "Start agent with options...")).on_hover_text("Choose agent (Pi or omp), branch, model, or start uncaged").clicked() {
+                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, "Start agent with options...")).on_hover_text("Choose branch, model, or start uncaged").clicked() {
                     self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
                     ui.close_menu();
                 }
@@ -181,7 +184,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(it(I_GAVEL, "Decision needed")).family(bold_family()).color(AMBER()));
                         if let Some(from) = d.unseen_from() {
-                            chip(ui, &format!("new from {from}"), BLUE());
+                            chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}; shown until you have opened it"));
                         }
                         if ghost(ui, "Decide").clicked() {
                             self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });

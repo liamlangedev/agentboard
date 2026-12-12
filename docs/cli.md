@@ -8,14 +8,13 @@ Every command accepts `--json` (machine-readable output on stdout, errors as JSO
 |---|---|---|
 | `user` | default in an interactive terminal (stdin+stdout are TTYs), or `--actor user` / `AGENTBOARD_ACTOR=user` | everything, with one command and no prompt, with or without a terminal |
 | `script` | default when not interactive | read, create ideas and tasks, standard transitions, request starts |
-| `hermes` | `AGENTBOARD_ACTOR=hermes` (set by the skill) | same as `script` |
 | `orchestrator`, `agent`, other names | `--actor <name>` | same as `script` |
 
 Only `user` decides (also recording a decision with `--outcome`), supersedes decisions, forces a transition (`--force`), approves completion, writes a report as the owner (`report submit`), registers repositories and folders, starts runs (`run start`, `run approve`, combined starts), starts or opens an orchestrator and starts Challenges, rejects start requests and stops, marks or closes runs. Every other actor is refused with exit code 5 (`run start` by a non-user actor creates a start request instead and exits 5). There is no prompt and no confirmation flag: the actions of `user` just run. Things you read before them are separate commands: `run preview`, `review show`.
 
-**Limit:** the actor is a label the caller supplies and all actors run as the same Unix user. A process of yours that runs `agentboard --actor user ...` can do what you can. The checks keep Hermes, the orchestrator, workers and scripts honest; they are not a boundary against a hostile process running as you (see `security.md`).
+**Limit:** the actor is a label the caller supplies and all actors run as the same Unix user. A process of yours that runs `agentboard --actor user ...` can do what you can. The checks keep the orchestrator, workers and scripts honest; they are not a boundary against a hostile process running as you (see `security.md`).
 
-What agents created or changed is shown as `[new from <actor>]` in `task list`, `task show` and `decision list` until you open it: `task show` as `user` clears the task's marker after printing it (`seen [<project>]` clears everything of a project). Only the owner clears markers; an agent reading the list changes nothing.
+What agents created or changed is shown as `[new]` in `task list`, `task show` and `decision list` until you open it (`task show` also names the actor: "new from <actor>", "created by ..."): `task show` as `user` clears the task's marker after printing it (`seen [<project>]` clears everything of a project). Only the owner clears markers; an agent reading the list changes nothing.
 
 ## Exit codes
 
@@ -26,8 +25,8 @@ What agents created or changed is shown as `[new from <actor>]` in `task list`, 
 | 2 | invalid input |
 | 3 | not found |
 | 4 | conflict / not allowed in the current state (includes version conflicts and an already active run) |
-| 5 | approval required (e.g. Hermes asked for a start: a request was created) |
-| 6 | environment problem (git, tmux, bwrap, Pi, omp, cage preflight) |
+| 5 | approval required (e.g. an agent asked for a start: a request was created) |
+| 6 | environment problem (git, tmux, bwrap, omp, cage preflight) |
 | 7 | database error |
 | 8 | I/O error |
 
@@ -45,9 +44,9 @@ task create <p> <title> [--type --description --goal --inputs --constraints --ac
      list <p> [--status --limit --offset] | show <t> | history <t>
      update <t> [fields... --version] | move <t> <status> [--reason --force --version]
      dep add|remove <t> <depends-on>
-overview <p> [--page --page-size]          # compact; what Hermes reads by default
+overview <p> [--page --page-size]          # compact; what the orchestrator reads
 report list <t> | show <b> | submit <t> --summary ... [--type --test "desc::result" ...]
-run preview <t> [--harness pi|omp --base --model --uncaged --ro PATH --rw PATH]
+run preview <t> [--harness omp --base --model --uncaged --ro PATH --rw PATH]
     start <t> [same + --no-terminal] | request <t> [--note]
     requests [--project --all] | approve <q>... | reject <q>
         # several ids: the combined preview is printed (stderr), then one run each (all reserved in one transaction)
@@ -71,11 +70,11 @@ cage-inspect <r> [--canary PATH ...]       # what the cage of a run can see/writ
 reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--project --task --run --limit --offset]
 ```
 
-`--harness pi|omp` chooses the agent program of one run; without it the configured default applies (`[run] harness`, `pi` until you change it). The choice is part of the preview (`run preview`, the start dialog), which for omp also shows the exact program (`Agent: omp omp/19.4.11, sha256 …`, `Program: <path>`), the model, the login that is handed over and the devices. `run list` shows the agent of each run. For omp, `--model` overrides `[omp] model` (there is no default model). `doctor` checks omp separately: binary found, `--version` printed inside a bwrap test cage, required flags, pinned settings recognised, and that the real omp loads the AgentBoard extension (no model, no network, no login).
+`--harness omp` is accepted and changes nothing: omp is the only agent program (`--harness pi`, the removed Pi, is refused with a message, exit 2; an old `[run] harness = "pi"` makes every start refuse). The preview (`run preview`, the start dialog), which for omp also shows the exact program (`Agent: omp omp/19.4.11, sha256 …`, `Program: <path>`), the model, the login that is handed over and the devices. `run list` shows the agent of each run. For omp, `--model` overrides `[omp] model` (there is no default model). `doctor` checks omp separately: binary found, `--version` printed inside a bwrap test cage, required flags, pinned settings recognised, and that the real omp loads the AgentBoard extension (no model, no network, no login).
 
 ### Orchestrator, messages, Challenge
 
-- `orchestrator open <project>`: one orchestrator per project. If its session is live, the command only attaches (nothing new starts). Otherwise it starts or continues the omp session of the project (`--continue`); the GUI shows what it gets first (the exact omp program, model, the login that is handed over, what it may read, that it can write only its scratch directory). A **first** open sends it the full board state; a **resumed** session receives only what changed since its last open (the raw events and the full text of the changed tasks, decisions and reports) plus one line saying that `board_overview` returns the full state. `orchestrator new <name>` creates a project with only a name and opens its orchestrator, which runs the start interview. Closing the terminal of an idle orchestrator ends it (about three seconds later); a working one keeps running; the omp session stays on disk.
+- `orchestrator open <project> [--task <t>]`: one orchestrator per project. `--task` names that task in the opening (or delta) message of a session that starts or continues (the GUI button "Discuss with orchestrator"); attaching to a live session sends nothing. If its session is live, the command only attaches (nothing new starts). Otherwise it starts or continues the omp session of the project (`--continue`); the GUI shows what it gets first (the exact omp program, model, the login that is handed over, what it may read, that it can write only its scratch directory). A **first** open sends it the full board state; a **resumed** session receives only what changed since its last open (the raw events and the full text of the changed tasks, decisions and reports) plus one line saying that `board_overview` returns the full state. `orchestrator new <name>` creates a project with only a name and opens its orchestrator, which runs the start interview. Closing the terminal of an idle orchestrator ends it (about three seconds later); a working one keeps running; the omp session stays on disk.
 - The orchestrator talks to the board only through typed operations of its own project (see `architecture.md`), as the fixed actor `orchestrator`. It creates ideas (status `backlog`) only; marking a task ready is yours. Whatever else it asks for waits for you: `run request` entries show up under `run requests`; `run approve q1 q2 q3` starts several together.
 - `run messages <r>` lists the messages sent to a worker with `queued`, `delivered` or `delivery unknown`; `run status` and `task show` include them. A message reaches a busy worker after its current tool call (omp `steer`), an idle one at its next turn.
 - `challenge <task-or-report-id> "<claim>"` creates a Challenge request and starts it (as `user`; another actor leaves the request waiting for you). The orchestrator can only request one (`challenge_request`); `challenges list --pending` shows them, `challenges approve <o>` starts one, `challenges reject <o>` declines. The session's answer is stored as a draft note on the task (`task show`), labelled as agent output and never as a verdict.

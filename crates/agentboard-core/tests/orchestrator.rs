@@ -306,7 +306,7 @@ fn registering_paths_is_the_owners_for_every_other_actor() {
     let f = Fx::new();
     let some = f.dir.path().join("other");
     std::fs::create_dir_all(&some).unwrap();
-    for actor in [Actor { kind: "hermes".into(), via: "cli".into() }, bridge::actor(), Actor { kind: "script".into(), via: "cli".into() }] {
+    for actor in [Actor { kind: "script".into(), via: "cli".into() }, bridge::actor(), Actor { kind: "script".into(), via: "cli".into() }] {
         assert!(f.b.add_work_folder(&actor, &f.project, some.to_str().unwrap(), "").is_err(), "{}", actor.label());
     }
     assert_eq!(f.b.list_work_folders(&f.project).unwrap().len(), 1);

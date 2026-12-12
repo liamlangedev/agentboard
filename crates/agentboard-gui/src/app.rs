@@ -74,7 +74,8 @@ pub enum Dialog {
     CloseSession { run_id: String },
     RejectRequest { request_id: String },
     /// Starting (or continuing) the orchestrator of a project: what it is and what it may touch.
-    Orchestrator { project: String, preview: Result<AdvisoryPreview, String>, model: String },
+    /// `focus`: the task the owner wants to discuss (named in the opening message).
+    Orchestrator { project: String, focus: Option<String>, preview: Result<AdvisoryPreview, String>, model: String },
     NewOrchestratedProject { name: String },
     /// Several start requests, one combined preview, one click. `shown` is what the owner reads.
     StartBatch { requests: Vec<String>, shown: Vec<String>, open_terminals: bool },
@@ -147,7 +148,6 @@ pub fn width_class(ctx: &egui::Context) -> Width {
 }
 
 pub enum Action {
-    Hermes(agentboard_core::hermes::HermesMode),
     Refresh,
     /// "Mark all seen": what agents created or changed in this project no longer shows as new.
     MarkAllSeen(String),
@@ -158,7 +158,8 @@ pub enum Action {
     ReorderTask { id: String, mv: QueueMove },
     OpenTerminal(String),
     /// Open the orchestrator of a project: attach to the live session or show what starting it means.
-    OpenOrchestrator(String),
+    /// Project and, optionally, the task to discuss.
+    OpenOrchestrator(String, Option<String>),
     OpenAdvisoryTerminal(String),
     /// Review the ticked start requests together.
     PrepareBatch,
@@ -431,7 +432,7 @@ impl App {
         self.review = None;
         self.view = View::Task;
         self.refresh();
-        // the chip "new from ..." was in the data just loaded; opening the task clears it for the next load
+        // the chip "new" was in the data just loaded; opening the task clears it for the next load
         let _ = self.board.mark_task_seen(id);
         if let Some(td) = &self.td {
             for d in td.decisions.iter().filter(|d| d.unseen_from().is_some()) {
@@ -494,10 +495,11 @@ impl App {
                     return Err(AbError::Conflict("Review is stale, look again: the selected final report, the state of the work or the evidence issues changed".into()));
                 }
             }
-            Dialog::Orchestrator { project, preview, model } => {
+            Dialog::Orchestrator { project, focus, preview, model } => {
                 let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
                 let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
-                let now = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, model_opt.as_deref())?;
+                let mut now = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, model_opt.as_deref())?;
+                now.focus_task = focus.clone();
                 if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
                     return Err(changed("What the orchestrator would get"));
                 }
@@ -533,12 +535,6 @@ impl App {
 
     pub fn apply(&mut self, a: Action) {
         match a {
-            Action::Hermes(mode) => {
-                let r = agentboard_core::hermes::launch(&self.board, &mode);
-                if let Some(m) = self.result(r) {
-                    self.ok(m);
-                }
-            }
             Action::Refresh => {
                 self.reconcile_now();
                 self.refresh();
@@ -591,16 +587,16 @@ impl App {
                     });
                 }
             }
-            Action::OpenOrchestrator(project) => {
+            Action::OpenOrchestrator(project, focus) => {
                 let _ = self.board.reconcile_advisory();
                 match self.board.live_orchestrator(&project) {
                     Ok(Some(live)) if agentboard_core::tmux::has_session(&self.cfg, &live.tmux_session) => {
-                        self.ok("The orchestrator of this project is already open: attaching to it.");
+                        self.ok(if focus.is_some() { "The orchestrator of this project is already open: attaching to it. It was not told about this task; name it in the terminal." } else { "The orchestrator of this project is already open: attaching to it." });
                         self.apply(Action::OpenAdvisoryTerminal(live.id));
                     }
                     Ok(_) => {
-                        let preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, &project, None, None, None).map_err(|e| e.to_string());
-                        self.dialog = Some(Dialog::Orchestrator { project, preview, model: String::new() });
+                        let preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, &project, None, None, None).map(|mut p| { p.focus_task = focus.clone(); p }).map_err(|e| e.to_string());
+                        self.dialog = Some(Dialog::Orchestrator { project, focus, preview, model: String::new() });
                     }
                     Err(e) => self.fail(&e),
                 }
@@ -880,9 +876,9 @@ impl App {
                     return true;
                 }
             }
-            Dialog::Orchestrator { project, model, .. } => {
+            Dialog::Orchestrator { project, focus, model, .. } => {
                 let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
-                let r = self.board.open_orchestrator(&actor, &project, model_opt.as_deref());
+                let r = self.board.open_orchestrator(&actor, &project, model_opt.as_deref(), focus.as_deref());
                 if let Some(o) = self.result(r) {
                     self.ok(if o.attached { "Attached to the open orchestrator session." } else { "Orchestrator started; its first message is the current board state." });
                     self.refresh();
@@ -895,7 +891,7 @@ impl App {
                 let r = self.board.create_project(&actor, &name, "", "");
                 if let Some(p) = self.result(r) {
                     self.open_project(&p.id);
-                    self.apply(Action::OpenOrchestrator(p.id));
+                    self.apply(Action::OpenOrchestrator(p.id, None));
                     return true;
                 }
             }

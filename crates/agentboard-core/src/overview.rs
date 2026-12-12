@@ -1,4 +1,4 @@
-//! Derived views shared by GUI, CLI and Hermes: task cards and the compact,
+//! Derived views shared by GUI, CLI and the orchestrator: task cards and the compact,
 //! paginated project overview. The overview never contains terminal logs or
 //! full reports; details are fetched per task on request.
 

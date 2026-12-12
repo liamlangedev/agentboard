@@ -158,7 +158,7 @@ fn a_new_recipe_is_untrusted_a_changed_one_is_untrusted_again_and_only_the_owner
     assert!(matches!(err, AbError::Conflict(_)) && err.to_string().contains("untrusted"), "{err}");
     assert!(!e.b.recipe_info(r.to_str().unwrap()).unwrap().trusted);
     // neither a worker nor the planner pins it
-    for who in ["agent", "orchestrator", "hermes", "script"] {
+    for who in ["agent", "orchestrator", "script"] {
         let err = e.b.approve_recipe(&actor(who), r.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, AbError::ApprovalRequired(_)), "{who}: {err}");
     }
@@ -185,7 +185,7 @@ fn running_is_the_owners_action_and_a_symlink_in_a_recipe_is_refused() {
     let e = Env::new();
     let run = e.run();
     let r = e.approved("toy");
-    for who in ["agent", "orchestrator", "hermes", "script", "runner"] {
+    for who in ["agent", "orchestrator", "script", "runner"] {
         let err = e.b.run_recipe(&actor(who), r.to_str().unwrap(), &run, &[]).unwrap_err();
         assert!(matches!(err, AbError::ApprovalRequired(_)), "{who}: {err}");
     }

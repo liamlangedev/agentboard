@@ -1,5 +1,5 @@
 //! Error type shared by CLI, GUI and runner. Every variant maps to a stable
-//! process exit code (see `exit_code`) so scripts and Hermes can react.
+//! process exit code (see `exit_code`) so scripts can react.
 
 use thiserror::Error;
 

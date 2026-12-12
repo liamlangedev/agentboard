@@ -51,17 +51,18 @@ str_enum!(RunStatus {
     Unknown = "unknown",
 });
 
-// The agent program a run uses. Stored on the run; existing runs read as `pi`.
+// The agent program a run uses. Stored on the run. `Pi` exists only to read runs from before the
+// cutover (Pi was removed as a worker); it can no longer be started.
 str_enum!(Harness {
     Pi = "pi",
     Omp = "omp",
 });
 
 impl Harness {
-    /// Name shown to people ("Pi", "omp").
+    /// Name shown to people ("omp", "pi (removed)").
     pub fn label(self) -> &'static str {
         match self {
-            Harness::Pi => "Pi",
+            Harness::Pi => "pi (removed)",
             Harness::Omp => "omp",
         }
     }
@@ -167,7 +168,7 @@ pub fn is_standard_transition(from: TaskStatus, to: TaskStatus) -> bool {
 /// Who performed an action. Recorded in the event log for every mutation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
-    /// "user", "hermes", "runner", "agent", or another declared tool name.
+    /// "user", "orchestrator", "runner", "agent", or another declared tool name.
     pub kind: String,
     /// "cli", "gui", "runner".
     pub via: String,

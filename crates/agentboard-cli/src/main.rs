@@ -15,12 +15,12 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "agentboard", version, about = "Local Kanban board for Hermes + Pi / omp agents (CLI)")]
+#[command(name = "agentboard", version, about = "Local Kanban board for omp coding agents (CLI)")]
 struct Cli {
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
     json: bool,
-    /// Who is acting: user | hermes | agent | script. Default: `user` in an
+    /// Who is acting: user | orchestrator | agent | script. Default: `user` in an
     /// interactive terminal, `script` otherwise. Only `user` decides, starts, forces, registers paths and
     /// approves completion; there is no prompt for it (the label is not protection against another
     /// process of your own login, see docs/security.md). (Env: AGENTBOARD_ACTOR)
@@ -41,7 +41,7 @@ enum Cmd {
     /// Tasks (cards).
     #[command(subcommand)]
     Task(TaskCmd),
-    /// Compact, paginated project overview (what Hermes reads by default).
+    /// Compact, paginated project overview (what the orchestrator reads).
     Overview {
         project: String,
         #[arg(long, default_value_t = 0)]
@@ -73,22 +73,12 @@ enum Cmd {
     /// Source claims on a task: the claim, where it comes from, what is known about it.
     #[command(subcommand)]
     Source(SourceCmd),
-    /// Agent runs (Pi or omp in tmux).
+    /// Agent runs (omp in tmux).
     #[command(subcommand)]
     Run(RunCmd),
     /// Review: diff/test information, request review, approve completion.
     #[command(subcommand)]
     Review(ReviewCmd),
-    /// Open an interactive Hermes planning session in a terminal (new project, a project, or one task).
-    Hermes {
-        #[arg(long, conflicts_with = "task")]
-        project: Option<String>,
-        #[arg(long)]
-        task: Option<String>,
-        /// Only print the first message instead of opening a terminal.
-        #[arg(long)]
-        print_prompt: bool,
-    },
     /// The orchestrator of a project: an omp session you open in a terminal, resumable per project.
     #[command(subcommand)]
     Orchestrator(OrchestratorCmd),
@@ -116,7 +106,7 @@ enum Cmd {
     },
     /// Compare stored runs with reality (tmux, process identity). Never restarts anything.
     Reconcile,
-    /// Check the environment (git, tmux, bwrap, Pi, omp, terminal, ...). Read-only.
+    /// Check the environment (git, tmux, bwrap, omp, terminal, ...). Read-only.
     Doctor,
     /// Export a project as JSON and Markdown.
     Export {
@@ -250,6 +240,10 @@ enum OrchestratorCmd {
     /// open sends it the current board state, a resumed session only what changed since its last open.
     Open {
         project: String,
+        /// Name this task in the opening message so the orchestrator starts with it (only when a new
+        /// session starts or an old one continues; an already open session is only attached to).
+        #[arg(long)]
+        task: Option<String>,
         #[arg(long)]
         model: Option<String>,
         /// Do not open a terminal window.
@@ -322,7 +316,7 @@ enum ProjectCmd {
         #[arg(long)]
         version: Option<i64>,
     },
-    /// Register an existing git repository (read-only; never moved or modified). Your command, not Hermes'.
+    /// Register an existing git repository (read-only; never moved or modified). Your command, not the orchestrator's.
     AddRepo {
         project: String,
         path: PathBuf,
@@ -621,8 +615,8 @@ struct StartArgs {
     uncaged: bool,
     #[arg(long)]
     model: Option<String>,
-    /// Agent program: pi or omp. Default: [run] harness of the configuration (pi until you change it).
-    #[arg(long, value_parser = ["pi", "omp"])]
+    /// Agent program. Only omp exists (Pi was removed); `--harness pi` is refused with a message.
+    #[arg(long)]
     harness: Option<String>,
     /// Extra read-only path inside the cage.
     #[arg(long = "ro")]
@@ -694,16 +688,22 @@ fn opt_enum<T>(s: &Option<String>, f: fn(&str) -> AbResult<T>) -> AbResult<Optio
     s.as_deref().map(f).transpose()
 }
 
-fn start_opts(a: &StartArgs) -> StartOpts {
-    StartOpts {
-        harness: a.harness.as_deref().map(|h| Harness::parse(h).expect("restricted by the argument parser")),
+fn start_opts(a: &StartArgs) -> AbResult<StartOpts> {
+    let harness = match a.harness.as_deref() {
+        None => None,
+        Some("omp") => Some(Harness::Omp),
+        Some("pi") => return Err(AbError::Invalid(agentboard_core::runs::removed_harness_message(Harness::Pi))),
+        Some(other) => return Err(AbError::Invalid(format!("unknown agent program '{other}' (the only one is omp)"))),
+    };
+    Ok(StartOpts {
+        harness,
         base_ref: a.base.clone(),
         uncaged: a.uncaged,
         extra_ro: a.extra_ro.clone(),
         extra_rw: a.extra_rw.clone(),
         model: a.model.clone(),
         open_terminal: false,
-    }
+    })
 }
 
 fn abs(p: &std::path::Path) -> String {
@@ -800,22 +800,6 @@ fn real_main(cli: Cli) -> AbResult<()> {
         Cmd::Source(c) => source(&ctx, c),
         Cmd::Run(c) => run(&ctx, c),
         Cmd::Review(c) => review_cmd(&ctx, c),
-        Cmd::Hermes { project, task, print_prompt } => {
-            use agentboard_core::hermes::{build_prompt, launch, HermesMode};
-            let mode = match (project, task) {
-                (_, Some(t)) => HermesMode::Task(t),
-                (Some(p), None) => HermesMode::Project(p),
-                (None, None) => HermesMode::NewProject,
-            };
-            if print_prompt {
-                let t = build_prompt(&ctx.board, &mode)?;
-                emit(&ctx, json!({"prompt": t}), || t.clone());
-            } else {
-                let m = launch(&ctx.board, &mode)?;
-                emit(&ctx, json!({"message": m}), || format!("{m}\n"));
-            }
-            Ok(())
-        }
         Cmd::Orchestrator(c) => orchestrator(&ctx, c),
         Cmd::Challenge { subject, claim, model, no_terminal } => {
             let b = &ctx.board;
@@ -1213,11 +1197,11 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
     let b = &ctx.board;
     match c {
         RunCmd::Preview { task, o } => {
-            let p = b.start_preview(&task, &start_opts(&o))?;
+            let p = b.start_preview(&task, &start_opts(&o)?)?;
             emit(ctx, serde_json::to_value(&p)?, || render::preview(&p));
         }
         RunCmd::Start { task, o, no_terminal } => {
-            let opts = start_opts(&o);
+            let opts = start_opts(&o)?;
             if !ctx.actor.is_user() {
                 let p = b.start_preview(&task, &opts)?;
                 if !ctx.json {
@@ -1234,7 +1218,7 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             started(ctx, &r, !no_terminal)?;
         }
         RunCmd::Request { task, o, note } => {
-            let opts = start_opts(&o);
+            let opts = start_opts(&o)?;
             let req = b.create_start_request(&ctx.actor, &task, serde_json::to_value(&opts)?, &note)?;
             emit(ctx, serde_json::to_value(&req)?, || format!("start request {} created for task {}\n", req.id, req.task_id));
         }
@@ -1419,9 +1403,9 @@ fn advisory_started(ctx: &Ctx, a: &AdvisoryRun, open_terminal: bool) -> AbResult
 fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
     let b = &ctx.board;
     match c {
-        OrchestratorCmd::Open { project, model, no_terminal } => {
+        OrchestratorCmd::Open { project, task, model, no_terminal } => {
             let _ = b.reconcile_advisory();
-            let o = b.open_orchestrator(&ctx.actor, &project, model.as_deref())?;
+            let o = b.open_orchestrator(&ctx.actor, &project, model.as_deref(), task.as_deref())?;
             if o.attached && !ctx.json {
                 println!("the orchestrator of this project is already open: attaching to it");
             }
@@ -1429,7 +1413,7 @@ fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
         }
         OrchestratorCmd::New { name, model, no_terminal } => {
             let p = b.create_project(&ctx.actor, &name, "", "")?;
-            let o = b.open_orchestrator(&ctx.actor, &p.id, model.as_deref())?;
+            let o = b.open_orchestrator(&ctx.actor, &p.id, model.as_deref(), None)?;
             advisory_started(ctx, &o.run, !no_terminal)
         }
         OrchestratorCmd::List { project } => {

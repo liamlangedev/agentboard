@@ -54,19 +54,6 @@ pub fn run_checks(cfg: &Config) -> Vec<Check> {
         Some(s) => v.push(c("TIOCSTI", "warn", format!("legacy_tiocsti={s}: a caged process could inject keystrokes into your terminal; consider `sysctl dev.tty.legacy_tiocsti=0` (not changed by AgentBoard)"))),
         None => v.push(c("TIOCSTI", "warn", "sysctl not readable; terminal injection protection unknown")),
     }
-    match cfg.pi_release_dir() {
-        Ok(d) => {
-            let ver = d.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            v.push(c("pi", "ok", format!("release {ver} at {}", d.display())));
-        }
-        Err(e) => v.push(c("pi", "fail", e.to_string())),
-    }
-    match cfg.pi_node_dir() {
-        Ok(d) => v.push(c("node (for pi)", "ok", d.display().to_string())),
-        Err(e) => v.push(c("node (for pi)", "fail", e.to_string())),
-    }
-    let models = cfg.pi.agent_dir.join("models.json");
-    v.push(if models.exists() { c("pi provider config", "ok", format!("{} present (mounted read-only into the cage; contains credentials)", models.display())) } else { c("pi provider config", "warn", format!("{} missing; Pi may have no provider configured", models.display())) });
     omp_checks(cfg, &mut v);
     device_check(cfg, &mut v);
     let term = cfg.terminal.command.first().cloned().unwrap_or_default();
@@ -92,15 +79,20 @@ pub fn run_checks(cfg: &Config) -> Vec<Check> {
     v
 }
 
-/// omp is optional while Pi is the default; once omp is the default (or the binary exists) the checks count.
+/// omp is the only agent program: every check counts.
 fn omp_checks(cfg: &Config, v: &mut Vec<Check>) {
     use crate::omp;
-    let needed = cfg.run.harness == "omp";
-    let bad = if needed { "fail" } else { "warn" };
+    if !cfg.legacy_keys.is_empty() {
+        v.push(c("config (old sections)", "warn", format!("the configuration still has {} for removed features; they are ignored and can be deleted", cfg.legacy_keys.iter().map(|k| format!("[{k}]")).collect::<Vec<_>>().join(" and "))));
+    }
+    if cfg.run.harness != "omp" {
+        v.push(c("run harness", "fail", format!("[run] harness = \"{}\": omp is the only agent program; new runs are refused until it is \"omp\" or removed", cfg.run.harness)));
+    }
+    let bad = "fail";
     let (id, missing) = match omp::identity(cfg) {
         Ok(x) => x,
         Err(e) => {
-            v.push(c("omp", bad, format!("{e} (needed only for runs with --harness omp)")));
+            v.push(c("omp", bad, e.to_string()));
             return;
         }
     };

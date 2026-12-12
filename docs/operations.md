@@ -7,7 +7,7 @@
 | config | `~/.config/agentboard/config.toml` (optional; defaults otherwise) | `AGENTBOARD_CONFIG` |
 | data dir | `~/.local/share/agentboard/` | `paths.data_dir` or `AGENTBOARD_DATA_DIR` |
 | database | `<data>/board.sqlite3` (WAL, mode 0600) | |
-| run dirs | `<data>/runs/<run-id>/{input,output,artifacts,sessions,workspace,state}` plus `pi-agent/` (Pi runs) or `omp-agent/`, `omp-logs/`, `credentials/` (omp runs; `credentials/token` exists only while the run lives) | |
+| run dirs | `<data>/runs/<run-id>/{input,output,artifacts,sessions,workspace,state}` plus `omp-agent/`, `omp-logs/`, `credentials/` (`credentials/token` exists only while the run lives); runs from before the cutover may have a `pi-agent/` (kept, never read) | |
 | orchestrator of a project | `<data>/orchestrators/<project-id>/{input,output,scratch,sessions,omp-agent,omp-logs,bridge,credentials}`; `sessions/` is the omp session that continues at every open; `credentials/token` exists only while a session lives | |
 | Challenge | `<data>/challenges/<o-id>/` (same layout; `input/pack/` is the evidence pack) | |
 | messages to a worker | `<data>/runs/<run-id>/input/messages/<seq>-<id>.json` | |
@@ -20,12 +20,8 @@
 Useful settings:
 
 ```toml
-[pi]
-model = "provider/model-id"                 # default: Pi's own default
-autostart = true                            # send an initial "start the task" message
-
 [run]
-harness = "pi"              # default agent for new runs: pi | omp (per run: --harness / start dialog)
+harness = "omp"             # the only agent program; "pi" is refused when a run is started
 
 [omp]
 model = "openai-codex/gpt-6-luna"           # required for omp runs: there is no default model
@@ -54,14 +50,14 @@ allow_noninteractive_start = false   # legacy, ignored: only the actor `user` st
 
 1. `omp login <provider>` once in a normal terminal (your own omp). AgentBoard never reads or copies that login store; for each run it asks `omp token <provider>` on the host and hands the cage one token (see `security.md`).
 2. Put `model` (and, for a provider other than `openai-codex`, `credential_env`) into the `[omp]` section, then run `agentboard doctor`: the omp lines must be `ok` (binary and sha256, flags, settings, extension loads).
-3. Start with `agentboard run start <task> --harness omp` or choose omp in the start dialog. The start dialog (or `run preview`) shows the agent, program, model, login and devices first; "Start" is one click, the CLI command one command.
+3. Start with `agentboard run start <task>` (`--harness omp` is accepted, anything else is refused) or the Start button. The start dialog (or `run preview`) shows the agent, program, model, login and devices first; "Start" is one click, the CLI command one command.
 4. omp is pinned by hash per run: updating omp changes the sha256 and the next preview shows it; a version other than 19.4.11 is flagged "not tested". Repeat the functional tests (`cargo test --workspace`) after an update. omp's own update check is switched off in runs.
 5. Hot-plugged devices appear for runs started afterwards. Serial ports need your user in `dialout` (and cameras in `video`); AgentBoard does not change groups: `sudo usermod -aG dialout $USER`, then log in again.
 
 ## Orchestrator: first use
 
 1. The same prerequisites as for omp workers (`omp login`, `[omp] model`, `agentboard doctor`).
-2. `agentboard orchestrator new "<name>"` (or the GUI button "New project with orchestrator") creates a project with only a name and opens its orchestrator, which interviews you. For an existing project: `orchestrator open <p>` or the "Orchestrator" button on its board. The GUI shows what it gets before you press Open; the CLI command just starts it (as `user`). Attaching to a live session starts nothing.
+2. `agentboard orchestrator new "<name>"` (or the GUI button "New project with orchestrator") creates a project with only a name and opens its orchestrator, which interviews you. For an existing project: `orchestrator open <p>` or the "Orchestrator" button on its board. "Discuss with orchestrator" on an idea card (or in the task view) opens it the same way and, when a session starts or continues, names that task in its opening message (`orchestrator open <p> --task <t>`); an already open session is only attached to and is not told. The GUI shows what it gets before you press Open; the CLI command just starts it (as `user`). Attaching to a live session starts nothing.
 3. It cannot register folders or repositories: register them yourself (`project add-folder`, the owner's command) or let it create a new folder (`board_create_project_folder`, below `[paths] projects_dir`, default `~/Agentboard`).
 4. What it asks for appears as start requests (Agents view / `run requests`); tick several and start them with one click. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
 5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session and sends it only what changed since its last open (the first open sends the full state). The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
@@ -101,14 +97,20 @@ Schema v6 (step 4) adds `reports.raw_body`, `candidates` and `proposal_decisions
 
 Schema v8 (step 5) adds `recipe_pins`, `recipe_attempts`, `recipe_cases`, `evidence_blobs`, `test_links` and `source_claims`; nothing existing changes.
 
+## After the cutover: Hermes and Pi are gone
+
+- AgentBoard no longer starts Hermes or Pi, has no `hermes` command and no Hermes skill. `agentboard doctor` warns once when the configuration still has `[pi]` or `[hermes]` sections; they are ignored and can be deleted. `[run] harness` must be `omp` (or absent).
+- Runs made with Pi stay in the database (`runs.harness = 'pi'`) and show as "pi (removed)" in the history. Their reports, diffs, candidates and session files stay readable; `export`, `backup`, `reconcile`, `run show` and `cage-inspect` work for them. Reconcile only checks whether their processes are still alive; it never starts or interprets a Pi process. The columns `pi_pid` / `pi_starttime` keep their names.
+- Your own `~/.pi`, `~/.hermes` and `~/.omp` are untouched; AgentBoard still hides `~/.pi/agent` and `~/.hermes` from every cage.
+
 ## Crash recovery
 
 | situation | what happens |
 |---|---|
 | GUI closed while the agent runs | nothing; the run keeps going in tmux. Reopen the GUI and it reconciles. |
-| the agent (Pi or omp) exits | the runner records the exit code and cause and deletes the login token; the pane stays open (`remain-on-exit`) until you close it. |
+| the agent (omp) exits | the runner records the exit code and cause and deletes the login token; the pane stays open (`remain-on-exit`) until you close it. |
 | runner or agent killed | reconcile marks the run `interrupted` (both verifiably gone) or `unknown` (agent still alive), and deletes a leftover login token. |
-| tmux server killed / machine rebooted | `interrupted`; no automatic resume. The worktree, branch, reports and Pi session log stay. |
+| tmux server killed / machine rebooted | `interrupted`; no automatic resume. The worktree, branch, reports and the session log stay. |
 | orchestrator or Challenge session killed / runner gone | `reconcile` marks it `interrupted` (or `unknown` if omp still seems alive) and deletes its login token; the omp session directory stays and the next open continues it. |
 | a message to a worker that ended before it was delivered | shown as `delivery unknown`; never resent. |
 | state unclear | `unknown`. A new run for the task is refused until you resolve it (`run mark`). |

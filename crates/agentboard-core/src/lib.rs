@@ -18,7 +18,6 @@ pub mod error;
 pub mod evidence;
 pub mod export;
 pub mod git;
-pub mod hermes;
 pub mod ids;
 pub mod messages;
 pub mod needsyou;

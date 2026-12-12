@@ -1,4 +1,4 @@
-//! End to end: omp (and Pi) as workers in the real cage, with real tmux, and the owner played by
+//! End to end: omp as worker in the real cage, with real tmux, and the owner played by
 //! `--actor user` without a terminal, but a stand-in script instead of the agent, so no model is ever called.
 //!
 //! The stand-in answers `--version`, `--help`, `config list` and `token` like omp would, and as the
@@ -71,7 +71,7 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     std::fs::write(
         d.join("config.toml"),
         format!(
-            "{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n[run]\nharness = \"pi\"\n",
+            "{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n",
             std::fs::read_to_string(d.join("config.toml")).unwrap(),
             omp_bin.display()
         ),
@@ -86,9 +86,9 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     std::fs::write(&shm_marker, "host").unwrap();
 
     let task = s.ready_task();
-    // The default stays Pi until the owner flips it; omp is chosen per run.
+    // omp is the default and the only agent program.
     let default_preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task]).stdout).unwrap();
-    assert_eq!(default_preview["harness"], "pi");
+    assert_eq!(default_preview["harness"], "omp");
     let preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task, "--harness", "omp"]).stdout).unwrap();
     assert_eq!(preview["blockers"], json!([]), "{preview}");
     assert_eq!(preview["harness"], "omp");
@@ -113,7 +113,7 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
 
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
     // An agent's label cannot start it.
-    assert!(!s.detached(&["--json", "--actor", "hermes", "run", "start", &task, "--harness", "omp", "--no-terminal"]).status.success());
+    assert!(!s.detached(&["--json", "--actor", "script", "run", "start", &task, "--harness", "omp", "--no-terminal"]).status.success());
     assert!(s.runs().is_empty(), "a start by another actor must not create a run");
 
     // What the owner reads before starting: the harness, the program identity, the login and the devices.
@@ -192,7 +192,7 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
 
     // Stopping is the user's, and ends the run.
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    assert!(!s.detached(&["--json", "--actor", "hermes", "run", "stop", &run]).status.success());
+    assert!(!s.detached(&["--json", "--actor", "script", "run", "stop", &run]).status.success());
     assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20), "run did not end after the stop (status {})", s.run_status(&run));
     assert!(!token_file.exists(), "the login token must be deleted when the run ends");
@@ -279,7 +279,7 @@ fn an_explicitly_uncaged_omp_uses_host_paths_and_is_flagged() {
 
     let task = s.ready_task();
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--uncaged", "--no-terminal"];
-    assert!(!s.detached(&["--json", "--actor", "hermes", "run", "start", &task, "--harness", "omp", "--uncaged", "--no-terminal"]).status.success(), "an uncaged start is the owner's");
+    assert!(!s.detached(&["--json", "--actor", "script", "run", "start", &task, "--harness", "omp", "--uncaged", "--no-terminal"]).status.success(), "an uncaged start is the owner's");
     assert!(s.runs().is_empty());
     let preview = s.json(&["run", "preview", &task, "--harness", "omp", "--uncaged"]);
     assert_eq!(preview["caged"], false, "the preview says UNCAGED");
@@ -312,30 +312,28 @@ fn an_explicitly_uncaged_omp_uses_host_paths_and_is_flagged() {
     assert!(!s.run_dir(&run).join("credentials/token").exists());
 }
 
-/// Pi is unchanged: the default harness, its own mounts and environment. `cage.devices = "none"` hides
-/// all hardware, and the plot fix applies to Pi runs as well.
+/// `cage.devices = "none"` hides all hardware, and the plot fix applies: the stand-in omp looks around
+/// from inside the cage and writes down what it sees.
 #[test]
-fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
-    let s = Scratch::new("pitest", "");
+fn an_omp_run_with_devices_none_hides_all_hardware_and_plots_work() {
+    let s = Scratch::new("ompnone", "");
     let d = s.path().to_path_buf();
     let hw = host_hardware();
-    make_executable(&d.join("release/node_modules/.bin/pi"), &format!("#!/bin/sh\n{}", agent_part(&hw)));
-    std::fs::create_dir_all(d.join("node/bin")).unwrap();
-    std::fs::write(d.join("node/bin/node"), "").unwrap();
+    let omp_bin = d.join("bin/omp");
+    standin_omp(&omp_bin, &hw);
     std::fs::write(
         d.join("config.toml"),
         format!(
-            "{}[pi]\nagent_dir = \"{dd}/agent\"\nrelease_dir = \"{dd}/release\"\nnode_dir = \"{dd}/node\"\nautostart = false\n[cage]\ndevices = \"none\"\n",
+            "{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n[cage]\ndevices = \"none\"\n",
             std::fs::read_to_string(d.join("config.toml")).unwrap(),
-            dd = d.display()
+            omp_bin.display()
         ),
     )
     .unwrap();
     let task = s.ready_task();
     let preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task]).stdout).unwrap();
-    assert_eq!(preview["harness"], "pi");
+    assert_eq!(preview["harness"], "omp");
     assert_eq!(preview["blockers"], json!([]), "{preview}");
-    assert!(preview["binary"].is_null() && preview["plan"]["agent"].is_null(), "a Pi plan is the old plan");
     assert_eq!(preview["plan"]["device_nodes"], json!([]));
     assert!(preview["plan"]["devices"].as_str().unwrap().starts_with("none"), "{}", preview["plan"]["devices"]);
 
@@ -344,7 +342,7 @@ fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
     let runs = s.runs();
     assert_eq!(runs.len(), 1);
     let run = runs[0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(runs[0]["harness"], "pi");
+    assert_eq!(runs[0]["harness"], "omp");
     let out_dir = s.run_dir(&run).join("output");
     assert!(s.wait_file(&out_dir.join("diag-done"), 30), "the stand-in never ran inside the cage; status {}", s.run_status(&run));
     let read = |f: &str| std::fs::read_to_string(out_dir.join(f)).unwrap();
@@ -356,14 +354,35 @@ fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
     assert_eq!(read("visible.txt").trim(), "", "no hardware node may be visible with devices = none");
     assert!(read("plot.txt").contains("plot ok"), "{}", read("plot.txt"));
     let env = read("env.txt");
-    assert!(env.lines().any(|l| l == "PI_CODING_AGENT_DIR=/agentboard/pi-agent") && !env.contains("AGENTBOARD_HARNESS"), "{env}");
+    assert!(env.lines().any(|l| l == "PI_CODING_AGENT_DIR=/agentboard/omp-agent") && env.lines().any(|l| l == "AGENTBOARD_HARNESS=omp"), "{env}");
     assert!(env.lines().any(|l| l == "MPLBACKEND=Agg") && env.lines().any(|l| l == "MATPLOTLIBRC=/agentboard/in"));
-    let argv = read("argv.txt");
-    assert!(argv.lines().any(|l| l == "/agentboard/ext/agentboard.ts") && argv.lines().any(|l| l == "--no-mcp"), "{argv}");
     // stop
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
     assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20));
+}
+
+/// The removed Pi harness is refused with a clear message, by preview, start and request, and nothing is created.
+#[test]
+fn the_pi_harness_is_refused_with_a_clear_message() {
+    let s = Scratch::new("pirefused", "");
+    let d = s.path().to_path_buf();
+    let omp_bin = d.join("bin/omp");
+    standin_omp(&omp_bin, &[]);
+    std::fs::write(d.join("config.toml"), format!("{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n", std::fs::read_to_string(d.join("config.toml")).unwrap(), omp_bin.display())).unwrap();
+    let task = s.ready_task();
+    for args in [vec!["run", "preview", &task, "--harness", "pi"], vec!["run", "start", &task, "--harness", "pi", "--no-terminal"], vec!["run", "request", &task, "--harness", "pi"]] {
+        let mut full = vec!["--actor", "user"];
+        full.extend(args.iter().copied());
+        let o = s.detached(&full);
+        assert!(!o.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(err.contains("'pi' was removed") && err.contains("omp is the only one"), "{args:?}: {err}");
+    }
+    let o = s.detached(&["--actor", "user", "run", "preview", &task, "--harness", "claude"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("the only one is omp"));
+    assert!(s.runs().is_empty());
+    assert_eq!(s.detached(&["--actor", "user", "run", "preview", &task, "--harness", "omp"]).status.code(), Some(0));
 }
 
 /// Lifecycle parity: after a crash of the runner nothing is restarted, `reconcile` records what is true,
