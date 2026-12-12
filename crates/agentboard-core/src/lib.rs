@@ -37,6 +37,7 @@ pub mod sha256;
 pub mod sources;
 pub mod terminal;
 pub mod tmux;
+pub mod usage;
 pub mod util;
 pub mod visibility;
 

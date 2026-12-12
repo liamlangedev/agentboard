@@ -1,0 +1,1 @@
+{"reports":[{"provider":"anthropic","limits":[{"window":{"label":"5 hours","resetsAt":1797087244000},"amount":{"used":50,"limit":100,"unit":"percent"},"status":"ok"}],"metadata":{"email":"a@example.invalid"}},{"provider":"anthropic","limits":[{"window":{"durationMs":604800000},"amount":{"usedFraction":0.9}}],"metadata":{"email":"b@example.invalid"}}]}

@@ -20,6 +20,8 @@ pub struct Config {
     pub cage: CageConfig,
     pub permissions: PermissionsConfig,
     pub hermes: HermesConfig,
+    /// `[prices.<model>]`: per million tokens, for the optional cost estimate. No built-in table.
+    pub prices: std::collections::BTreeMap<String, ModelPrice>,
     /// Loaded from this file (not serialized).
     #[serde(skip)]
     pub source: Option<PathBuf>,
@@ -148,6 +150,16 @@ pub struct CageConfig {
     /// nodes that exist when a run starts) or "none". Never block devices; the cage always keeps its
     /// own /dev/pts and /dev/shm.
     pub devices: String,
+}
+
+/// Prices of one model per million tokens, in whatever currency the owner means. Missing = 0 is NOT
+/// assumed: a model without an entry has no estimate.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelPrice {
+    pub input: f64,
+    pub cache_read: f64,
+    pub output: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -287,6 +299,7 @@ impl Default for Config {
             cage: CageConfig::default(),
             permissions: PermissionsConfig::default(),
             hermes: HermesConfig::default(),
+            prices: Default::default(),
             source: None,
         }
     }
