@@ -224,7 +224,7 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     // no commits: refuse with an understandable error, do not "fix" it
-    let e = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", None).unwrap_err();
+    let e = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", None, None).unwrap_err();
     assert!(e.to_string().contains("no commits"), "{e}");
     assert!(!repo.join(".git/refs/heads/main").exists());
     std::fs::write(repo.join("a.txt"), "a").unwrap();
@@ -233,7 +233,13 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
     std::fs::write(repo.join("dirty.txt"), "uncommitted").unwrap();
     let snapshot = |p: &Path| Command::new("git").arg("-C").arg(p).args(["status", "--porcelain"]).output().unwrap().stdout;
     let before = snapshot(&repo);
-    let r = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main")).unwrap();
+    // registering needs a human: an agent's label, a missing confirmation and a confirmation for other arguments all fail
+    let args = json!({"path": repo.to_str().unwrap(), "label": "", "default_base": "main"});
+    assert!(matches!(b.add_repository(&hermes(), &p.id, repo.to_str().unwrap(), "", Some("main"), None), Err(AbError::ApprovalRequired(_))));
+    let other = confirm(&b, "project.register_repo", &p.id, json!({"path": "/somewhere/else", "label": "", "default_base": "main"}));
+    assert!(matches!(b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main"), other), Err(AbError::ApprovalRequired(_))));
+    assert!(b.list_repositories(&p.id).unwrap().is_empty());
+    let r = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main"), confirm(&b, "project.register_repo", &p.id, args)).unwrap();
     assert_eq!(snapshot(&repo), before);
     let task = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "c".into(), repository_id: Some(r.id), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let pv = b.start_preview(&task.id, &Default::default()).unwrap();
@@ -341,7 +347,7 @@ fn migration_gives_existing_tasks_their_creation_order() {
     new_task(&b, &p.id, "A");
     new_task(&b, &p.id, "B");
     // simulate a pre-queue (v1) database, then reopen so the migration runs
-    b.conn.execute_batch("DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness;").unwrap();
+    b.conn.execute_batch("DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.pragma_update(None, "user_version", 1).unwrap();
     drop(b);
     let b = board(d.path());
@@ -358,12 +364,12 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v3 database: the schema before runs had a harness
-    b.conn.execute_batch("ALTER TABLE runs DROP COLUMN harness;").unwrap();
+    b.conn.execute_batch("ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.pragma_update(None, "user_version", 3).unwrap();
     drop(b);
     let b = board(d.path());
     let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 4, "the migration must bring a v3 database to v4");
+    assert_eq!(version, agentboard_core::db::SCHEMA_VERSION, "the migration must bring a v3 database to the current version");
     let run = b.get_run("r-aaaaaaaaa1").unwrap();
     assert_eq!(run.harness, Harness::Pi, "runs from before omp existed are Pi runs");
     assert_eq!(run.status, RunStatus::Exited);
@@ -489,4 +495,25 @@ fn live_run_activity_does_not_invalidate_stop_or_decision_confirmations() {
     let mark = b.confirmation_preview("run.mark", "r-aaaaaaaaa2", json!({"status": "interrupted", "reason": "gone", "force": true})).unwrap();
     b.conn.execute("UPDATE runs SET status='exited' WHERE id='r-aaaaaaaaa2'", []).unwrap();
     assert!(matches!(b.mark_run(&user(), "r-aaaaaaaaa2", RunStatus::Interrupted, "gone", true, Some(mark.confirm_gui())), Err(AbError::ApprovalRequired(_))));
+}
+
+#[test]
+fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    let t = new_task(&b, &p.id, "T");
+    insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
+    // a v4 database: before messages, advisory sessions and notes existed
+    b.conn.execute_batch("DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.pragma_update(None, "user_version", 4).unwrap();
+    drop(b);
+    let b = board(d.path());
+    let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, 5);
+    assert_eq!(b.get_task(&t.id).unwrap().title, "T");
+    assert_eq!(b.get_run("r-aaaaaaaaa1").unwrap().status, RunStatus::Exited);
+    assert!(b.list_run_messages("r-aaaaaaaaa1").unwrap().is_empty());
+    assert!(b.list_advisory(None, None).unwrap().is_empty());
+    assert!(b.list_task_notes(&t.id).unwrap().is_empty());
 }

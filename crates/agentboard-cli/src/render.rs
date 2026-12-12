@@ -288,3 +288,29 @@ pub fn review(i: &ReviewInfo) -> String {
     s.push_str(&reports(&i.reports, false));
     s
 }
+
+pub fn messages(v: &[RunMessage]) -> String {
+    if v.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("Messages sent to this run:\n");
+    for m in v {
+        s.push_str(&format!("  #{} {} from {} [{}]{}: {}\n", m.seq, ago(&m.created_at), m.sender, m.state, m.acknowledged_at.as_deref().map(|t| format!(" (a turn started {})", ago(t))).unwrap_or_default(), clip(&one_line(&m.text), 160)));
+    }
+    s
+}
+
+pub fn notes(v: &[TaskNote]) -> String {
+    let mut s = String::new();
+    for n in v {
+        s.push_str(&format!("\n{}\n{}\n", sanitize_display(&n.label), sanitize_display(n.body.trim())));
+    }
+    s
+}
+
+pub fn advisory(v: &[AdvisoryRun]) -> String {
+    if v.is_empty() {
+        return "none\n".into();
+    }
+    v.iter().map(|a| format!("{}  {:<12} {:<17} project {}{}  {}{}\n", a.id, a.kind.as_str(), a.status.as_str(), a.project_id, a.task_id.as_ref().map(|t| format!(" task {t}")).unwrap_or_default(), ago(&a.created_at), if a.claim.is_empty() { String::new() } else { format!("  claim: {}", clip(&one_line(&a.claim), 80)) })).collect()
+}

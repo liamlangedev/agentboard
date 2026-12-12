@@ -15,6 +15,9 @@ pub struct ConfirmationPreview {
     details: Value,
     state: Value,
     nonce: String,
+    /// Extra lines shown to the human that are NOT bound to the confirmation (they describe git
+    /// state that moves while agents work, for example same-file overlaps of a combined start).
+    notes: Vec<String>,
 }
 
 /// Proof of an interaction; deliberately neither cloneable nor deserializable.
@@ -31,6 +34,7 @@ impl ConfirmationPreview {
         match self.action.as_str() {
             "task.approve_done" => self.target.clone(),
             "run.start" if self.state.pointer("/start/caged").and_then(Value::as_bool) == Some(false) => "UNCAGED".into(),
+            "run.start_batch" if self.state.get("items").and_then(Value::as_array).is_some_and(|a| a.iter().any(|i| i.pointer("/start/caged").and_then(Value::as_bool) == Some(false))) => "UNCAGED".into(),
             _ => "y".into(),
         }
     }
@@ -101,6 +105,52 @@ impl ConfirmationPreview {
                 push("Start request", self.details.get("request_id").and_then(Value::as_str).unwrap_or("").into());
                 for w in list("/start/warnings") { push("Warning", w); }
             }
+            "project.register_repo" => {
+                push("Register git repository", d("path"));
+                push("Project", format!("{} ({})", st("/project/name"), self.target));
+                push("Effect", "agents of this project can read it; runs work in worktrees of it".into());
+            }
+            "project.register_folder" => {
+                push("Register folder", d("path"));
+                push("Project", format!("{} ({})", st("/project/name"), self.target));
+                push("Effect", "agents of this project can read it; a task that works there writes in it directly".into());
+            }
+            "orchestrator.open" | "challenge.start" => {
+                let what = if self.action == "challenge.start" { "Start a Challenge session" } else { "Start the orchestrator session" };
+                push(what, format!("project {} ({})", st("/project/name"), self.target));
+                if self.action == "challenge.start" {
+                    push("Claim", d("claim"));
+                }
+                let harness_version = st("/advisory/binary/version");
+                push("Agent", format!("omp {harness_version}, sha256 {}", st("/advisory/binary/sha256").chars().take(16).collect::<String>()));
+                push("Program", st("/advisory/binary/path"));
+                push("Model", st("/advisory/model"));
+                if !st("/advisory/plan/agent/credential_provider").is_empty() {
+                    push("Login", format!("{} token handed to the session (readable inside the cage)", st("/advisory/plan/agent/credential_provider")));
+                }
+                push("Mounts", st("/advisory/access"));
+                for w in list("/advisory/warnings") { push("Warning", w); }
+            }
+            "run.start_batch" => {
+                let items = self.state.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+                push("Start runs", format!("{} runs with ONE confirmation", items.len()));
+                for (n, it) in items.iter().enumerate() {
+                    let g = |p: &str| it.pointer(p).and_then(Value::as_str).unwrap_or("").replace("r-0000000000", "<new run>");
+                    let caged = it.pointer("/start/caged").and_then(Value::as_bool) != Some(false);
+                    let version = g("/start/binary/version");
+                    let agent = if version.is_empty() { g("/start/harness") } else { format!("{} {version}, sha256 {}", g("/start/harness"), g("/start/binary/sha256").chars().take(16).collect::<String>()) };
+                    push(&format!("Run {}", n + 1), format!("{} ({}) | {} | model {} | {} | base {} {} | {}",
+                        g("/start/task_title"), g("/start/task_id"), agent, g("/start/model"),
+                        if caged { "caged" } else { "UNCAGED" }, g("/start/base_ref"), g("/start/base_commit").chars().take(10).collect::<String>(), g("/start/workdir")));
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for it in &items {
+                    for w in it.pointer("/start/warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                        if seen.insert(w.to_string()) { push("Warning", w.to_string()); }
+                    }
+                }
+                for n in &self.notes { push("Overlap", n.clone()); }
+            }
             "request.close" => {
                 push("Reject start request", format!("{} for {} ({})", self.target, st("/task/title"), st("/task/id")));
                 push("Note", d("note"));
@@ -141,7 +191,8 @@ impl Board {
     pub fn confirmation_preview(&self, action: &str, target: &str, details: Value) -> AbResult<ConfirmationPreview> {
         let state = self.confirmation_state(action, target, &details)?;
         let nonce = format!("{:032x}", rand::rng().random::<u128>());
-        Ok(ConfirmationPreview { action: action.into(), target: target.into(), details, state, nonce })
+        let notes = if action == "run.start_batch" { self.batch_notes(&details) } else { vec![] };
+        Ok(ConfirmationPreview { action: action.into(), target: target.into(), details, state, nonce, notes })
     }
 
     /// The board state a confirmation is bound to. Only facts that change what the
@@ -180,12 +231,54 @@ impl Board {
                 Ok(json!({"board": task_evidence(target)?, "start": start, "request": request,
                     "harness": harness_config, "cage_configuration": self.cfg.cage}))
             }
+            "run.start_batch" => {
+                let items: Vec<crate::runs::BatchItem> = serde_json::from_value(details.get("items").cloned().ok_or_else(|| AbError::Invalid("missing items".into()))?)?;
+                let mut out = vec![];
+                for it in &items {
+                    let request = match &it.request_id { Some(id) => Some(self.get_start_request(id)?), None => None };
+                    let start = self.start_preview(&it.task_id, &it.opts)?;
+                    let harness_config = if start.harness == crate::model::Harness::Omp { json!(self.cfg.omp) } else { json!(self.cfg.pi) };
+                    out.push(json!({"board": task_evidence(&it.task_id)?, "start": start, "request": request, "harness": harness_config}));
+                }
+                Ok(json!({"items": out, "cage_configuration": self.cfg.cage}))
+            }
+            "project.register_repo" | "project.register_folder" => Ok(json!({"project": self.get_project(target)?, "path": details.get("path")})),
+            "orchestrator.open" | "challenge.start" => Ok(json!({"project": self.get_project(target)?, "advisory": self.advisory_preview_for_confirmation(action, target, details)?})),
             "request.close" => { let request = self.get_start_request(target)?; Ok(json!({"task": self.get_task(&request.task_id)?, "request": request})) }
             // Marking rewrites a status, so it is bound to the exact status shown.
             "run.mark" => { let run = self.get_run(target)?; Ok(json!({"run": run.id, "task": run.task_id, "status": run.status.to_string()})) }
             "run.stop" | "run.close_session" => { let run = self.get_run(target)?; Ok(json!({"run": run_brief(&run), "task": run.task_id})) }
             _ => Err(AbError::Invalid(format!("unknown confirmation action {action}"))),
         }
+    }
+
+    /// Lines about same-file overlap for a combined start: tasks that share a checkout or folder, and the
+    /// existing same-file findings of their earlier runs. Informational only.
+    fn batch_notes(&self, details: &Value) -> Vec<String> {
+        let Ok(items) = serde_json::from_value::<Vec<crate::runs::BatchItem>>(details.get("items").cloned().unwrap_or(Value::Null)) else { return vec![] };
+        let tasks: Vec<crate::model::Task> = items.iter().filter_map(|i| self.get_task(&i.task_id).ok()).collect();
+        let mut notes = vec![];
+        for (i, a) in tasks.iter().enumerate() {
+            for b in &tasks[i + 1..] {
+                match (&a.repository_id, &b.repository_id) {
+                    (Some(x), Some(y)) if x == y => notes.push(format!("{} and {} both work in repository {x}, each in its own worktree: the board can compare their files only once they have changes, so they may touch the same files", a.id, b.id)),
+                    (None, None) if a.workdir.is_some() && a.workdir == b.workdir => notes.push(format!("{} and {} both work DIRECTLY in the same folder {} (no worktree isolation): they will overwrite each other", a.id, b.id, a.workdir.clone().unwrap_or_default())),
+                    _ => {}
+                }
+            }
+        }
+        let mut projects: Vec<String> = tasks.iter().map(|t| t.project_id.clone()).collect();
+        projects.sort();
+        projects.dedup();
+        let ids: std::collections::HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        for p in projects {
+            for o in crate::review::overlaps(self, &p).unwrap_or_default() {
+                if ids.contains(o.task_a.as_str()) || ids.contains(o.task_b.as_str()) {
+                    notes.push(format!("{} and {} both changed: {} ({})", o.task_a, o.task_b, o.files.iter().take(4).cloned().collect::<Vec<_>>().join(", "), o.note));
+                }
+            }
+        }
+        notes
     }
 
     /// Verify and consume while holding the same write transaction as mutation.

@@ -1,0 +1,239 @@
+// AgentBoard extension for the ADVISORY roles of omp (oh-my-pi 19.4.11): the orchestrator of a project
+// and Challenge sessions. Loaded only there (`omp -e <this file> --no-extensions ...`).
+//
+// What it does:
+//
+// 1. Lifecycle signals (same contract as agentboard-omp.ts, main agent only): `events.jsonl` in
+//    $AGENTBOARD_OUT, so the board can tell "working" from "idle at the prompt" and applies the rule that
+//    closing the window of an idle session ends it.
+//
+// 2. Role "orchestrator": one tool per operation of the board bridge (`board_<op>`). A tool is a thin
+//    client of the unix socket $AGENTBOARD_BRIDGE: the request is executed by AgentBoard on the host, as
+//    the fixed actor `orchestrator`, on the one project of this session. This file decides nothing and
+//    knows no project id, no database and no credentials. There is no tool for anything that needs the
+//    owner (deciding, starting, approving, forcing, registering paths): the bridge would refuse it anyway.
+//
+// 3. Role "challenge": the tool `challenge_answer`, which writes the answer as a file the host turns into
+//    a draft note on the task (labelled agent output, never a verdict).
+//
+// omp's own sub-agents load extensions too: they get none of these tools.
+
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as path from "node:path";
+import * as crypto from "node:crypto";
+
+const outDir = process.env.AGENTBOARD_OUT ?? "";
+const runId = process.env.AGENTBOARD_RUN_ID ?? "";
+const role = process.env.AGENTBOARD_ROLE ?? "";
+const bridge = process.env.AGENTBOARD_BRIDGE ?? "";
+const MAX_EVENTS_BYTES = 4 * 1024 * 1024;
+const MAX_ANSWER_BYTES = 256 * 1024;
+
+function writeEvent(kind: string, detail: Record<string, unknown> = {}): void {
+  if (!outDir || !runId) return;
+  try {
+    const file = path.join(outDir, "events.jsonl");
+    let size = 0;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      size = 0;
+    }
+    if (size > MAX_EVENTS_BYTES) return;
+    fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), run_id: runId, kind, ...detail }) + "\n", { encoding: "utf8" });
+  } catch {
+    // best effort: the host shows "unknown" when signals are missing
+  }
+}
+
+function isMain(ctx: unknown): boolean {
+  return (ctx as { agent?: { kind?: string } } | undefined)?.agent?.kind === "main";
+}
+
+let openPrompts = 0;
+
+/** One request to the bridge; resolves with the parsed answer line. */
+function call(op: string, args: Record<string, unknown>): Promise<any> {
+  return new Promise((resolve, reject) => {
+    if (!bridge) {
+      reject(new Error("the board bridge is not available in this session"));
+      return;
+    }
+    const sock = net.createConnection(bridge);
+    let buf = "";
+    let done = false;
+    sock.setEncoding("utf8");
+    sock.on("connect", () => sock.write(JSON.stringify({ op, args }) + "\n"));
+    sock.on("data", (d: string) => {
+      buf += d;
+      const i = buf.indexOf("\n");
+      if (i >= 0 && !done) {
+        done = true;
+        sock.end();
+        try {
+          resolve(JSON.parse(buf.slice(0, i)));
+        } catch (e) {
+          reject(e);
+        }
+      }
+    });
+    sock.on("error", (e: Error) => {
+      if (!done) {
+        done = true;
+        reject(e);
+      }
+    });
+    sock.on("close", () => {
+      if (!done) {
+        done = true;
+        reject(new Error("the bridge closed the connection without an answer"));
+      }
+    });
+  });
+}
+
+export default function (pi: ExtensionAPI) {
+  const z = pi.zod;
+  const registered: string[] = [];
+
+  const reg = (name: string, description: string, parameters: any, execute: (params: any, ctx: unknown) => Promise<string>, write: boolean) => {
+    registered.push(name);
+    pi.registerTool({
+      name,
+      label: name,
+      description,
+      parameters,
+      // omp mounts "discoverable" extension tools as shell commands the model must first ask `--help`;
+      // these are the role's main channel, so keep them top-level with their schema in every request.
+      loadMode: "essential",
+      ...(write ? {} : { approval: "read" }),
+      async execute(_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: unknown) {
+        if (!isMain(ctx)) throw new Error(`${name} is for the main agent of this session only.`);
+        // omp adds its own `i` (intent) argument to every call; it is not part of the operation.
+        const { i: _intent, ...args } = params ?? {};
+        const text = await execute(args, ctx);
+        return { content: [{ type: "text" as const, text }], details: undefined };
+      },
+    } as any);
+  };
+
+  const op = (name: string, description: string, shape: Record<string, any>, write: boolean, render?: (r: any) => string) =>
+    reg(
+      `board_${name}`,
+      description,
+      z.object(shape),
+      async (args) => {
+        const answer = await call(name, args);
+        if (!answer.ok) throw new Error(`${answer.kind}: ${answer.error}`);
+        return render ? render(answer.result) : JSON.stringify(answer.result, null, 2);
+      },
+      write,
+    );
+
+  const S = () => z.string();
+  const OS = () => z.string().optional();
+  const ON = () => z.number().int().optional();
+
+  if (role === "orchestrator") {
+    op("overview", "The current state of this project as text: project, repositories and folders, decisions, start requests, all tasks with their texts, runs, messages and the latest report of each task. Call it before you rely on older information.", {}, false, (r) => r.text);
+    op("task_show", "One task of this project in full: all fields, its runs with messages, ALL its reports, evidence issues, integration state, decisions, notes (for example Challenge answers).", { task_id: S() }, false);
+    op("report_show", "One report of this project in full.", { report_id: S() }, false);
+    op("run_show", "One worker run: status, activity, branch, messages sent to it with their delivery state, its reports.", { run_id: S() }, false);
+    op("run_diff", "The complete diff of a worker run against its base commit and the list of changed files.", { run_id: S() }, false);
+    op("artifact_list", "List the files a worker run wrote into its artifacts directory.", { run_id: S() }, false);
+    op("artifact_read", "Read one text file from a run's artifacts directory (relative path).", { run_id: S(), path: S() }, false, (r) => r.text);
+    op("roots", "The repositories and folders of this project (read-only for you), where worker worktrees live, and where new project folders are created.", {}, false);
+    op("history", "Recent events of the project's history (optionally of one task).", { task_id: OS(), limit: ON() }, false);
+    op("project_update", "Set the project's name, description, goal or architecture. Pass version to detect concurrent edits.", { name: OS(), description: OS(), goal: OS(), architecture: OS(), version: ON() }, true);
+    op(
+      "task_create",
+      "Create a task. Without ready=true it is an idea (backlog). ready=true needs a description or goal AND acceptance criteria. depends_on lists task ids of this project. workdir must lie in a folder the owner registered.",
+      { title: S(), type: OS(), description: OS(), goal: OS(), inputs: OS(), constraints: OS(), acceptance_criteria: OS(), required_evidence: OS(), interface_contract: OS(), repository_id: OS(), workdir: OS(), depends_on: z.array(z.string()).optional(), ready: z.boolean().optional() },
+      true,
+    );
+    op(
+      "task_update",
+      "Edit a task's fields (only the ones you pass). repository_id and workdir: empty string clears. Pass the task's version to detect concurrent edits. Done tasks are closed.",
+      { task_id: S(), title: OS(), type: OS(), description: OS(), goal: OS(), inputs: OS(), constraints: OS(), acceptance_criteria: OS(), required_evidence: OS(), interface_contract: OS(), repository_id: OS(), workdir: OS(), version: ON() },
+      true,
+    );
+    op("task_dep", "Add or remove a dependency: action is add or remove.", { task_id: S(), depends_on: S(), action: S() }, true);
+    op("task_order", "Move a task inside its lane's queue: front, back, up or down.", { task_id: S(), to: S() }, true);
+    op("task_move", "Move a task between backlog and ready (ready needs a description or goal and acceptance criteria). Other states are reached through runs and the owner.", { task_id: S(), to: S(), reason: OS(), version: ON() }, true);
+    op("decision_open", "Open a decision for the owner (a question with context, optionally about one task). You cannot decide it.", { title: S(), body: OS(), task_id: OS() }, true);
+    op("run_request", "Ask for a worker run on a READY task. It waits for the owner, who sees one combined preview for several requests and confirms once. Options: base (branch or commit), model, harness (omp or pi).", { task_id: S(), note: OS(), base: OS(), model: OS(), harness: OS() }, true);
+    op("run_request_cancel", "Withdraw a start request you made that is still waiting.", { request_id: S() }, true);
+    op("run_message", "Send a message to a RUNNING omp worker. It reaches the worker at its next turn, labelled as coming from you (an agent), never as the owner's approval; the board shows queued, delivered or delivery unknown.", { run_id: S(), text: S() }, true);
+    op("challenge_request", "Ask for a Challenge: a fresh read-only session that only sees ONE claim and its primary evidence and answers with the strongest counter-observation and the cheapest check. The owner decides whether to start it. Give report_id or task_id.", { claim: S(), task_id: OS(), report_id: OS() }, true);
+    op("create_project_folder", "Ask the host to create a NEW folder for this project below the owner's projects directory (git init, empty first commit, registered). The only registration you can trigger; existing paths are never taken over.", { name: S(), label: OS() }, true);
+  }
+
+  if (role === "challenge") {
+    reg(
+      "challenge_answer",
+      "Give your answer: the strongest counter-observation you found against the claim and the cheapest check that would falsify it. The owner reads it next to the claim. You have no verdict power: do not say accepted or rejected.",
+      z.object({ counter_observation: S(), cheapest_check: S(), notes: OS() }),
+      async (args) => {
+        if (!outDir) throw new Error("AGENTBOARD_OUT is not set");
+        const body = JSON.stringify({ schema: "agentboard.challenge.v1", ...args, timestamp: new Date().toISOString() }, null, 2);
+        if (Buffer.byteLength(body, "utf8") > MAX_ANSWER_BYTES) throw new Error(`The answer is larger than ${MAX_ANSWER_BYTES} bytes; put long material in files and reference them.`);
+        const dir = path.join(outDir, "answers");
+        fs.mkdirSync(dir, { recursive: true });
+        const name = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+        const tmp = path.join(dir, `.${name}.tmp`);
+        fs.writeFileSync(tmp, body, { encoding: "utf8", flag: "wx" });
+        fs.renameSync(tmp, path.join(dir, `${name}.json`));
+        writeEvent("answer_written", { file: `${name}.json` });
+        return "Answer stored for the owner as a draft note on the task. Your terminal session stays open for questions.";
+      },
+      true,
+    );
+  }
+
+  pi.on("session_start", async (_event: unknown, ctx: unknown) => {
+    const active: string[] = pi.getActiveTools();
+    if (!isMain(ctx)) {
+      const keep = active.filter((n) => !registered.includes(n));
+      if (keep.length !== active.length) {
+        try {
+          await pi.setActiveTools(keep);
+        } catch {
+          // execute() refuses sub-agents anyway
+        }
+      }
+      return;
+    }
+    writeEvent("session_start", { agent: "main", role, task_tool: active.includes("task"), tools: active.filter((n) => registered.includes(n)) });
+  });
+  pi.on("agent_start", async (_event: unknown, ctx: unknown) => {
+    if (isMain(ctx)) writeEvent("agent_start");
+  });
+  pi.on("session_stop", async (event: unknown, ctx: unknown) => {
+    if (!isMain(ctx)) return;
+    writeEvent("agent_settled", { aborted: Boolean((event as { signal?: { aborted?: boolean } } | undefined)?.signal?.aborted), source: "session_stop" });
+  });
+  const promptStart = (kind: string) => {
+    openPrompts += 1;
+    if (openPrompts === 1) writeEvent("ui_prompt_start", { prompt_kind: kind });
+  };
+  const promptEnd = () => {
+    if (openPrompts === 0) return;
+    openPrompts -= 1;
+    if (openPrompts === 0) writeEvent("ui_prompt_end");
+  };
+  pi.on("tool_execution_start", async (event: unknown) => {
+    if ((event as { toolName?: string } | undefined)?.toolName === "ask") promptStart("ask");
+  });
+  pi.on("tool_execution_end", async (event: unknown) => {
+    if ((event as { toolName?: string } | undefined)?.toolName === "ask") promptEnd();
+  });
+  pi.on("tool_approval_requested", async () => promptStart("approval"));
+  pi.on("tool_approval_resolved", async () => promptEnd());
+  pi.on("plan_review_requested", async () => promptStart("plan_review"));
+  pi.on("plan_review_resolved", async () => promptEnd());
+  pi.on("session_shutdown", async (_event: unknown, ctx: unknown) => {
+    if (isMain(ctx)) writeEvent("session_shutdown");
+  });
+}

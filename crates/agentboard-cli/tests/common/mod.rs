@@ -23,7 +23,7 @@ impl Scratch {
         std::fs::create_dir_all(d.join("work")).unwrap();
         std::fs::write(
             d.join("config.toml"),
-            format!("[paths]\ndata_dir = \"{dd}/data\"\n[tmux]\nsocket = \"{socket}\"\n{config_toml}", dd = d.display()),
+            format!("[paths]\ndata_dir = \"{dd}/data\"\nprojects_dir = \"{dd}/projects\"\n[tmux]\nsocket = \"{socket}\"\n{config_toml}", dd = d.display()),
         )
         .unwrap();
         Scratch { dir, socket }
@@ -62,11 +62,24 @@ impl Scratch {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    /// The scratch board as a library handle (same data dir and settings as the CLI commands).
+    pub fn board(&self) -> agentboard_core::Board {
+        agentboard_core::Board::open(agentboard_core::Config::load_from(&self.path().join("config.toml")).unwrap()).unwrap()
+    }
+
+    /// Registering a folder needs the owner; the test plays the owner's click on a scratch board.
+    pub fn register_folder(&self, project: &str, path: &Path) {
+        let b = self.board();
+        let path = path.to_str().unwrap();
+        let c = b.confirmation_preview("project.register_folder", project, serde_json::json!({"path": path, "label": ""})).unwrap().confirm_gui();
+        b.add_work_folder(&agentboard_core::model::Actor::user("test"), project, path, "", Some(c)).unwrap();
+    }
+
     /// A ready task without repository that works in `work/`.
     pub fn ready_task(&self) -> String {
         let work = self.path().join("work");
         let project = self.create(&["project", "create", "e2e"])["id"].as_str().unwrap().to_owned();
-        self.create(&["project", "add-folder", &project, work.to_str().unwrap()]);
+        self.register_folder(&project, &work);
         self.create(&["task", "create", &project, "wait", "--description", "d", "--acceptance", "a", "--workdir", work.to_str().unwrap(), "--ready"])["id"].as_str().unwrap().to_owned()
     }
 
@@ -169,4 +182,44 @@ pub fn make_executable(p: &Path, body: &str) {
 
 pub fn sha256(p: &Path) -> String {
     agentboard_core::omp::sha256_file(p).unwrap()
+}
+
+/// A stand-in for omp: answers `--version`, `--help`, `config list` and `token` the way omp would
+/// (so every check of a start passes) and otherwise runs `agent` (a shell script body).
+pub fn standin_omp(path: &Path, agent: &str) {
+    use agentboard_core::omp;
+    let flags: String = omp::REQUIRED_FLAGS.iter().map(|f| format!("      {f}=<value>  stand-in\n")).collect();
+    let mut m = serde_json::Map::new();
+    for (k, v) in omp::required_settings() {
+        m.insert(k.to_string(), serde_json::json!({"value": v}));
+    }
+    make_executable(
+        path,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\n{agent}",
+            settings = Value::Object(m)
+        ),
+    );
+}
+
+impl Scratch {
+    /// Point the scratch board at a stand-in omp (model and login settings of the stand-in).
+    pub fn use_omp(&self, bin: &Path, extra: &str) {
+        let cfg = self.path().join("config.toml");
+        let mut text = std::fs::read_to_string(&cfg).unwrap();
+        text.push_str(&format!("[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n{extra}", bin.display()));
+        std::fs::write(cfg, text).unwrap();
+    }
+
+    pub fn json(&self, args: &[&str]) -> Value {
+        let mut all = vec!["--json", "--actor", "script"];
+        all.extend_from_slice(args);
+        let out = self.detached(&all);
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+
+    pub fn answer(tty: &mut File, word: &str) {
+        use std::io::Write;
+        writeln!(tty, "{word}").unwrap();
+    }
 }

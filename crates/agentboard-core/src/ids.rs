@@ -17,6 +17,9 @@ pub enum IdKind {
     Repo,
     Request,
     Report,
+    Message,
+    Advisory,
+    Note,
 }
 
 impl IdKind {
@@ -29,6 +32,9 @@ impl IdKind {
             IdKind::Repo => "g",
             IdKind::Request => "q",
             IdKind::Report => "b",
+            IdKind::Message => "m",
+            IdKind::Advisory => "o",
+            IdKind::Note => "n",
         }
     }
     pub fn name(self) -> &'static str {
@@ -40,6 +46,9 @@ impl IdKind {
             IdKind::Repo => "repository",
             IdKind::Request => "start request",
             IdKind::Report => "report",
+            IdKind::Message => "message",
+            IdKind::Advisory => "advisory session",
+            IdKind::Note => "note",
         }
     }
 }

@@ -26,6 +26,8 @@ pub const BIN_INSIDE: &str = "/opt/omp/omp";
 pub const AGENT_DIR_INSIDE: &str = "/agentboard/omp-agent";
 /// AgentBoard's omp extension.
 pub const EXT_INSIDE: &str = "/agentboard/ext/agentboard-omp.ts";
+/// AgentBoard's extension of the advisory roles (orchestrator, Challenge).
+pub const ADVISOR_EXT_INSIDE: &str = "/agentboard/ext/agentboard-advisor.ts";
 /// The one login token file (read-only).
 pub const CRED_INSIDE: &str = "/agentboard/cred/token";
 /// The omp release the functional tests were run against.
@@ -612,6 +614,35 @@ pub fn command(run_dir: &Path, caged: bool, ext_host: &Path, bin_host: &Path, mo
         envs.push(("AGENTBOARD_HARNESS".into(), "omp".into()));
     }
     (argv, envs)
+}
+
+/// argv of an advisory session (always caged): the same pinned flags as workers, the session directory
+/// of the role, `--continue` when the orchestrator has a session to go on with, and the opening message
+/// (`/agentboard/in/opening.md`) as the first message. The login is read by the same launcher.
+pub fn advisory_command(plan: &AgentPlan, model: &str, resume: bool, _orchestrator: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec![BIN_INSIDE.to_string()];
+    let brief = format!("{}/brief.md", cage::IN_DIR);
+    for a in [
+        "-e", ADVISOR_EXT_INSIDE, "--no-extensions", "--no-context-files", "--no-rules", "--no-skills", "--no-spotlight", "--no-judge", "--no-title", "--session-dir", cage::SESSIONS_DIR, "--append-system-prompt", &brief, "--model", model,
+    ] {
+        args.push(a.to_string());
+    }
+    if let Some(t) = &plan.thinking {
+        args.push("--thinking".into());
+        args.push(t.clone());
+    }
+    if resume {
+        args.push("--continue".into());
+    }
+    args.push(format!("@{}/opening.md", cage::IN_DIR));
+    match &plan.credential_env {
+        Some(env) => {
+            let mut v: Vec<String> = vec!["/bin/sh".into(), "-c".into(), LAUNCHER.into(), "agentboard-launch".into(), CRED_INSIDE.to_string(), env.clone()];
+            v.extend(args);
+            v
+        }
+        None => args,
+    }
 }
 
 #[cfg(test)]

@@ -70,6 +70,9 @@ pub struct CagePlan {
     /// Which agent program this plan is for. Absent in plans of runs from before omp existed (Pi).
     #[serde(default)]
     pub agent: Option<AgentPlan>,
+    /// Extra environment variables of the cage (advisory sessions: role, bridge socket). Old plans: none.
+    #[serde(default)]
+    pub env_extra: Vec<(String, String)>,
 }
 
 impl CagePlan {
@@ -262,7 +265,123 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         must_be_hidden: hidden,
         device_nodes,
         agent: inp.agent.clone(),
+        env_extra: vec![],
     })
+}
+
+/// What an advisory session (orchestrator or Challenge) gets. No git, no devices, no database.
+pub struct AdvisoryPlanInput<'a> {
+    pub cfg: &'a Config,
+    /// The session's own directory on the host (`input`, `output`, `sessions`, `omp-agent`, ...).
+    pub dir: &'a Path,
+    pub extension_host_path: &'a Path,
+    pub agent: AgentPlan,
+    /// "orchestrator" | "challenge"
+    pub role: &'a str,
+    /// The orchestrator's bridge socket directory is mounted read-only.
+    pub bridge: bool,
+    /// Read-only mounts: (host path, path inside, why, optional).
+    pub ro: Vec<(String, String, String, bool)>,
+}
+
+pub const SCRATCH_DIR: &str = "/agentboard/scratch";
+pub const BRIDGE_DIR: &str = "/agentboard/bridge";
+pub const BRIDGE_SOCKET: &str = "/agentboard/bridge/b.sock";
+
+/// Cage plan of an advisory session: its own scratch directory is the only writable place besides
+/// omp's own state; everything else the board names is read-only.
+pub fn advisory_plan(inp: &AdvisoryPlanInput) -> AbResult<CagePlan> {
+    let cfg = inp.cfg;
+    let bin = inp.agent.binary.as_ref().ok_or_else(|| AbError::Environment("omp binary identity missing from the plan".into()))?;
+    let mut mounts = vec![m("/usr", "/usr", false, "system programs and libraries")];
+    for p in &cfg.cage.etc_paths {
+        let mut mm = m(p, p.clone(), false, "system configuration (DNS, TLS certificates, users)");
+        mm.optional = true;
+        mounts.push(mm);
+    }
+    mounts.push(m(&bin.path, omp::BIN_INSIDE, false, &format!("omp program (read-only; {})", bin.short())));
+    mounts.push(m(inp.dir.join("scratch"), SCRATCH_DIR, true, "this session's own scratch directory (the only place it can write besides omp's own state)"));
+    mounts.push(m(inp.dir.join("input"), IN_DIR, false, "system prompt, opening message and (Challenge) the evidence pack (read-only)"));
+    mounts.push(m(inp.dir.join("output"), OUT_DIR, true, "lifecycle events and answers of this session"));
+    mounts.push(m(inp.dir.join("omp-agent"), omp::AGENT_DIR_INSIDE, true, "omp's own config, databases and caches for this session (no login, no extensions)"));
+    mounts.push(m(inp.dir.join("omp-logs"), home().join(".omp/logs").display().to_string(), true, "omp log files of this session"));
+    mounts.push(m(inp.dir.join("sessions"), SESSIONS_DIR, true, "omp session log (the orchestrator continues it at the next open)"));
+    mounts.push(m(inp.extension_host_path, omp::ADVISOR_EXT_INSIDE, false, "AgentBoard omp extension (advisory role)"));
+    if let (Some(p), Some(_)) = (&inp.agent.credential_provider, &inp.agent.credential_env) {
+        let mut mm = m(inp.dir.join("credentials/token"), omp::CRED_INSIDE, false, &format!("login of provider {p}: one access token for this session (read-only; deleted when it ends)"));
+        mm.optional = true;
+        mm.credential = true;
+        mounts.push(mm);
+    }
+    if inp.bridge {
+        mounts.push(m(inp.dir.join("bridge"), BRIDGE_DIR, false, "socket of the board bridge: typed operations on this project only, executed by AgentBoard"));
+    }
+    for (host, inside, why, optional) in &inp.ro {
+        let mut mm = m(host, inside.clone(), false, why);
+        mm.optional = *optional;
+        mounts.push(mm);
+    }
+    let mut warnings = vec![];
+    if cfg.cage.network {
+        warnings.push("network is enabled: anything readable inside the cage (including the omp login token and the read-only project files) could be sent out".into());
+    }
+    let mut env_extra = vec![("AGENTBOARD_ROLE".to_string(), inp.role.to_string())];
+    if inp.bridge {
+        env_extra.push(("AGENTBOARD_BRIDGE".into(), BRIDGE_SOCKET.into()));
+    }
+    let hidden = hidden_paths(cfg, &mounts);
+    Ok(CagePlan {
+        caged: true,
+        network: cfg.cage.network,
+        workdir: SCRATCH_DIR.into(),
+        mounts,
+        git_metadata: "none (read-only files only)".into(),
+        devices: "none: advisory sessions get no hardware".into(),
+        processes: "may start processes inside the cage (own PID namespace); all are killed when the session ends".into(),
+        env_passed: {
+            let mut v: Vec<String> = vec!["PATH".into(), "HOME".into(), "TERM".into(), "LANG".into(), "COLORTERM".into(), "PI_CODING_AGENT_DIR".into(), "PI_BUILD_URL".into()];
+            if let Some(env) = inp.agent.credential_env.clone() {
+                v.push(format!("{env} (login token, set by the launcher inside the cage)"));
+            }
+            v.extend(["MPLBACKEND".into(), "MPLCONFIGDIR".into(), "MATPLOTLIBRC".into(), "AGENTBOARD_OUT".into(), "AGENTBOARD_ROLE".into()]);
+            if inp.bridge {
+                v.push("AGENTBOARD_BRIDGE".into());
+            }
+            v
+        },
+        needs_user_approval: vec!["every start request it makes".into(), "decisions".into(), "marking a task done".into(), "registering folders or repositories".into()],
+        warnings,
+        must_be_hidden: hidden,
+        device_nodes: vec![],
+        agent: Some(inp.agent.clone()),
+        env_extra,
+    })
+}
+
+/// Host paths that must not be visible inside a cage (checked by the preflight probe), minus the ones
+/// the plan mounts on purpose.
+fn hidden_paths(cfg: &Config, mounts: &[Mount]) -> Vec<String> {
+    let h = home();
+    let mut hidden: Vec<String> = vec![
+        cfg.db_path().display().to_string(),
+        cfg.data_dir().join("runs").display().to_string() + "/.probe-other-run",
+        h.join(".ssh").display().to_string(),
+        h.join(".gnupg").display().to_string(),
+        h.join(".pi/agent").display().to_string(),
+        h.join(".omp/agent").display().to_string(),
+        h.join(".hermes").display().to_string(),
+        h.join(".config").display().to_string(),
+        h.join("Schreibtisch").display().to_string(),
+        h.join("Projekte").display().to_string(),
+        h.join("Desktop").display().to_string(),
+        "/tmp/.X11-unix".into(),
+        "/run/user".into(),
+    ];
+    for p in &cfg.cage.must_be_hidden {
+        hidden.push(p.display().to_string());
+    }
+    hidden.retain(|hp| !mounts.iter().any(|mm| Path::new(&mm.inside).starts_with(hp) || Path::new(hp).starts_with(&mm.inside) && mm.inside != "/usr"));
+    hidden
 }
 
 pub fn uncaged_plan(workdir: &Path, agent: Option<AgentPlan>) -> CagePlan {
@@ -284,6 +403,7 @@ pub fn uncaged_plan(workdir: &Path, agent: Option<AgentPlan>) -> CagePlan {
         must_be_hidden: vec![],
         device_nodes: vec![],
         agent,
+        env_extra: vec![],
     }
 }
 
@@ -366,6 +486,7 @@ pub fn bwrap_args(cfg: &Config, plan: &CagePlan, run_id: &str, task_id: &str, gi
         ("GIT_COMMITTER_EMAIL".into(), git_identity.1.into()),
     ]);
     let _ = cfg;
+    envs.extend(plan.env_extra.iter().cloned());
     for (k, v) in envs {
         a.push("--setenv".into());
         a.push(k.into());

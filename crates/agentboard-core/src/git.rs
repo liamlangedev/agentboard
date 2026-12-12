@@ -274,3 +274,14 @@ pub fn merge_check(repo: &Path, target: &str, branch: &str) -> MergeCheck {
 pub fn git_available() -> Option<String> {
     Command::new("git").arg("--version").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
+
+/// `git init` plus an empty first commit in a folder that was just created (host side, no hooks).
+pub fn init_with_empty_commit(dir: &Path) -> AbResult<()> {
+    let mut c = git(dir);
+    c.args(["init", "-q", "-b", "main"]);
+    ok_stdout(c, "init")?;
+    let mut c = git(dir);
+    c.args(["-c", "user.name=AgentBoard", "-c", "user.email=agentboard@agentboard.invalid", "commit", "-q", "--allow-empty", "-m", "Initial commit (created by AgentBoard)"]);
+    ok_stdout(c, "commit")?;
+    Ok(())
+}

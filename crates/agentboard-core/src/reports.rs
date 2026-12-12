@@ -83,7 +83,7 @@ pub fn parse_agent_report(raw: &[u8], run: &Run) -> Result<ReportBody, String> {
 
 /// Open a file inside `expected_dir` without following symlinks, and verify
 /// the opened file really lives there and is a regular file.
-fn open_confined(path: &Path, expected_dir: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn open_confined(path: &Path, expected_dir: &Path) -> Result<std::fs::File, String> {
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -102,7 +102,7 @@ fn open_confined(path: &Path, expected_dir: &Path) -> Result<std::fs::File, Stri
     Ok(f)
 }
 
-fn is_real_dir(p: &Path) -> bool {
+pub(crate) fn is_real_dir(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_dir()).unwrap_or(false)
 }
 
@@ -235,6 +235,7 @@ impl Board {
                                 o.retain(|k, val| match k.as_str() {
                                     "ts" | "kind" | "reason" | "aborted" | "prompt_kind" | "report_type" | "file" => true,
                                     // omp handshake facts at session start: only plain booleans or short words are kept
+                                    "message_id" => val.as_str().is_some_and(|m| crate::ids::check_id(IdKind::Message, m).is_ok()),
                                     "task_tool" | "report_tool" | "source" | "agent" => val.is_boolean() || val.as_str().is_some_and(|s| s.len() <= 40),
                                     _ => false,
                                 });
@@ -246,6 +247,13 @@ impl Board {
                         with_tx(&self.conn, |c| {
                             for (kind, data) in &events {
                                 log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), &format!("{}.{kind}", run.harness), "", data.clone())?;
+                                // receipts for messages from the orchestrator (only for this run's own messages)
+                                if let Some(mid) = data.get("message_id").and_then(|m| m.as_str()) {
+                                    let col = match kind.as_str() { "message_delivered" => Some("delivered_at"), "message_acknowledged" => Some("acknowledged_at"), _ => None };
+                                    if let Some(col) = col {
+                                        c.execute(&format!("UPDATE run_messages SET {col}=COALESCE({col}, ?1), delivered_at=COALESCE(delivered_at, ?1) WHERE id=?2 AND run_id=?3"), params![now(), mid, run.id])?;
+                                    }
+                                }
                             }
                             c.execute("UPDATE runs SET events_offset=? WHERE id=?", params![new_off, run.id])?;
                             if n_ev > 0 {

@@ -67,6 +67,49 @@ pub struct StartPreview {
 /// Program argument vector and extra environment variables of an agent process.
 pub type AgentCommand = (Vec<String>, Vec<(String, String)>);
 
+/// One run of a combined start: the task, the start request it answers (if any) and its options.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BatchItem {
+    pub task_id: String,
+    pub request_id: Option<String>,
+    pub opts: StartOpts,
+}
+
+/// What became of one item of a combined start.
+#[derive(Debug)]
+pub struct BatchOutcome {
+    pub task_id: String,
+    pub request_id: Option<String>,
+    pub run_id: String,
+    /// The run (starting) or why it could not be launched (the run row is then `failed`).
+    pub run: Result<Run, String>,
+}
+
+/// The `details` a combined-start confirmation is bound to.
+pub fn batch_details(items: &[BatchItem]) -> serde_json::Value {
+    json!({"items": items})
+}
+
+/// Replace the placeholder run id of a preview by the real one.
+fn with_run_id(mut p: StartPreview, run_id: &str) -> StartPreview {
+    let swap = |s: &str| s.replace("r-0000000000", run_id);
+    p.branch = p.branch.map(|b| swap(&b));
+    p.worktree_path = p.worktree_path.map(|b| swap(&b));
+    p.workdir = swap(&p.workdir);
+    p.plan.workdir = swap(&p.plan.workdir);
+    for m in &mut p.plan.mounts {
+        m.host = swap(&m.host);
+        m.inside = swap(&m.inside);
+    }
+    p.plan.must_be_hidden = p.plan.must_be_hidden.iter().map(|s| swap(s)).collect();
+    p
+}
+
+/// Environment that tmux sessions of runners need to find the same board again.
+pub fn runner_env() -> Vec<(String, String)> {
+    ["AGENTBOARD_CONFIG", "AGENTBOARD_DATA_DIR", "AGENTBOARD_BIN"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect()
+}
+
 /// Locate the AgentBoard CLI binary (used as tmux runner). `AGENTBOARD_BIN`
 /// overrides; otherwise a sibling of the current executable, else PATH.
 pub fn locate_cli() -> AbResult<PathBuf> {
@@ -344,6 +387,7 @@ impl Board {
     pub fn install_assets(&self) -> AbResult<()> {
         write_atomic(&self.extension_host_path(), include_bytes!("../../../pi-extension/agentboard.ts"))?;
         write_atomic(&self.omp_extension_host_path(), omp::extension_source())?;
+        write_atomic(&self.advisory_extension_host_path(), crate::advisory::extension_source())?;
         Ok(())
     }
 
@@ -359,79 +403,122 @@ impl Board {
         let task = self.get_task(task_id)?;
         let run_id = new_id(IdKind::Run);
         let tmux_name = tmux::session_name(&run_id)?;
-        let (run_dir, wt) = self.paths_for_run(&task, &run_id);
-        // Recompute preview pieces with the real run id.
-        let preview = {
-            let mut p = preview;
-            let swap = |s: &str| s.replace("r-0000000000", &run_id);
-            p.branch = p.branch.map(|b| swap(&b));
-            p.worktree_path = p.worktree_path.map(|b| swap(&b));
-            p.workdir = swap(&p.workdir);
-            p.plan.workdir = swap(&p.plan.workdir);
-            for m in &mut p.plan.mounts {
-                m.host = swap(&m.host);
-                m.inside = swap(&m.inside);
-            }
-            p.plan.must_be_hidden = p.plan.must_be_hidden.iter().map(|s| swap(s)).collect();
-            p
-        };
+        let preview = with_run_id(preview, &run_id);
         let was_ready = task.status == TaskStatus::Ready;
-        let workdir = PathBuf::from(&preview.workdir);
-        let ts = now();
-        let permissions = serde_json::to_value(&preview.plan)?;
-        let model = preview.model.clone();
         // ---- reserve the run + move the task, atomically
         with_tx(&self.conn, |c| {
             self.consume_confirmation(c, confirmation, "run.start", task_id, json!({"opts": opts, "request_id": request_id}))?;
-            if let Some(request_id) = request_id {
-                let n = c.execute(
-                    "UPDATE start_requests SET status='approved', decided_at=?, decided_by=?, run_id=? WHERE id=? AND task_id=? AND status='pending'",
-                    params![ts, actor.label(), run_id, request_id, task_id],
-                )?;
-                if n != 1 {
-                    return Err(conflict!("start request {request_id} is not pending for task {task_id}"));
-                }
-                log_event(c, &actor.label(), Some(&task.project_id), Some(task_id), Some(&run_id), "run.request_approved", "", json!({"request_id": request_id}))?;
-            }
-            let n: i64 = c.query_row(
-                &format!("SELECT COUNT(*) FROM runs WHERE task_id=? AND status IN {}", RunStatus::ACTIVE_SQL),
-                [task_id],
-                |r| r.get(0),
-            )?;
-            if n > 0 {
-                return Err(conflict!("task {task_id} already has an active run"));
-            }
-            c.execute(
-                "INSERT INTO runs (id,task_id,project_id,status,status_note,caged,permissions,tmux_session,workdir,repository_id,worktree_path,branch,base_ref,base_commit,model,created_by,created_at,boot_id,harness)
-                 VALUES (?,?,?,'starting','preparing',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                params![
-                    run_id, task_id, task.project_id, preview.caged as i64, permissions.to_string(), tmux_name,
-                    preview.workdir, task.repository_id, preview.worktree_path, preview.branch, preview.base_ref,
-                    preview.base_commit, model, actor.label(), ts, procinfo::boot_id(), preview.harness.as_str()
-                ],
-            )?;
-            if was_ready {
-                c.execute(
-                    "UPDATE tasks SET status='in_progress', status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND status='ready'",
-                    params![ts, ts, task_id],
-                )?;
-            }
-            log_event(
-                c, &actor.label(), Some(&task.project_id), Some(task_id), Some(&run_id), "run.created",
-                &format!("{} {} run", if preview.caged { "caged" } else { "UNCAGED" }, preview.harness.label()),
-                json!({"caged": preview.caged, "harness": preview.harness.as_str(), "binary": preview.binary, "base_ref": preview.base_ref, "base_commit": preview.base_commit, "branch": preview.branch, "worktree": preview.worktree_path, "model": model}),
-            )
+            self.reserve_run(c, actor, &task, &preview, request_id, &run_id, &tmux_name)
         })?;
-        // ---- prepare (any failure after this marks the run failed; nothing is deleted)
+        self.launch_run(actor, &task, &run_id, &tmux_name, &preview, opts, was_ready)
+    }
+
+    /// Start several runs after ONE confirmation of the combined preview. All runs are reserved in one
+    /// transaction (all or none; two concurrent confirmations cannot both win), then each is launched on
+    /// its own: a failure to launch marks only that run failed.
+    pub fn start_runs_batch(&self, actor: &Actor, items: &[BatchItem], confirmation: Option<HumanConfirmation>) -> AbResult<Vec<BatchOutcome>> {
+        if confirmation.is_none() {
+            return Err(AbError::ApprovalRequired("needs human confirmation".into()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for it in items {
+            if !seen.insert(it.task_id.clone()) {
+                return Err(invalid!("task {} appears twice in the selection (one active run per task)", it.task_id));
+            }
+        }
+        if items.is_empty() {
+            return Err(invalid!("no start request selected"));
+        }
+        let mut prepared = vec![];
+        for it in items {
+            let preview = self.start_preview(&it.task_id, &it.opts)?;
+            if !preview.blockers.is_empty() {
+                return Err(conflict!("cannot start task {}: {}", it.task_id, preview.blockers.join("; ")));
+            }
+            let task = self.get_task(&it.task_id)?;
+            let run_id = new_id(IdKind::Run);
+            let tmux_name = tmux::session_name(&run_id)?;
+            let was_ready = task.status == TaskStatus::Ready;
+            prepared.push((task, with_run_id(preview, &run_id), run_id, tmux_name, was_ready));
+        }
+        with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "run.start_batch", "batch", batch_details(items))?;
+            for (it, (task, preview, run_id, tmux_name, _)) in items.iter().zip(&prepared) {
+                self.reserve_run(c, actor, task, preview, it.request_id.as_deref(), run_id, tmux_name)?;
+            }
+            Ok(())
+        })?;
+        let mut out = vec![];
+        for (it, (task, preview, run_id, tmux_name, was_ready)) in items.iter().zip(&prepared) {
+            let run = self.launch_run(actor, task, run_id, tmux_name, preview, &it.opts, *was_ready).map_err(|e| e.to_string());
+            out.push(BatchOutcome { task_id: it.task_id.clone(), request_id: it.request_id.clone(), run_id: run_id.clone(), run });
+        }
+        Ok(out)
+    }
+
+    /// Inside the reservation transaction: the start request (if any), the run row, the task move.
+    #[allow(clippy::too_many_arguments)]
+    fn reserve_run(&self, c: &rusqlite::Connection, actor: &Actor, task: &Task, preview: &StartPreview, request_id: Option<&str>, run_id: &str, tmux_name: &str) -> AbResult<()> {
+        let task_id = task.id.as_str();
+        let ts = now();
+        let model = preview.model.clone();
+        let permissions = serde_json::to_value(&preview.plan)?;
+        if let Some(request_id) = request_id {
+            let n = c.execute(
+                "UPDATE start_requests SET status='approved', decided_at=?, decided_by=?, run_id=? WHERE id=? AND task_id=? AND status='pending'",
+                params![ts, actor.label(), run_id, request_id, task_id],
+            )?;
+            if n != 1 {
+                return Err(conflict!("start request {request_id} is not pending for task {task_id}"));
+            }
+            log_event(c, &actor.label(), Some(&task.project_id), Some(task_id), Some(run_id), "run.request_approved", "", json!({"request_id": request_id}))?;
+        }
+        let n: i64 = c.query_row(
+            &format!("SELECT COUNT(*) FROM runs WHERE task_id=? AND status IN {}", RunStatus::ACTIVE_SQL),
+            [task_id],
+            |r| r.get(0),
+        )?;
+        if n > 0 {
+            return Err(conflict!("task {task_id} already has an active run"));
+        }
+        c.execute(
+            "INSERT INTO runs (id,task_id,project_id,status,status_note,caged,permissions,tmux_session,workdir,repository_id,worktree_path,branch,base_ref,base_commit,model,created_by,created_at,boot_id,harness)
+             VALUES (?,?,?,'starting','preparing',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                run_id, task_id, task.project_id, preview.caged as i64, permissions.to_string(), tmux_name,
+                preview.workdir, task.repository_id, preview.worktree_path, preview.branch, preview.base_ref,
+                preview.base_commit, model, actor.label(), ts, procinfo::boot_id(), preview.harness.as_str()
+            ],
+        )?;
+        if task.status == TaskStatus::Ready {
+            c.execute(
+                "UPDATE tasks SET status='in_progress', status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND status='ready'",
+                params![ts, ts, task_id],
+            )?;
+        }
+        log_event(
+            c, &actor.label(), Some(&task.project_id), Some(task_id), Some(run_id), "run.created",
+            &format!("{} {} run", if preview.caged { "caged" } else { "UNCAGED" }, preview.harness.label()),
+            json!({"caged": preview.caged, "harness": preview.harness.as_str(), "binary": preview.binary, "base_ref": preview.base_ref, "base_commit": preview.base_commit, "branch": preview.branch, "worktree": preview.worktree_path, "model": model}),
+        )
+    }
+
+    /// After the reservation: prepare the run's files and the cage, then spawn the runner in tmux. Any
+    /// failure marks this run failed (nothing is deleted) and returns the error.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_run(&self, actor: &Actor, task: &Task, run_id: &str, tmux_name: &str, preview: &StartPreview, opts: &StartOpts, was_ready: bool) -> AbResult<Run> {
+        let task_id = task.id.as_str();
+        let (run_dir, wt) = self.paths_for_run(task, run_id);
+        let workdir = PathBuf::from(&preview.workdir);
         let who = preview.harness.label();
-        let prep = self.install_assets().and_then(|_| self.prepare_run_files(&task, &run_id, &run_dir, &wt, &workdir, &preview, opts));
-        let prep = prep.and_then(|_| if preview.harness == Harness::Omp { self.prepare_omp(&task, &run_id, &run_dir, &preview) } else { Ok(()) });
+        let prep = self.install_assets().and_then(|_| self.prepare_run_files(task, run_id, &run_dir, &wt, &workdir, preview, opts));
+        let prep = prep.and_then(|_| if preview.harness == Harness::Omp { self.prepare_omp(task, run_id, &run_dir, preview) } else { Ok(()) });
         let prep = prep.and_then(|_| {
             if preview.caged {
-                let args = self.cage_args_for(&run_id, &task, &preview.plan)?;
+                let args = self.cage_args_for(run_id, task, &preview.plan)?;
                 let probe = cage::preflight(&self.cfg, &args, &preview.plan);
                 with_tx(&self.conn, |c| {
-                    log_event(c, "runner", Some(&task.project_id), Some(task_id), Some(&run_id), if probe.ok { "cage.probe_ok" } else { "cage.probe_failed" }, &probe.output, json!({}))
+                    log_event(c, "runner", Some(&task.project_id), Some(task_id), Some(run_id), if probe.ok { "cage.probe_ok" } else { "cage.probe_failed" }, &probe.output, json!({}))
                 })?;
                 if !probe.ok {
                     return Err(envfail!("cage preflight failed; {who} was NOT started (fail-closed): {}", probe.output));
@@ -441,26 +528,20 @@ impl Board {
         });
         if let Err(e) = prep {
             omp::remove_credential(&run_dir);
-            self.fail_run_start(actor, &task, &run_id, was_ready, &e.to_string())?;
+            self.fail_run_start(actor, task, run_id, was_ready, &e.to_string())?;
             return Err(e);
         }
         // ---- spawn runner inside tmux
         let spawn = (|| -> AbResult<()> {
             let cli = locate_cli()?;
-            let mut env = vec![];
-            for k in ["AGENTBOARD_CONFIG", "AGENTBOARD_DATA_DIR", "AGENTBOARD_BIN"] {
-                if let Ok(v) = std::env::var(k) {
-                    env.push((k.to_string(), v));
-                }
-            }
-            tmux::new_session(&self.cfg, &tmux_name, &workdir_or_home(&workdir), &[cli.display().to_string(), "runner".into(), run_id.clone()], &env)
+            tmux::new_session(&self.cfg, tmux_name, &workdir_or_home(&workdir), &[cli.display().to_string(), "runner".into(), run_id.to_string()], &runner_env())
         })();
         if let Err(e) = spawn {
             omp::remove_credential(&run_dir);
-            self.fail_run_start(actor, &task, &run_id, was_ready, &format!("could not start tmux session: {e}"))?;
+            self.fail_run_start(actor, task, run_id, was_ready, &format!("could not start tmux session: {e}"))?;
             return Err(e);
         }
-        self.get_run(&run_id)
+        self.get_run(run_id)
     }
 
     fn fail_run_start(&self, actor: &Actor, task: &Task, run_id: &str, revert_ready: bool, why: &str) -> AbResult<()> {
@@ -804,6 +885,7 @@ impl Board {
             }
         }
         self.sweep_credentials();
+        changes.extend(self.reconcile_advisory()?);
         Ok(changes)
     }
 

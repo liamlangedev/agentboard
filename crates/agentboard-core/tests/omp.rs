@@ -63,7 +63,8 @@ impl Fixture {
         let b = Board::open(cfg).unwrap();
         let p = b.create_project(&user(), "P", "", "").unwrap();
         let work = self.dir.path().join("work");
-        b.add_work_folder(&user(), &p.id, work.to_str().unwrap(), "w").unwrap();
+        let c = b.confirmation_preview("project.register_folder", &p.id, serde_json::json!({"path": work.to_str().unwrap(), "label": "w"})).unwrap().confirm_gui();
+        b.add_work_folder(&user(), &p.id, work.to_str().unwrap(), "w", Some(c)).unwrap();
         let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "t".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), workdir: Some(work.display().to_string()), ..Default::default() }).unwrap();
         (b, t.id)
     }

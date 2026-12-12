@@ -67,6 +67,33 @@ impl Harness {
     }
 }
 
+// Orchestrator (one per project, resumable) or Challenge (one claim, read-only).
+str_enum!(AdvisoryKind {
+    Orchestrator = "orchestrator",
+    Challenge = "challenge",
+});
+
+// `requested` (a Challenge the orchestrator asked for, waiting for the owner) and `rejected` exist
+// besides the process states of runs.
+str_enum!(AdvisoryStatus {
+    Requested = "requested",
+    Rejected = "rejected",
+    Starting = "starting",
+    Running = "running",
+    WaitingForUser = "waiting_for_user",
+    Exited = "exited",
+    Failed = "failed",
+    Interrupted = "interrupted",
+    Unknown = "unknown",
+});
+
+impl AdvisoryStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, AdvisoryStatus::Starting | AdvisoryStatus::Running | AdvisoryStatus::WaitingForUser | AdvisoryStatus::Unknown)
+    }
+    pub const ACTIVE_SQL: &'static str = "('starting','running','waiting_for_user','unknown')";
+}
+
 str_enum!(ReportType {
     Progress = "progress",
     Question = "question",
@@ -126,6 +153,7 @@ pub fn is_standard_transition(from: TaskStatus, to: TaskStatus) -> bool {
     matches!(
         (from, to),
         (Backlog, Ready)
+            | (Ready, Backlog)
             | (Ready, InProgress)
             | (InProgress, Review)
             | (InProgress, Blocked)
@@ -367,4 +395,68 @@ pub struct StartRequest {
     pub decided_by: Option<String>,
     pub run_id: Option<String>,
     pub note: String,
+}
+
+/// A message from the orchestrator to a running worker. Shown in the run history.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunMessage {
+    pub id: String,
+    pub run_id: String,
+    pub project_id: String,
+    pub seq: i64,
+    pub sender: String,
+    pub text: String,
+    pub created_at: String,
+    pub delivered_at: Option<String>,
+    pub acknowledged_at: Option<String>,
+    /// `queued` | `delivered` | `delivery unknown` (derived, see `Board::message_state`).
+    pub state: String,
+}
+
+/// One process incarnation of an advisory agent: an orchestrator session of a project (the omp
+/// session itself continues across incarnations) or one Challenge.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdvisoryRun {
+    pub id: String,
+    pub project_id: String,
+    pub kind: AdvisoryKind,
+    pub status: AdvisoryStatus,
+    pub status_note: String,
+    pub task_id: Option<String>,
+    pub report_id: Option<String>,
+    pub claim: String,
+    pub requested_by: Option<String>,
+    pub tmux_session: String,
+    pub dir: String,
+    pub model: Option<String>,
+    pub permissions: serde_json::Value,
+    pub created_by: String,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub exit_code: Option<i64>,
+    pub runner_pid: Option<i64>,
+    pub runner_starttime: Option<i64>,
+    pub agent_pid: Option<i64>,
+    pub agent_starttime: Option<i64>,
+    pub boot_id: Option<String>,
+    pub activity: String,
+    pub activity_at: Option<String>,
+    pub last_event_at: Option<String>,
+    pub events_offset: i64,
+    pub opens: i64,
+}
+
+/// A text kept on a task that is not a report: for now the answers of Challenge sessions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskNote {
+    pub id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub kind: String,
+    pub label: String,
+    pub body: String,
+    pub source_id: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
 }

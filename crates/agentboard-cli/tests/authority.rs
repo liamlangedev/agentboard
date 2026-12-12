@@ -48,6 +48,8 @@ fn no_controlling_terminal_cannot_authorize_actions() {
     board.conn.execute(&format!("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at) VALUES ('r-aaaaaaaaaa','{task}','{project}','interrupted',1,'ab-test','/tmp','test','2026-01-01T00:00:00.000Z')"), []).unwrap();
     let actions: Vec<Vec<&str>> = vec![
         vec!["decision", "add", &project, "already decided", "--outcome", "yes"],
+        vec!["project", "add-folder", &project, "/tmp"],
+        vec!["project", "add-repo", &project, "/tmp"],
         vec!["decision", "decide", &decision, "yes"],
         vec!["decision", "supersede", &decision],
         vec!["report", "submit", &task, "--summary", "done"],
@@ -166,7 +168,14 @@ fn a_confirmed_start_launches_one_run_and_only_one_and_stop_needs_confirmation()
         "[paths]\ndata_dir = \"{d}/data\"\n[tmux]\nsocket = \"{socket}\"\n[cage]\nrequired = false\n[pi]\nagent_dir = \"{d}/agent\"\nrelease_dir = \"{d}/release\"\nnode_dir = \"{d}/node\"\nautostart = false\n", d = dir.display())).unwrap();
 
     let project = create(dir, &["project", "create", "e2e"])["id"].as_str().unwrap().to_owned();
-    create(dir, &["project", "add-folder", &project, dir.join("work").to_str().unwrap()]);
+    {
+        let mut cfg = Config::default();
+        cfg.paths.data_dir = Some(dir.join("data"));
+        let b = Board::open(cfg).unwrap();
+        let path = dir.join("work");
+        let c = b.confirmation_preview("project.register_folder", &project, serde_json::json!({"path": path.to_str().unwrap(), "label": ""})).unwrap().confirm_gui();
+        b.add_work_folder(&agentboard_core::model::Actor::user("test"), &project, path.to_str().unwrap(), "", Some(c)).unwrap();
+    }
     let task = create(dir, &["task", "create", &project, "wait", "--description", "d", "--acceptance", "a", "--workdir", dir.join("work").to_str().unwrap(), "--ready"])["id"].as_str().unwrap().to_owned();
     let start = ["--json", "--actor", "user", "run", "start", &task, "--uncaged", "--no-terminal"];
 

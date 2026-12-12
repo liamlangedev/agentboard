@@ -394,6 +394,10 @@ impl App {
                 ("run.mark", run_id.as_str(), json!({"status": status.as_str(), "reason": reason, "force": force})),
             Dialog::SubmitReport { task_id, rtype, summary, tests, open_items } =>
                 ("report.submit", task_id.as_str(), json!({"body": report_body(*rtype, summary, tests, open_items)?})),
+            Dialog::RegisterRepo { project, path, label, base } =>
+                ("project.register_repo", project.as_str(), json!({"path": path.trim(), "label": label, "default_base": if base.trim().is_empty() { None } else { Some(base.trim()) }})),
+            Dialog::RegisterFolder { project, path } =>
+                ("project.register_folder", project.as_str(), json!({"path": path.trim(), "label": ""})),
             Dialog::StopRun { run_id } => ("run.stop", run_id.as_str(), json!({})),
             Dialog::CloseSession { run_id } => ("run.close_session", run_id.as_str(), json!({})),
             Dialog::RejectRequest { request_id } =>
@@ -602,7 +606,7 @@ impl App {
                 }
             }
             Dialog::RegisterRepo { project, path, label, base } => {
-                let r = self.board.add_repository(&actor, &project, path.trim(), &label, if base.trim().is_empty() { None } else { Some(base.trim()) });
+                let r = self.board.add_repository(&actor, &project, path.trim(), &label, if base.trim().is_empty() { None } else { Some(base.trim()) }, confirmation);
                 if let Some(rp) = self.result(r) {
                     self.ok(format!("Registered {} (not modified).", rp.path));
                     self.refresh();
@@ -610,7 +614,7 @@ impl App {
                 }
             }
             Dialog::RegisterFolder { project, path } => {
-                let r = self.board.add_work_folder(&actor, &project, path.trim(), "");
+                let r = self.board.add_work_folder(&actor, &project, path.trim(), "", confirmation);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;

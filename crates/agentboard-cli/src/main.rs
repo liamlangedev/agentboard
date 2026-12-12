@@ -67,6 +67,24 @@ enum Cmd {
         #[arg(long)]
         print_prompt: bool,
     },
+    /// The orchestrator of a project: an omp session you open in a terminal, resumable per project.
+    #[command(subcommand)]
+    Orchestrator(OrchestratorCmd),
+    /// Challenge one claim: a fresh read-only omp session that sees only the claim and its evidence.
+    /// `agentboard challenge <task-or-report-id> "<claim>"`
+    Challenge {
+        /// A task id (t-...) or a report id (b-...).
+        subject: String,
+        claim: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Do not open a terminal window.
+        #[arg(long)]
+        no_terminal: bool,
+    },
+    /// Challenge requests and sessions.
+    #[command(subcommand)]
+    Challenges(ChallengesCmd),
     /// Show what the cage of a run lets the agent see and write (read-only inspection).
     CageInspect {
         run: String,
@@ -107,6 +125,63 @@ enum Cmd {
     /// Internal: runs inside the tmux session of a run.
     #[command(hide = true)]
     Runner { run_id: String },
+    /// Internal: runs inside the tmux session of an orchestrator or Challenge session.
+    #[command(hide = true)]
+    AdvisoryRunner { id: String },
+}
+
+#[derive(Subcommand)]
+enum OrchestratorCmd {
+    /// Open the orchestrator of a project: attach to the live session, or start it (needs your
+    /// confirmation) or continue it. Every open sends it the current board state.
+    Open {
+        project: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Do not open a terminal window.
+        #[arg(long)]
+        no_terminal: bool,
+    },
+    /// Create a bare project (name only) and open its orchestrator, which runs the start interview.
+    New {
+        name: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        no_terminal: bool,
+    },
+    /// The orchestrator sessions of a project (or all).
+    List {
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChallengesCmd {
+    /// Challenges and their state.
+    List {
+        #[arg(long)]
+        project: Option<String>,
+        /// Only requests waiting for you.
+        #[arg(long)]
+        pending: bool,
+    },
+    /// Start a requested Challenge (needs your confirmation).
+    Approve {
+        id: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        no_terminal: bool,
+    },
+    Reject {
+        id: String,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// One Challenge with its answer notes.
+    Show { id: String },
 }
 
 #[derive(Subcommand)]
@@ -340,8 +415,10 @@ enum RunCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Start the run(s) of start request(s). Several requests are confirmed ONCE on one combined preview.
     Approve {
-        request: String,
+        #[arg(required = true)]
+        request: Vec<String>,
         #[arg(long)]
         yes: bool,
         #[arg(long)]
@@ -384,6 +461,8 @@ enum RunCmd {
     Close { id: String },
     /// Reports of one run.
     Reports { id: String },
+    /// Messages the orchestrator sent to a run, with their delivery state.
+    Messages { id: String },
     /// Last lines of the terminal (work details, level C; only on explicit request).
     Peek {
         id: String,
@@ -504,6 +583,9 @@ fn real_main(cli: Cli) -> AbResult<()> {
     if let Cmd::Runner { run_id } = &cli.cmd {
         std::process::exit(agentboard_core::runner::run_runner(run_id));
     }
+    if let Cmd::AdvisoryRunner { id } = &cli.cmd {
+        std::process::exit(agentboard_core::advisory::run_advisory_runner(id));
+    }
     let kind = match cli.actor.as_deref() {
         Some(a) if !a.is_empty() => {
             if !a.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') || a.len() > 20 {
@@ -544,6 +626,14 @@ fn real_main(cli: Cli) -> AbResult<()> {
             }
             Ok(())
         }
+        Cmd::Orchestrator(c) => orchestrator(&ctx, c),
+        Cmd::Challenge { subject, claim, model, no_terminal } => {
+            let b = &ctx.board;
+            let c = b.create_challenge(&ctx.actor, None, &subject, &claim)?;
+            let a = start_challenge_interactive(&ctx, &c.id, model.as_deref(), true)?;
+            advisory_started(&ctx, &a, !no_terminal)
+        }
+        Cmd::Challenges(c) => challenges(&ctx, c),
         Cmd::CageInspect { run, canary } => {
             let t = ctx.board.cage_inspect(&run, &canary)?;
             emit(&ctx, json!({"run": run, "inspection": t}), || t.clone() + "\n");
@@ -590,7 +680,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
             emit(&ctx, serde_json::to_value(&ev)?, || render::events(&ev));
             Ok(())
         }
-        Cmd::Runner { .. } => unreachable!(),
+        Cmd::Runner { .. } | Cmd::AdvisoryRunner { .. } => unreachable!(),
     }
 }
 
@@ -623,11 +713,15 @@ fn project(ctx: &Ctx, c: ProjectCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&p)?, || format!("updated project {} (version {})\n", p.id, p.version));
         }
         ProjectCmd::AddRepo { project, path, label, base } => {
-            let r = b.add_repository(&ctx.actor, &project, &abs(&path), &label, base.as_deref())?;
+            let path = abs(&path);
+            let confirmation = b.confirmation_preview("project.register_repo", &project, json!({"path": path, "label": label, "default_base": base}))?.confirm_tty()?;
+            let r = b.add_repository(&ctx.actor, &project, &path, &label, base.as_deref(), Some(confirmation))?;
             emit(ctx, serde_json::to_value(&r)?, || format!("registered repository {} [{}] (not modified)\n", r.path, r.id));
         }
         ProjectCmd::AddFolder { project, path, label } => {
-            let f = b.add_work_folder(&ctx.actor, &project, &abs(&path), &label)?;
+            let path = abs(&path);
+            let confirmation = b.confirmation_preview("project.register_folder", &project, json!({"path": path, "label": label}))?.confirm_tty()?;
+            let f = b.add_work_folder(&ctx.actor, &project, &path, &label, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&f)?, || format!("registered folder {}\n", f.path));
         }
     }
@@ -705,7 +799,12 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
             let rs = overview::report_state(b, &t, &runs)?;
             let integration = review::integration_note(b, &t);
             let decisions: Vec<Decision> = b.list_decisions(&t.project_id, None)?.into_iter().filter(|d| d.task_id.as_deref() == Some(&id)).collect();
-            emit(ctx, json!({"task": t, "report_state": rs, "runs": runs, "reports": reports, "evidence_issues": issues, "integration": integration, "decisions": decisions}), || render::task_detail(&t, rs, &runs, &reports, &issues, integration.as_deref(), &decisions));
+            let notes = b.list_task_notes(&id)?;
+            let mut messages = vec![];
+            for r in &runs {
+                messages.extend(b.list_run_messages(&r.id)?);
+            }
+            emit(ctx, json!({"task": t, "report_state": rs, "runs": runs, "reports": reports, "evidence_issues": issues, "integration": integration, "decisions": decisions, "notes": notes, "messages": messages}), || render::task_detail(&t, rs, &runs, &reports, &issues, integration.as_deref(), &decisions) + &render::messages(&messages) + &render::notes(&notes));
         }
         TaskCmd::Update { id, title, task_type, f, repo, workdir, version } => {
             let t = b.update_task(&ctx.actor, &id, &TaskUpdate {
@@ -819,6 +918,10 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             if yes {
                 return Err(AbError::ApprovalRequired("--yes cannot replace human confirmation".into()));
             }
+            if request.len() > 1 {
+                return approve_many(ctx, &request, !no_terminal);
+            }
+            let request = request[0].clone();
             let req = b.get_start_request(&request)?;
             let opts: StartOpts = serde_json::from_value(req.options.clone()).map_err(|e| AbError::Invalid(format!("stored options: {e}")))?;
             let confirmation = b.confirmation_preview("run.start", &req.task_id, json!({"opts": opts, "request_id": request}))?.confirm_tty()?;
@@ -846,7 +949,8 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let reports = b.list_reports_for_run(&id)?;
             let has_final = reports.iter().any(|x| x.valid && x.body.as_ref().map(|y| y.report_type == ReportType::Final).unwrap_or(false));
             let session = agentboard_core::tmux::has_session(&b.cfg, &r.tmux_session);
-            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len()}), || render::run_detail(&r, session, has_final, reports.len()));
+            let messages = b.list_run_messages(&id)?;
+            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages}), || render::run_detail(&r, session, has_final, reports.len()) + &render::messages(&messages));
         }
         RunCmd::Terminal { id, print } => {
             if print {
@@ -878,6 +982,12 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let _ = b.ingest_run_output(&r);
             let v = b.list_reports_for_run(&id)?;
             emit(ctx, serde_json::to_value(&v)?, || render::reports(&v, false));
+        }
+        RunCmd::Messages { id } => {
+            let r = b.get_run(&id)?;
+            let _ = b.ingest_run_output(&r);
+            let v = b.list_run_messages(&id)?;
+            emit(ctx, serde_json::to_value(&v)?, || render::messages(&v));
         }
         RunCmd::Peek { id, lines } => {
             let r = b.get_run(&id)?;
@@ -926,6 +1036,127 @@ fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
             let confirmation = b.confirmation_preview("task.approve_done", &task, json!({"note": note, "acknowledge_open_issues": ack_open_issues}))?.confirm_tty()?;
             let o = b.approve_done(&ctx.actor, &task, &note, ack_open_issues, Some(confirmation))?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} approved as done by you\n{}", o.task.id, o.warnings.iter().map(|w| format!("note: {w}\n")).collect::<String>()));
+        }
+    }
+    Ok(())
+}
+
+/// Several start requests, one combined preview, one confirmation.
+fn approve_many(ctx: &Ctx, requests: &[String], open_terminal: bool) -> AbResult<()> {
+    use agentboard_core::runs::{batch_details, BatchItem};
+    let b = &ctx.board;
+    let mut items = vec![];
+    for id in requests {
+        let req = b.get_start_request(id)?;
+        let opts: StartOpts = serde_json::from_value(req.options.clone()).map_err(|e| AbError::Invalid(format!("stored options of {id}: {e}")))?;
+        items.push(BatchItem { task_id: req.task_id, request_id: Some(id.clone()), opts });
+    }
+    let confirmation = b.confirmation_preview("run.start_batch", "batch", batch_details(&items))?.confirm_tty()?;
+    let outcomes = b.start_runs_batch(&ctx.actor, &items, Some(confirmation))?;
+    let mut terminals = vec![];
+    if open_terminal && std::env::var_os("DISPLAY").is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        for o in outcomes.iter().filter(|o| o.run.is_ok()) {
+            terminals.push(match b.open_run_terminal(&o.run_id) { Ok(t) => format!("{t:?}"), Err(e) => format!("terminal not opened: {e}") });
+        }
+    }
+    let value: Vec<Value> = outcomes.iter().map(|o| match &o.run {
+        Ok(r) => json!({"task": o.task_id, "request": o.request_id, "run": r.id, "status": r.status}),
+        Err(e) => json!({"task": o.task_id, "request": o.request_id, "run": o.run_id, "status": "failed", "error": e}),
+    }).collect();
+    emit(ctx, json!({"runs": value, "terminals": terminals}), || {
+        let mut s = format!("{} runs confirmed together\n", outcomes.len());
+        for o in &outcomes {
+            match &o.run {
+                Ok(r) => s.push_str(&format!("started run {} for task {} (attach: agentboard run terminal {})\n", r.id, o.task_id, r.id)),
+                Err(e) => s.push_str(&format!("run {} for task {} could not be launched and is marked failed: {e}\n", o.run_id, o.task_id)),
+            }
+        }
+        s
+    });
+    let failed = outcomes.iter().filter(|o| o.run.is_err()).count();
+    if failed > 0 {
+        return Err(AbError::Environment(format!("{failed} of {} confirmed runs could not be launched (marked failed; the others started)", outcomes.len())));
+    }
+    Ok(())
+}
+
+fn advisory_started(ctx: &Ctx, a: &AdvisoryRun, open_terminal: bool) -> AbResult<()> {
+    let mut term = None;
+    if open_terminal && std::env::var_os("DISPLAY").is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        term = Some(match ctx.board.open_advisory_terminal(&a.id) { Ok(o) => format!("{o:?}"), Err(e) => format!("terminal not opened: {e}") });
+    }
+    emit(ctx, json!({"session": a, "terminal": term}), || format!("{} session {} [{}] (tmux {})\n{}attach later: {}\n", a.kind, a.id, a.status, a.tmux_session, term.map(|t| format!("{t}\n")).unwrap_or_default(), ctx.board.advisory_attach_hint(&a.id).map(|v| v.join(" ")).unwrap_or_default()));
+    Ok(())
+}
+
+fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
+    let b = &ctx.board;
+    match c {
+        OrchestratorCmd::Open { project, model, no_terminal } => {
+            let _ = b.reconcile_advisory();
+            let confirmation = match b.live_orchestrator(&project)? {
+                Some(live) if agentboard_core::tmux::has_session(&b.cfg, &live.tmux_session) => None,
+                _ => Some(b.confirmation_preview("orchestrator.open", &project, json!({"model": model}))?.confirm_tty()?),
+            };
+            let o = b.open_orchestrator(&ctx.actor, &project, model.as_deref(), confirmation)?;
+            if o.attached && !ctx.json {
+                println!("the orchestrator of this project is already open: attaching to it");
+            }
+            advisory_started(ctx, &o.run, !no_terminal)
+        }
+        OrchestratorCmd::New { name, model, no_terminal } => {
+            let p = b.create_project(&ctx.actor, &name, "", "")?;
+            let confirmation = b.confirmation_preview("orchestrator.open", &p.id, json!({"model": model}))?.confirm_tty()?;
+            let o = b.open_orchestrator(&ctx.actor, &p.id, model.as_deref(), Some(confirmation))?;
+            advisory_started(ctx, &o.run, !no_terminal)
+        }
+        OrchestratorCmd::List { project } => {
+            let v = b.list_advisory(project.as_deref(), Some(AdvisoryKind::Orchestrator))?;
+            emit(ctx, serde_json::to_value(&v)?, || render::advisory(&v));
+            Ok(())
+        }
+    }
+}
+
+/// Confirm and start a requested Challenge on the controlling terminal. A refusal rejects the request.
+fn start_challenge_interactive(ctx: &Ctx, id: &str, model: Option<&str>, reject_if_not_confirmed: bool) -> AbResult<AdvisoryRun> {
+    let b = &ctx.board;
+    let a = b.get_advisory(id)?;
+    let confirmation = b.confirmation_preview("challenge.start", &a.project_id, Board::challenge_start_details(&a, model)).and_then(|p| p.confirm_tty());
+    let confirmation = match confirmation {
+        Ok(c) => c,
+        Err(e) => {
+            if reject_if_not_confirmed {
+                let _ = b.reject_challenge(&ctx.actor, id, "not confirmed when it was created");
+            }
+            return Err(e);
+        }
+    };
+    b.start_challenge(&ctx.actor, id, model, Some(confirmation))
+}
+
+fn challenges(ctx: &Ctx, c: ChallengesCmd) -> AbResult<()> {
+    let b = &ctx.board;
+    match c {
+        ChallengesCmd::List { project, pending } => {
+            let _ = b.reconcile_advisory();
+            let v: Vec<AdvisoryRun> = b.list_advisory(project.as_deref(), Some(AdvisoryKind::Challenge))?.into_iter().filter(|a| !pending || a.status == AdvisoryStatus::Requested).collect();
+            emit(ctx, serde_json::to_value(&v)?, || render::advisory(&v));
+        }
+        ChallengesCmd::Approve { id, model, no_terminal } => {
+            let a = start_challenge_interactive(ctx, &id, model.as_deref(), false)?;
+            return advisory_started(ctx, &a, !no_terminal);
+        }
+        ChallengesCmd::Reject { id, note } => {
+            b.reject_challenge(&ctx.actor, &id, &note)?;
+            emit(ctx, json!({"challenge": id, "status": "rejected"}), || format!("rejected {id}\n"));
+        }
+        ChallengesCmd::Show { id } => {
+            let a = b.get_advisory(&id)?;
+            let notes = match &a.task_id { Some(t) => b.list_task_notes(t)?.into_iter().filter(|n| n.source_id.as_deref().is_some_and(|s| s.starts_with(&format!("{id}/")))).collect(), None => vec![] };
+            emit(ctx, json!({"challenge": a, "notes": notes}), || render::advisory(std::slice::from_ref(&a)) + &render::notes(&notes));
         }
     }
     Ok(())

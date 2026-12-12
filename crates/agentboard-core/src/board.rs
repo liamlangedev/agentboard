@@ -19,6 +19,13 @@ pub struct Board {
     pub cfg: Config,
 }
 
+/// What allows a path to be registered: a human confirmation, or the host having just created the
+/// folder itself (the one registration the orchestrator can trigger, see `create_project_folder`).
+enum RegistrationGate {
+    Human(Option<HumanConfirmation>),
+    HostCreatedFolder,
+}
+
 pub const MAX_TITLE: usize = 200;
 pub const MAX_TEXT: usize = 20_000;
 
@@ -383,8 +390,15 @@ impl Board {
 
     /// Register an existing git repository. The repository is only read; it is
     /// not moved, initialized or modified.
-    pub fn add_repository(&self, actor: &Actor, project_id: &str, path: &str, label: &str, default_base: Option<&str>) -> AbResult<Repository> {
+    ///
+    /// Registering widens what agents can read (and, for runs, write), so it needs a human confirmation.
+    pub fn add_repository(&self, actor: &Actor, project_id: &str, path: &str, label: &str, default_base: Option<&str>, confirmation: Option<HumanConfirmation>) -> AbResult<Repository> {
+        self.add_repository_gated(actor, project_id, path, label, default_base, RegistrationGate::Human(confirmation))
+    }
+
+    fn add_repository_gated(&self, actor: &Actor, project_id: &str, path: &str, label: &str, default_base: Option<&str>, gate: RegistrationGate) -> AbResult<Repository> {
         self.get_project(project_id)?;
+        let label_arg = label;
         let dir = canonical_dir(path)?;
         let top = git::toplevel(&dir)?;
         if !git::has_commits(&top) {
@@ -404,6 +418,9 @@ impl Board {
             label.trim().to_string()
         };
         with_tx(&self.conn, |c| {
+            if let RegistrationGate::Human(confirmation) = gate {
+                self.consume_confirmation(c, confirmation, "project.register_repo", project_id, json!({"path": path, "label": label_arg, "default_base": default_base}))?;
+            }
             let exists: Option<String> = c
                 .query_row("SELECT id FROM repositories WHERE project_id=? AND path=?", params![project_id, top_s], |r| r.get(0))
                 .optional()?;
@@ -433,11 +450,39 @@ impl Board {
         Ok(v)
     }
 
-    pub fn add_work_folder(&self, actor: &Actor, project_id: &str, path: &str, label: &str) -> AbResult<WorkFolder> {
+    /// Create a NEW project folder below `[paths] projects_dir`, `git init` it with an empty first commit
+    /// and register it as a repository of the project. The only registration that needs no human
+    /// confirmation, because it cannot widen access: the folder did not exist a moment ago and lies in
+    /// the directory the owner configured for new projects. Existing paths are refused.
+    pub fn create_project_folder(&self, actor: &Actor, project_id: &str, name: &str, label: &str) -> AbResult<Repository> {
+        self.get_project(project_id)?;
+        let name = name.trim();
+        let ok = !name.is_empty() && name.len() <= 60 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
+        if !ok {
+            return Err(invalid!("folder name '{name}': use 1-60 letters, digits, '-', '_' or '.', not starting with a dot"));
+        }
+        let root = self.cfg.projects_root();
+        std::fs::create_dir_all(&root)?;
+        let root = std::fs::canonicalize(&root)?;
+        let target = root.join(name);
+        // create_dir fails when the path exists (also as a symlink): no existing path is ever taken over
+        std::fs::create_dir(&target).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { conflict!("{} already exists; the host only creates new folders", target.display()) } else { e.into() })?;
+        let real = std::fs::canonicalize(&target)?;
+        if real.parent() != Some(root.as_path()) {
+            return Err(invalid!("the new folder is not directly below {}", root.display()));
+        }
+        git::init_with_empty_commit(&real)?;
+        let r = self.add_repository_gated(actor, project_id, &real.display().to_string(), label, None, RegistrationGate::HostCreatedFolder)?;
+        with_tx(&self.conn, |c| log_event(c, &actor.label(), Some(project_id), None, None, "folder.created", &real.display().to_string(), json!({"repository_id": r.id})))?;
+        Ok(r)
+    }
+
+    pub fn add_work_folder(&self, actor: &Actor, project_id: &str, path: &str, label: &str, confirmation: Option<HumanConfirmation>) -> AbResult<WorkFolder> {
         self.get_project(project_id)?;
         let dir = canonical_dir(path)?;
         let s = dir.display().to_string();
         with_tx(&self.conn, |c| {
+            self.consume_confirmation(c, confirmation, "project.register_folder", project_id, json!({"path": path, "label": label}))?;
             c.execute(
                 "INSERT INTO work_folders (project_id,path,label,created_at) VALUES (?,?,?,?)",
                 params![project_id, s, label, now()],

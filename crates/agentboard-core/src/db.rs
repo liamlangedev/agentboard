@@ -175,6 +175,71 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE runs ADD COLUMN harness TEXT NOT NULL DEFAULT 'pi';
     "#,
+    // v5: messages to running workers, advisory sessions (orchestrator per project, Challenge) and
+    // notes on tasks (Challenge answers). Additive: nothing existing is touched.
+    r#"
+    CREATE TABLE run_messages (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES runs(id),
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        seq INTEGER NOT NULL,
+        sender TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        -- the AgentBoard extension of the worker handed it to the agent for its next turn
+        delivered_at TEXT,
+        -- a turn of the worker started after the hand-over (the message was part of its context)
+        acknowledged_at TEXT,
+        UNIQUE(run_id, seq)
+    );
+    CREATE INDEX run_messages_run ON run_messages(run_id, seq);
+    CREATE TABLE advisory_runs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        kind TEXT NOT NULL CHECK (kind IN ('orchestrator','challenge')),
+        status TEXT NOT NULL CHECK (status IN ('requested','rejected','starting','running','waiting_for_user','exited','failed','interrupted','unknown')),
+        status_note TEXT NOT NULL DEFAULT '',
+        task_id TEXT REFERENCES tasks(id),
+        report_id TEXT,
+        claim TEXT NOT NULL DEFAULT '',
+        requested_by TEXT,
+        tmux_session TEXT NOT NULL,
+        dir TEXT NOT NULL,
+        model TEXT,
+        permissions TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT,
+        exit_code INTEGER,
+        runner_pid INTEGER,
+        runner_starttime INTEGER,
+        agent_pid INTEGER,
+        agent_starttime INTEGER,
+        boot_id TEXT,
+        activity TEXT NOT NULL DEFAULT 'unknown',
+        activity_at TEXT,
+        last_event_at TEXT,
+        events_offset INTEGER NOT NULL DEFAULT 0,
+        opens INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX advisory_project ON advisory_runs(project_id, kind);
+    -- one live orchestrator per project: a second open attaches to it
+    CREATE UNIQUE INDEX advisory_one_live_orchestrator ON advisory_runs(project_id)
+        WHERE kind = 'orchestrator' AND status IN ('starting','running','waiting_for_user','unknown');
+    CREATE TABLE task_notes (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT NOT NULL REFERENCES tasks(id),
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        body TEXT NOT NULL,
+        source_id TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX task_notes_task ON task_notes(task_id, created_at);
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

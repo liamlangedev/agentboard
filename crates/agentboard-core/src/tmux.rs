@@ -13,6 +13,12 @@ pub fn session_name(run_id: &str) -> AbResult<String> {
     Ok(format!("ab-{run_id}"))
 }
 
+/// tmux session name of an advisory session (orchestrator or Challenge).
+pub fn advisory_session_name(id: &str) -> AbResult<String> {
+    check_id(IdKind::Advisory, id)?;
+    Ok(format!("ab-{id}"))
+}
+
 fn base(cfg: &Config) -> Command {
     let mut c = Command::new(&cfg.tmux.binary);
     c.arg("-L").arg(&cfg.tmux.socket);

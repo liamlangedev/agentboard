@@ -65,13 +65,18 @@ fn try_focus(instance: &str) -> Option<String> {
 }
 
 pub fn open(cfg: &Config, run: &Run, title: &str) -> AbResult<OpenOutcome> {
-    let name = tmux::session_name(&run.id)?;
+    open_session(cfg, &run.id, &tmux::session_name(&run.id)?, title)
+}
+
+/// Open or focus a terminal for the tmux session `name`; `id` names the window (WM_CLASS instance `ab-<id>`).
+pub fn open_session(cfg: &Config, id: &str, name: &str, title: &str) -> AbResult<OpenOutcome> {
+    let name = name.to_string();
     if !tmux::has_session(cfg, &name) {
         return Err(AbError::NotFound(format!(
             "tmux session {name} does not exist anymore (it ended, tmux was restarted, or the machine rebooted). AgentBoard does not resume runs automatically; look at the run's reports and worktree instead."
         )));
     }
-    let instance = window_instance(&run.id);
+    let instance = window_instance(id);
     if cfg.terminal.focus_existing_with_bspc {
         if let Some(id) = try_focus(&instance) {
             return Ok(OpenOutcome::Focused(format!("window {id}")));

@@ -1,8 +1,12 @@
 //! AgentBoard core: the single implementation of board rules, shared by the
 //! GUI, the CLI and the tmux runner.
 
+pub mod advisory;
 pub mod authority;
 pub mod board;
+pub mod boardstate;
+pub mod bridge;
+pub mod challenge;
 pub mod cage;
 pub mod config;
 pub mod db;
@@ -13,6 +17,7 @@ pub mod export;
 pub mod git;
 pub mod hermes;
 pub mod ids;
+pub mod messages;
 pub mod model;
 pub mod omp;
 pub mod overview;
