@@ -198,6 +198,9 @@ impl App {
                                         ui.label(format!("Program: {}  ({})", b.path, b.short()));
                                     }
                                     ui.label(format!("Devices: {}", p.plan.devices));
+                                    for (class, nodes) in agentboard_core::devices::listing(&p.plan.device_nodes) {
+                                        ui.label(RichText::new(format!("  {class}: {}", nodes.join(" "))).small().monospace());
+                                    }
                                     ui.label(format!("Processes: {}", p.plan.processes));
                                     ui.label(format!("Still needs your approval: {}", p.plan.needs_user_approval.join("; ")));
                                     for w in &p.warnings {
@@ -378,13 +381,13 @@ impl App {
                         h(ui, "What is this?");
                         ui.label("A task board for working with AI coding agents (Pi or omp) without losing control. You create tasks, the agent works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
                         h(ui, "The lanes");
-                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; Hermes can help you define an idea, or you fill it in via Edit.\nIn progress: someone is working on it (a Pi, or you). A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 9 cards shows 9 at a time: use the arrows in its header.");
+                        ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; Hermes can help you define an idea, or you fill it in via Edit.\nIn progress: an agent (Pi or omp), or you, is working on it. A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 9 cards shows 9 at a time: use the arrows in its header.");
                         h(ui, "What the labels on a card mean");
-                        ui.label("Pi: working = Pi is busy right now.\nPi: idle = Pi answered and waits for your next message in its terminal.\nPi: exited = the Pi program ended normally (this does not mean the task is finished).\nPi: interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = Pi sent its final report (a claim, not proof).\nended without report = Pi stopped before reporting: check manually.\ncaged = Pi runs isolated; red UNCAGED = no isolation at all.");
+                        ui.label("Agent working = Pi or omp is busy right now.\nAgent idle = it answered and waits for your next message in its terminal.\nAgent exited = its program ended normally (this does not mean the task is finished).\nAgent interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = the agent sent its final report (a claim, not proof).\nended without report = the agent stopped before reporting: check manually.\ncaged = the agent runs isolated; red UNCAGED = no isolation at all.");
                         h(ui, "Same file / merge conflict");
-                        ui.label("Each Pi works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
+                        ui.label("Each run works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
                         h(ui, "Closing the window");
-                        ui.label("Closing the terminal window of an idle Pi (waiting for your message) ends it. A Pi that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
+                        ui.label("Closing the terminal window of an idle agent (waiting for your message) ends it. An agent that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
                         h(ui, "Keyboard");
                         for (k, v) in [("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"), ("Arrows + Enter", "select / open a card"), ("Esc", "close dialog / back")] {
                             ui.horizontal(|ui| {

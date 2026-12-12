@@ -180,6 +180,10 @@ fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_comman
     for blocky in ["nvme0n1", "sda", "loop0", "mapper", "disk", "input", "dri", "fb0", "kmsg", "mem"] {
         assert!(!listing.lines().any(|l| l == blocky), "{blocky} must not be passed:\n{listing}");
     }
+    // `cage-inspect` shows the cage of an omp run as it is: the login file, no block device, own pts
+    let inspect = String::from_utf8_lossy(&s.detached(&["--actor", "script", "cage-inspect", &run, "--canary", "/home/nobody/.omp/agent/agent.db"]).stdout).to_string();
+    assert!(inspect.contains("/agentboard/cred: token") && inspect.contains("/agentboard/omp-agent:") && inspect.contains("block devices: 0"), "{inspect}");
+    assert!(inspect.contains("hidden    /home/nobody/.omp/agent/agent.db"), "{inspect}");
     // a plot can be saved without any setup by the agent
     assert!(read("plot.txt").contains("plot ok"), "{}", read("plot.txt"));
     let png = std::fs::read(s.run_dir(&run).join("artifacts/x.png")).unwrap();
@@ -214,6 +218,110 @@ fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_comman
     let meta = std::fs::read_to_string(s.run_dir(&run).join("credentials/meta.json")).unwrap();
     assert!(!meta.contains(TOKEN));
     let _ = std::fs::remove_file(shm_marker);
+}
+
+/// A runner is a fresh process, so it must recompute the binary identity after the user confirms.
+/// The test credential command mutates only this scratch stand-in after preparation.
+#[test]
+fn the_runner_rehashes_the_confirmed_omp_and_cleans_up_if_it_changed() {
+    let s = Scratch::new("omprehash", "");
+    let d = s.path().to_path_buf();
+    let omp_bin = d.join("bin/omp");
+    standin_omp(&omp_bin, &[]);
+    let fetch = d.join("bin/fetch-token");
+    make_executable(
+        &fetch,
+        &format!(
+            "#!/bin/sh\nprintf '\\n# swapped after confirmation\\n' >> '{}'\nprintf '%s\\n' '{}'\n",
+            omp_bin.display(), TOKEN
+        ),
+    );
+    std::fs::write(
+        d.join("config.toml"),
+        format!(
+            "{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\ncredential_command = [\"{}\"]\n",
+            std::fs::read_to_string(d.join("config.toml")).unwrap(),
+            omp_bin.display(),
+            fetch.display(),
+        ),
+    )
+    .unwrap();
+
+    let task = s.ready_task();
+    let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
+    let (child, mut tty, prompt) = pty_command(&s, &start, "y");
+    assert!(prompt.contains("Program: ") && prompt.contains("sha256 "), "{prompt}");
+    answer(&mut tty, "y");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "start failed before the runner could check the program: {}", String::from_utf8_lossy(&out.stderr));
+
+    let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
+    assert!(s.wait_status(&run, &["failed"], 30), "changed omp must not start; status {}", s.run_status(&run));
+    assert!(!s.run_dir(&run).join("output/diag-done").exists(), "the changed program must not run");
+    assert!(!s.run_dir(&run).join("credentials/token").exists(), "a pre-spawn runner failure must remove its short-lived login token");
+}
+
+/// Explicitly uncaged omp gets host paths and the small set of AgentBoard variables. This uses a
+/// scratch binary that records only non-secret diagnostics; no provider/model is contacted.
+#[test]
+fn an_explicitly_uncaged_omp_uses_host_paths_and_runs_only_after_confirmation() {
+    let s = Scratch::new("ompun", "");
+    let d = s.path().to_path_buf();
+    let omp_bin = d.join("bin/omp");
+    let flags: String = omp::REQUIRED_FLAGS.iter().map(|f| format!("      {f}=<value>  stand-in\n")).collect();
+    make_executable(
+        &omp_bin,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo '{TOKEN}'; exit 0;;\nesac\nOUT=\"${{AGENTBOARD_OUT:?}}\"\nprintf '%s\\n' \"$0\" \"$@\" > \"$OUT/argv.txt\"\n{{ printf 'caged=%s\\nharness=%s\\nagent_dir=%s\\n' \"$AGENTBOARD_CAGED\" \"$AGENTBOARD_HARNESS\" \"$PI_CODING_AGENT_DIR\"; if [ -n \"${{STANDIN_TOKEN:-}}\" ]; then echo login-present; fi; }} > \"$OUT/env-safe.txt\"\necho started > \"$OUT/started\"\nexec sleep 300\n",
+            settings = settings_json(),
+        ),
+    );
+    std::fs::write(
+        d.join("config.toml"),
+        format!(
+            "{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n",
+            std::fs::read_to_string(d.join("config.toml")).unwrap(),
+            omp_bin.display(),
+        ),
+    )
+    .unwrap();
+
+    let task = s.ready_task();
+    let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--uncaged", "--no-terminal"];
+    assert!(!s.detached(&start).status.success(), "uncaged start needs the human's typed confirmation");
+    assert!(s.runs().is_empty());
+    let (child, mut tty, prompt) = pty_command(&s, &start, "UNCAGED");
+    assert!(prompt.contains("UNCAGED") && prompt.contains("Agent: omp"), "{prompt}");
+    answer(&mut tty, "UNCAGED");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "start failed: {}", String::from_utf8_lossy(&out.stderr));
+
+    let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
+    assert!(s.wait_file(&s.run_dir(&run).join("output/started"), 30), "uncaged omp did not start; status {}", s.run_status(&run));
+    let row = &s.runs()[0];
+    assert_eq!(row["caged"], false);
+    assert_eq!(row["harness"], "omp");
+    let argv = std::fs::read_to_string(s.run_dir(&run).join("output/argv.txt")).unwrap();
+    let canonical = std::fs::canonicalize(&omp_bin).unwrap();
+    for path in [
+        canonical.display().to_string(),
+        s.run_dir(&run).join("sessions").display().to_string(),
+        s.run_dir(&run).join("input/brief.md").display().to_string(),
+        s.path().join("data/assets/pi-extension/agentboard-omp.ts").display().to_string(),
+    ] {
+        assert!(argv.lines().any(|arg| arg == path), "uncaged argv must use host path {path}: {argv}");
+    }
+    assert!(!argv.contains(TOKEN), "the login must stay off argv");
+    let env = std::fs::read_to_string(s.run_dir(&run).join("output/env-safe.txt")).unwrap();
+    assert!(env.contains("caged=0") && env.contains("harness=omp") && env.contains("login-present"), "{env}");
+    assert!(env.contains(&format!("agent_dir={}", s.run_dir(&run).join("omp-agent").display())), "{env}");
+
+    let stop = ["--json", "--actor", "user", "run", "stop", &run];
+    let (stopper, mut tty, _) = pty_command(&s, &stop, "y");
+    answer(&mut tty, "y");
+    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20));
+    assert!(!s.run_dir(&run).join("credentials/token").exists());
 }
 
 /// Pi is unchanged: the default harness, its own mounts and environment. `cage.devices = "none"` hides
@@ -273,4 +381,42 @@ fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
     answer(&mut tty2, "y");
     assert!(stopper.wait_with_output().unwrap().status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20));
+}
+
+/// Lifecycle parity: after a crash of the runner nothing is restarted, `reconcile` records what is true,
+/// and the login token that was handed over is deleted.
+#[test]
+fn a_crashed_omp_run_is_reconciled_and_its_login_token_is_swept() {
+    let s = Scratch::new("ompcrash", "");
+    let d = s.path().to_path_buf();
+    let omp_bin = d.join("bin/omp");
+    standin_omp(&omp_bin, &[]);
+    std::fs::write(
+        d.join("config.toml"),
+        format!("{}[omp]\nbinary = \"{}\"\nmodel = \"stand/model\"\ncredential_provider = \"standin\"\ncredential_env = \"STANDIN_TOKEN\"\n", std::fs::read_to_string(d.join("config.toml")).unwrap(), omp_bin.display()),
+    )
+    .unwrap();
+    let task = s.ready_task();
+    let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
+    let (child, mut tty, _) = pty_command(&s, &start, "y");
+    answer(&mut tty, "y");
+    assert!(child.wait_with_output().unwrap().status.success());
+    let run_row = s.runs()[0].clone();
+    let run = run_row["id"].as_str().unwrap().to_owned();
+    assert!(s.wait_file(&s.run_dir(&run).join("output/diag-done"), 30));
+    let token_file = s.run_dir(&run).join("credentials/token");
+    assert!(token_file.exists());
+    // the runner dies without a trace (kill -9): no exit is recorded
+    let runner = s.runs()[0]["runner_pid"].as_i64().expect("the runner registered itself");
+    assert_eq!(unsafe { libc::kill(runner as i32, libc::SIGKILL) }, 0);
+    assert!(s.wait_status(&run, &["interrupted"], 30), "reconcile must notice the dead runner; status {}", s.run_status(&run));
+    // nothing was restarted, and the token is gone
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(s.run_status(&run), "interrupted");
+    assert!(!token_file.exists(), "a crash must not leave the login token behind");
+    // the task can get a new run only through a new confirmed start (the old one is not active any more)
+    let (second, mut tty2, _) = pty_command(&s, &start, "y");
+    answer(&mut tty2, "y");
+    assert!(second.wait_with_output().unwrap().status.success(), "a new start is possible after a crash");
+    assert_eq!(s.runs().len(), 2);
 }

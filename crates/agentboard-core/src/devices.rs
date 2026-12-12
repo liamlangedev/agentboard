@@ -115,6 +115,17 @@ pub fn summary(nodes: &[DeviceNode]) -> String {
     format!("all hardware: {}", parts.join(", "))
 }
 
+/// The nodes grouped by class for display: `("serial", ["/dev/ttyS0", "/dev/ttyUSB0 (no access now)"])`.
+pub fn listing(nodes: &[DeviceNode]) -> Vec<(String, Vec<String>)> {
+    let mut classes: Vec<&str> = nodes.iter().map(|n| n.class.as_str()).collect();
+    classes.sort();
+    classes.dedup();
+    classes
+        .into_iter()
+        .map(|c| (c.to_string(), nodes.iter().filter(|n| n.class == c).map(|n| if n.accessible { n.path.clone() } else { format!("{} (no access now)", n.path) }).collect()))
+        .collect()
+}
+
 /// Top-level `/dev` names the isolation probe accepts inside the cage: the cage's own plus every
 /// planned node (first path component below `/dev`).
 pub fn allowed_dev_names(nodes: &[DeviceNode]) -> Vec<String> {

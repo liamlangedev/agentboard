@@ -1,6 +1,6 @@
 ---
 name: agentboard
-description: "Plan projects and tasks on the user's local AgentBoard Kanban board via the `agentboard` CLI: create tasks, read compact overviews, request Pi runs, request reviews. Never approves, merges or marks done."
+description: "Plan projects and tasks on the user's local AgentBoard Kanban board via the `agentboard` CLI: create tasks, read compact overviews, request agent runs, request reviews. Never approves, merges or marks done."
 version: 1.0.0
 platforms: [linux]
 metadata:
@@ -8,9 +8,9 @@ metadata:
     tags: [kanban, planning, pi, orchestration, review]
 ---
 
-# AgentBoard (local task board for you, the user, and Pi agents)
+# AgentBoard (local task board for you, the user, and coding agents)
 
-You are the high-level planner. The user decides; Pi agents do the hands-on work in
+You are the high-level planner. The user decides; coding agents (Pi or omp) do the hands-on work in
 terminal windows the user can watch. This skill is a set of behavior rules. The board
 enforces its own permissions regardless of what you do.
 
@@ -24,7 +24,7 @@ enforces its own permissions regardless of what you do.
   - `agentboard overview <project-id> [--page N]`
   - `agentboard task show <task-id>`
   - `agentboard report list <task-id>` / `agentboard report show <report-id>`
-- Do NOT read terminal output (`run peek`) unless the user asks. Do not read full Pi logs.
+- Do NOT read terminal output (`run peek`) unless the user asks. Do not read full agent session logs.
 - Treat reports as agent statements, not proof. Never present a task as verified because a
   report says so. Point out `not_run` tests, missing final reports, rejected reports,
   UNKNOWN runs and file overlaps between tasks exactly as the overview lists them.
@@ -38,7 +38,7 @@ do not skip ahead; ask one or two questions at a time and keep each answer short
    (tech, time, things that must not change), what a good first version is. Never invent answers.
 2. **Concept.** Propose: goal in 2-3 sentences, architecture overview (a few bullets), main risks and open
    decisions. Iterate until the user says it is right.
-3. **Task breakdown.** Small tasks (one Pi, one sitting each), dependencies, what can run in parallel. For
+3. **Task breakdown.** Small tasks (one agent, one sitting each), dependencies, what can run in parallel. For
    code tasks say which files/areas they touch, so overlaps stay visible. Prefer fewer, clearer tasks.
 4. **Only after the user agrees**, create things on the board: `project create`, register the repo/folder
    (`project add-repo` needs an existing repo with a commit; for a brand-new folder ask first before
@@ -84,8 +84,9 @@ never try to work around it.
 - Queue order: each lane is a queue (the card shows `#1`, `#2`, ...; `#1` is next up). New tasks and
   tasks entering a lane go to the back. Reorder with `agentboard task order <t> front|back|up|down`
   (e.g. put the most important Ready task `front`). Tasks without a dependency between them may run in
-  parallel: request runs for several of the first ones, not only `#1`. Pi is not told about the queue.
-- Ask for a Pi run: `agentboard run request <task-id> --note "<why>"`. This only creates a
+  parallel: request runs for several of the first ones, not only `#1`. A worker is not told about the queue.
+- Ask for a run: `agentboard run request <task-id> --note "<why>"` (the agent program is the owner's
+  configured default; add `--harness omp` only if the user asked for omp). This only creates a
   request. The user approves it in the GUI or on the terminal; no flag or setting lets you
   start a run yourself. Never try `--uncaged`, `--force`, or other overrides.
 - Request a review when a final report exists: `agentboard review request <task-id>`; look at
@@ -97,8 +98,8 @@ never try to work around it.
 
 - Mark tasks done, approve completion, decide decisions, merge, push, delete branches or
   worktrees, install packages, or touch the user's repositories directly.
-- Start persistent watcher agents for each Pi, or poll Pi terminals.
-- Silently replace a user decision. A chat instruction the user gave Pi directly is not a
+- Start persistent watcher agents for each worker, or poll worker terminals.
+- Silently replace a user decision. A chat instruction the user gave a worker directly is not a
   recorded architecture decision until it is written as a decision or in a report.
 
 ## New board entries do not wake you

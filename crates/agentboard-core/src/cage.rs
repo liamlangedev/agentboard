@@ -215,6 +215,8 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
         h.join(".ssh").display().to_string(),
         h.join(".gnupg").display().to_string(),
         h.join(".pi/agent").display().to_string(),
+        // omp's login store and settings; only its log directory of this run is mounted below ~/.omp
+        h.join(".omp/agent").display().to_string(),
         h.join(".hermes").display().to_string(),
         h.join(".config").display().to_string(),
         h.join("Schreibtisch").display().to_string(),

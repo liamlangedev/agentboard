@@ -24,7 +24,7 @@ User-confirmed actions include recording or superseding decisions, user-authored
 | 3 | not found |
 | 4 | conflict / not allowed in the current state (includes version conflicts and an already active run) |
 | 5 | approval required (e.g. Hermes asked for a start: a request was created) |
-| 6 | environment problem (git, tmux, bwrap, Pi, cage preflight) |
+| 6 | environment problem (git, tmux, bwrap, Pi, omp, cage preflight) |
 | 7 | database error |
 | 8 | I/O error |
 
@@ -44,7 +44,7 @@ task create <p> <title> [--type --description --goal --inputs --constraints --ac
      dep add|remove <t> <depends-on>
 overview <p> [--page --page-size]          # compact; what Hermes reads by default
 report list <t> | show <b> | submit <t> --summary ... [--type --test "desc::result" ...]
-run preview <t> [--base --model --uncaged --ro PATH --rw PATH]
+run preview <t> [--harness pi|omp --base --model --uncaged --ro PATH --rw PATH]
     start <t> [same + --no-terminal] | request <t> [--note]
     requests [--project --all] | approve <q> | reject <q>
     list [--project --task --active] | status <r> | reports <r>
@@ -55,5 +55,7 @@ review show <t> | diff <r> [--max-bytes] | request <t> [--reason --force] | appr
 cage-inspect <r> [--canary PATH ...]       # what the cage of a run can see/write
 reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--project --task --run --limit --offset]
 ```
+
+`--harness pi|omp` chooses the agent program of one run; without it the configured default applies (`[run] harness`, `pi` until you change it). The choice is part of the preview and of the confirmation, which for omp also shows the exact program (`Agent: omp omp/19.4.11, sha256 …`, `Program: <path>`), the model, the login that is handed over and the devices. `run list` shows the agent of each run. For omp, `--model` overrides `[omp] model` (there is no default model). `doctor` checks omp separately: binary found, `--version` printed inside a bwrap test cage, required flags, pinned settings recognised, and that the real omp loads the AgentBoard extension (no model, no network, no login).
 
 IDs: `p-` project, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, each followed by 10 base32 characters. Titles are never used as identifiers.

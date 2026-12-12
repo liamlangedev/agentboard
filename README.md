@@ -4,9 +4,9 @@ A local, native Kanban board (Rust + egui) for working with AI agents **under yo
 
 - **you** decide, review and approve;
 - **Hermes** plans and coordinates through a small CLI and a skill;
-- **Pi** agents do the hands-on work in real terminal windows (tmux + Alacritty under bspwm) that you can watch and talk to;
+- **Pi** or **omp** agents (chosen per run) do the hands-on work in real terminal windows (tmux + Alacritty under bspwm) that you can watch and talk to;
 - every code task runs in its **own git worktree and branch**;
-- every Pi run is **caged with bubblewrap**: it sees its workspace, not your other projects or personal files.
+- every run is **caged with bubblewrap**: it sees its workspace, not your other projects or personal files.
 
 No server, no web dashboard, no cloud database. One SQLite file is the source of truth.
 
@@ -21,7 +21,7 @@ No server, no web dashboard, no cloud database. One SQLite file is the source of
 
 ## Install
 
-Requirements: Rust (stable), `git`, `tmux` (3.2+), `bubblewrap`, a terminal emulator (default: Alacritty), Pi installed with its managed installer (`~/.pi/agent`). Optional: `bspc` + `xprop` for focusing existing terminal windows.
+Requirements: Rust (stable), `git`, `tmux` (3.2+), `bubblewrap`, a terminal emulator (default: Alacritty), Pi installed with its managed installer (`~/.pi/agent`) and/or a single `omp` binary (tested: 19.4.11). Optional: `bspc` + `xprop` for focusing existing terminal windows.
 
 ```sh
 cargo install --path crates/agentboard-cli   # -> agentboard  (CLI + tmux runner)

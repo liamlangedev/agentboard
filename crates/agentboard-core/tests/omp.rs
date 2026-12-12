@@ -257,3 +257,22 @@ fn the_pinned_settings_are_valid_yaml_for_the_check_and_stored_with_the_run_dir_
     assert!(y.lines().filter(|l| !l.starts_with('#') && !l.starts_with(' ')).all(|l| l.ends_with(':')), "{y}");
     assert!(!y.contains("apiKey") && !y.contains("token"));
 }
+
+/// A cage plan stored by the version before omp existed still reads, still means Pi, and builds the
+/// same cage (no devices, Pi environment).
+#[test]
+fn a_plan_stored_before_omp_existed_reads_as_pi_with_no_devices() {
+    let old = json!({
+        "caged": true, "network": true, "workdir": "/w", "git_metadata": "none (no repository)",
+        "devices": "none: minimal /dev (null, zero, random, urandom, tty, pts). Hardware passthrough is not implemented in v1.",
+        "processes": "p", "env_passed": ["PATH"], "needs_user_approval": [], "warnings": [], "must_be_hidden": [],
+        "mounts": [{"host": "/usr", "inside": "/usr", "writable": false, "optional": false, "why": "x"}]
+    });
+    let plan: agentboard_core::cage::CagePlan = serde_json::from_value(old).unwrap();
+    assert_eq!(plan.harness(), Harness::Pi);
+    assert!(plan.device_nodes.is_empty() && plan.agent.is_none());
+    let args: Vec<String> = agentboard_core::cage::bwrap_args(&Config::default(), &plan, "r-aaaaaaaaaa", "t-aaaaaaaaaa", ("n", "e")).iter().map(|a| a.to_string_lossy().to_string()).collect();
+    assert!(!args.iter().any(|a| a == "--dev-bind-try"), "an old run gets no hardware");
+    let joined = args.join(" ");
+    assert!(joined.contains("PI_CODING_AGENT_DIR /agentboard/pi-agent") && !joined.contains("AGENTBOARD_HARNESS"), "{joined}");
+}

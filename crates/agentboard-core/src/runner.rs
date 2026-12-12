@@ -51,13 +51,20 @@ pub fn run_runner(run_id: &str) -> i32 {
             eprintln!("\x1b[1;31mrunner error: {e}\x1b[0m");
             // Best effort: record failure if the run is still "starting".
             if let Ok(b) = Board::open_default() {
-                let _ = with_tx(&b.conn, |c| {
-                    c.execute(
+                let failed = with_tx(&b.conn, |c| {
+                    let n = c.execute(
                         "UPDATE runs SET status='failed', status_note=?, ended_at=? WHERE id=? AND status IN ('starting')",
                         params![format!("runner error: {e}"), now(), run_id],
                     )?;
-                    Ok(())
+                    Ok(n == 1)
                 });
+                // A pre-spawn error (for example a changed omp binary) still ends this run's
+                // preparation. Do not leave its short-lived login token behind. If this was a
+                // duplicate runner for an already active run, the CAS above changes no row and
+                // its credential remains available to the actual runner.
+                if matches!(failed, Ok(true)) {
+                    crate::omp::remove_credential(&b.cfg.run_dir(run_id));
+                }
             }
             1
         }

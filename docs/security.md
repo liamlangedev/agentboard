@@ -10,22 +10,32 @@ Every caged run is built from explicit bind mounts only:
 |---|---|---|
 | `/usr` (+ `/bin`, `/lib`, `/lib64`, `/sbin` symlinks) | ro | programs and libraries |
 | selected `/etc` files (resolv.conf, hosts, nsswitch, ssl, ca-certificates, passwd, group, ld.so.cache, alternatives, localtime, gitconfig, mime.types) | ro | DNS, TLS, user names |
-| `/opt/pi`, `/opt/node` | ro | the managed Pi release and its Node.js |
+| `/opt/pi`, `/opt/node` | ro | the managed Pi release and its Node.js (Pi runs) |
+| `/opt/omp/omp` | ro | the omp program, exactly the file whose path, sha256 and version the start showed (omp runs) |
 | the workspace (worktree, registered folder, or empty private dir) at its real path | **rw** | the task's work |
 | git common dir | ro | history, all branches, config, hooks |
 | `objects/`, the run's own `refs/heads/ab/<run>/`, its reflog dir, the worktree's metadata dir | **rw** | so Pi can commit on its own branch |
 | `/agentboard/in` | ro | task brief |
 | `/agentboard/out`, `/agentboard/artifacts`, `/agentboard/sessions` | **rw** | reports/events, evidence, Pi session log of this run only |
-| `/agentboard/pi-agent` (+ `models.json` from `~/.pi/agent`, ro) | rw / ro | curated Pi config; **models.json contains your provider API key** |
-| `/agentboard/ext/agentboard.ts` | ro | AgentBoard Pi extension |
+| `/agentboard/pi-agent` (+ `models.json` from `~/.pi/agent`, ro) | rw / ro | Pi runs: curated Pi config; **models.json contains your provider API key** |
+| `/agentboard/omp-agent`, `$HOME/.omp/logs` | rw | omp runs: omp's own config.yml (pinned settings only), databases, caches, and its log files, all of this run only. Nothing of your `~/.omp` is mounted. |
+| `/agentboard/cred/token` | ro, **[CREDENTIALS]** | omp runs: one access token of your provider login for this run, deleted when the run ends |
+| `/agentboard/ext/agentboard.ts`, `/agentboard/ext/agentboard-omp.ts` | ro | AgentBoard extension of the harness in use |
+| hardware nodes (`cage.devices = "all"`) | `--dev-bind` | serial, USB, hidraw, i2c, spi, gpio, video and sound nodes that exist at start; see below |
 
-Also: new user/PID/IPC/UTS/cgroup namespaces (`--unshare-all`), network shared (`--share-net`, configurable), private `/tmp`, `$HOME` is an empty tmpfs, minimal `/dev`, empty environment plus a fixed allowlist (`--clearenv`), `--die-with-parent`.
+Also: new user/PID/IPC/UTS/cgroup namespaces (`--unshare-all`), network shared (`--share-net`, configurable), private `/tmp`, `$HOME` is an empty tmpfs, a minimal `/dev` of its own (null, zero, random, tty, **its own** `/dev/pts` and `/dev/shm`) plus the hardware nodes below, empty environment plus a fixed allowlist (`--clearenv`), `--die-with-parent`.
 
-Not visible: your home directory contents, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.hermes`, `~/.pi/agent` (except the mounted `models.json`), `~/Schreibtisch`, `~/Projekte`, other runs, the board database, the X11 socket, `/run/user`, hardware devices.
+Not visible: your home directory contents, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.hermes`, `~/.omp`, `~/.pi/agent` (except the mounted `models.json` for Pi runs), `~/Schreibtisch`, `~/Projekte`, other runs, the board database, the X11 socket, `/run/user`, `/sys`, block devices, the host's `/dev/pts` and `/dev/shm`, `/dev/input`, `/dev/dri`.
+
+## Hardware devices (`cage.devices`)
+
+Owner decision: all hardware devices are open to every run, with no picker. With `devices = "all"` (default) the cage gets every node of these classes that exists when the start is previewed: serial (`ttyUSB*`, `ttyACM*`, `ttyS*`, `ttyAMA*`, `rfcomm*`, `/dev/serial`), USB (`/dev/bus/usb`), `hidraw*`, `i2c-*`, `spidev*`, `gpiochip*`, video (`video*`, `media*`, `v4l-subdev*`, `/dev/v4l`) and sound (`/dev/snd`). Nodes are passed whether or not your user may open them now; group membership decides (serial ports need `dialout`, cameras `video`; AgentBoard changes neither groups nor udev rules). The preview and the confirmation say so (`devices: all hardware: …`), with the list. A running cage sees what existed at its start, except that `/dev/bus/usb` shows later USB nodes live; restart the run to pick up other new devices. `devices = "none"` hides all of it.
+
+Consequences you accepted: a run can use camera and microphone, can read raw HID reports (`hidraw` includes input hardware that exposes one), can flash, erase or power-cycle connected boards and debug probes, and can drive buses (I2C, SPI, GPIO) of the machine. Never passed: block devices (disks), `/dev/input` (keyboards), `/dev/dri` and `/dev/fb*` (screen), `uinput`/`uhid`, `/dev/mem`, `/dev/kmsg`, TPM, MTD flash, and the host's `/dev/pts` and `/dev/shm`. `/sys` is not mounted, so tools that enumerate devices through sysfs (`lsusb`, `udevadm`, parts of `pyserial`'s port listing) see less than the device nodes allow.
 
 ## Fail-closed preflight
 
-Before Pi starts (in `run start` and again inside the runner), the same cage runs a probe that must find: the workspace writable, the brief readable, `/usr` read-only, every path of a must-be-hidden list **absent**, and no hardware device nodes. Any failure, or a missing/unusable `bwrap`, marks the run `failed` and **Pi is not started**. There is no automatic uncaged fallback. An uncaged start exists only as an explicit, typed user decision and is flagged `UNCAGED` in the GUI, CLI, overview, export and evidence issues.
+Before the agent starts (in `run start` and again inside the runner), the same cage runs a probe that must find: the workspace writable, the brief readable, `/usr` read-only, every path of a must-be-hidden list **absent**, nothing in `/dev` except the cage's own entries and the planned hardware nodes (deny by default), and no block device. Any failure, or a missing/unusable `bwrap`, marks the run `failed` and **the agent is not started**. For omp the start is also refused when the binary is missing, when `omp --help` lacks a flag AgentBoard relies on (omp silently treats an unknown flag as an extension flag), when omp does not report a pinned setting back as recognised and applied, when the login token cannot be fetched, or when the program no longer matches what you confirmed (the confirmation is bound to its sha256; the runner checks again). There is no automatic uncaged fallback. An uncaged start exists only as an explicit, typed user decision and is flagged `UNCAGED` in the GUI, CLI, overview, export and evidence issues.
 
 ## Tested on this machine
 
@@ -38,13 +48,21 @@ See [acceptance.md](acceptance.md) for full output. Summary:
 - replacing `bwrap` with a non-isolating fake → preflight failed, Pi not started, task returned to ready;
 - missing `bwrap` → start refused before anything was created.
 
+Tested for omp 19.4.11 without any model call (`cargo test --workspace`; the tests use a stand-in script, and the installed omp with a scripted provider and a fake login):
+
+- the real omp starts in the cage with only AgentBoard's extension, `agentboard_report` is registered, `task` stays enabled; `~/.omp` and `~/.pi` are invisible, no `agent.db` is visible, and without the handed-over token omp has no credential at all (`omp models` shows none; with the token from the mount it shows the provider's models);
+- a workspace carrying `.omp/extensions/x.ts`, `.omp/hooks/pre/x.ts`, `.mcp.json` and `AGENTS.md` loads none of it (as a control, the same files are all loaded when the restrictions are switched off by hand);
+- a scripted turn through the real omp: reports and lifecycle events arrive, a sub-agent's `agentboard_report` call fails (tool not found), and the provider receives only the scripted requests (without the pinned settings omp sends one extra billed request after every turn, a "composer prediction");
+- devices: existing host nodes (`/dev/ttyS0`, `/dev/bus/usb`, … whatever the machine has) are visible as device nodes with `all`, none is visible with `none`, the cage's `/dev/pts` and `/dev/shm` are its own, no block device is ever visible;
+- a plot is saved (`matplotlib`, PNG) inside Pi and omp cages without setup.
+
 ## Human confirmation
 
 Actor names are audit labels, not authority. Privileged actions require a GUI confirmation or an answer on the controlling terminal; flags, environment variables, JSON, reports and `--yes` cannot provide it. Confirmation is bound to the displayed action and its relevant state, is single-use, and must be repeated if that state changes. Start requests remain available to agents, but do not grant permission to start. In the GUI, the start and completion dialogs already show everything the confirmation covers, so their button is the confirmation; it only counts if the board still matches what the dialog shows. Other actions open a short review dialog first. Used confirmation ids are kept for 30 days.
 
 ## Known limits (honest list)
 
-1. **Credentials + network.** Pi needs your provider key and network. Whatever is readable inside the cage (including `models.json` with the key) could be sent out by a malicious or manipulated agent. The cage reduces *what* is readable; it does not prevent exfiltration of that.
+1. **Credentials + network.** The agent needs your provider login and network. Whatever is readable inside the cage could be sent out by a malicious or manipulated agent. The cage reduces *what* is readable; it does not prevent exfiltration of that. For Pi that is `models.json` with the provider API key. For omp it is one access token (see "omp login" below). There is no auth proxy and no network-isolated mode in this version.
 2. **Git metadata.** The full history and all branches of a registered repository are readable. The shared object store is writable (for commits), so a hostile agent could add or corrupt objects. Remote URLs with embedded credentials would be readable; the start preview warns if it finds any.
 3. **Worktree contents are agent-controlled.** Anything you later *run* from the worktree (Makefiles, scripts, tests) runs as you, outside the cage. Review before executing. Host-side git calls by AgentBoard disable hooks and fsmonitor; your own manual git calls do not.
 4. `extensions.worktreeConfig`: if a repo enables it, the agent can write per-worktree git config that affects git commands *you* run there. The preview warns.
@@ -52,6 +70,20 @@ Actor names are audit labels, not authority. Privileged actions require a GUI co
 6. **Uncaged runs and the runner itself** are outside the cage by definition.
 7. Terminal injection (TIOCSTI) is disabled by the kernel here (`dev.tty.legacy_tiocsti=0`); `doctor` warns if that changes. AgentBoard does not use `--new-session` because it would break interactive terminal handling.
 8. No automatic secret detection is promised. Reports and events are stored as written by the agent (size- and schema-checked).
+9. **Hardware** (see above): an agent can act on every connected device and on the camera and microphone. Turn it off with `cage.devices = "none"`.
+10. **omp's own network traffic was not audited.** The settings that would send unrequested model requests (composer prediction, recap, cache warming) and the update check, telemetry and Spotlight are switched off or restricted by flags and settings; `PI_BUILD_URL` points at a closed local port. omp can still reach third-party services you or the agent trigger (web search, `read` on URLs, slash commands such as `/share`). Fetched text is untrusted data. omp is MIT licensed with a notice requirement; AgentBoard does not bundle it.
+11. **A project `.env` file** in the workspace is loaded into omp's environment by omp itself and cannot be switched off (verified in the pinned source). A hostile repository could therefore set provider endpoint variables. The start preview warns when the workspace contains `.env` files; read them first.
+12. **The omp program is checked by hash at the runner, not pinned during execution**: a file replaced between that check and `bwrap` opening it would still run. The window is a few milliseconds and needs your own user.
+
+## omp login: how it works and what it risks
+
+omp can encrypt the logins in its own `agent.db` with a master key kept in the desktop's Secret Service keyring (from the pinned source: service `sh.omp.agent`, entry `credential-key`; a keyring daemon runs on this machine; the login store itself was deliberately not read here to see whether yours is encrypted). A cage has no keyring, so such a database cannot be used inside it, and handing over the master key (`omp auth key`) would expose every login you have. Copying an exported store (`omp auth export`) would hand over the long-lived refresh token, and a refresh inside the cage could invalidate the copy you keep on the host (rotating refresh tokens). Passing the token with `--api-key` puts it into `ps`.
+
+What AgentBoard does instead (the least exposed way that works for sessions of several hours): when a run starts, **on the host**, `omp token <provider>` returns the provider's current *access token* (a JWT for `openai-codex`; if less than 12 hours of its life are left, it is refreshed once first, which only changes your own login store). The token is written to `<run>/credentials/token` (directory 0700, file 0600), mounted read-only, read by a launcher into the environment variable the provider's omp reads (`OPENAI_CODEX_OAUTH_TOKEN`; env vars are the lowest-ranked credential source, and the cage has no other). Not exposed: the refresh token, the master key, your other providers' logins, the login database. The token is deleted when the run ends and by `reconcile` after a crash; it is not in the database, the audit log or the run's JSON.
+
+Remaining risk, same class as Pi's `models.json`: the agent (and anything it runs, including sub-agents, shell commands and MCP/hook code it writes itself) can read that token and, with network on, send it out. A stolen access token is valid until it expires (for `openai-codex` the token's own `exp` is read and shown in the runner banner; the lifetime was not measured here) and cannot be refreshed by the thief. `omp login` again or logging out of the provider ends it earlier. A host process of your user can read the token file and `/proc/<omp pid>/environ`, like it can read your omp login store.
+
+Unverified without a real model call: that the model request is accepted with an environment-supplied token (verified: omp lists the provider's models as available from it; the request path derives the account id from the token itself).
 
 ## Hermes
 

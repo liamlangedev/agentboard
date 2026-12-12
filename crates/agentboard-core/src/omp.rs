@@ -699,4 +699,47 @@ mod tests {
         assert_eq!(argv[0], BIN_INSIDE);
         assert!(!argv.iter().any(|a| a == AUTOSTART_MESSAGE));
     }
+
+    #[test]
+    fn an_uncaged_omp_command_uses_host_paths_and_explicit_agent_environment() {
+        let run_dir = Path::new("/scratch/runs/r-test");
+        let bin = Path::new("/opt/tools/omp");
+        let ext = Path::new("/opt/agentboard/agentboard-omp.ts");
+        let plan = AgentPlan {
+            harness: "omp".into(),
+            binary: None,
+            credential_provider: Some("standin".into()),
+            credential_env: Some("STANDIN_TOKEN".into()),
+            thinking: Some("high".into()),
+        };
+
+        let (argv, env) = command(run_dir, false, ext, bin, "stand/model", &plan, false);
+
+        assert_eq!(&argv[..6], [
+            "/bin/sh",
+            "-c",
+            LAUNCHER,
+            "agentboard-launch",
+            "/scratch/runs/r-test/credentials/token",
+            "STANDIN_TOKEN",
+        ]);
+        for expected in [
+            "/opt/tools/omp",
+            "/opt/agentboard/agentboard-omp.ts",
+            "/scratch/runs/r-test/sessions",
+            "/scratch/runs/r-test/input/brief.md",
+            "stand/model",
+            "high",
+        ] {
+            assert!(argv.iter().any(|arg| arg == expected), "missing {expected}: {argv:?}");
+        }
+        assert!(!argv.iter().any(|arg| arg == "--api-key" || arg == "--offline"));
+        assert_eq!(env, vec![
+            ("PI_CODING_AGENT_DIR".into(), "/scratch/runs/r-test/omp-agent".into()),
+            ("PI_BUILD_URL".into(), UPDATE_ORIGIN_DISABLED.into()),
+            ("AGENTBOARD_OUT".into(), "/scratch/runs/r-test/output".into()),
+            ("AGENTBOARD_CAGED".into(), "0".into()),
+            ("AGENTBOARD_HARNESS".into(), "omp".into()),
+        ]);
+    }
 }

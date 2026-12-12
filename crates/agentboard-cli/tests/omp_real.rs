@@ -167,9 +167,13 @@ export default function (pi: any) {
         if (ctx.messages.length === 1) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "final", summary: "SUB tries to report" } }] };
         return { content: ["sub done"] };
       }
-      if (results("task") === 0 && results("agentboard_report") === 0) return { content: [{ type: "toolCall", name: "task", arguments: { context: "ctx", tasks: [{ name: "SubOne", task: "SUBWORK do a thing", solutionSpace: "none" }] } }] };
-      if (results("agentboard_report") === 0) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "progress", summary: "main progress" } }] };
-      if (results("agentboard_report") === 1) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "final", summary: "main final", tests: [{ command_or_description: "none", result: "not_run" }] } }] };
+      // one step per tool result of the main agent
+      const step = ctx.messages.filter((m: any) => m.role === "toolResult").length;
+      if (step === 0) return { content: [{ type: "toolCall", name: "task", arguments: { context: "ctx", tasks: [{ name: "SubOne", task: "SUBWORK do a thing", solutionSpace: "none" }] } }] };
+      if (step === 1) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "progress", summary: "main progress" } }] };
+      if (step === 2) return { content: [{ type: "toolCall", name: "bash", arguments: { i: "Plotting and looking around", command: "python3 -c 'import matplotlib.pyplot as p; p.plot([1,2]); p.savefig(\"/agentboard/artifacts/omp-plot.png\")' > /agentboard/artifacts/omp-plot.txt 2>&1; ls /dev/pts > /agentboard/artifacts/omp-pts.txt; ls -d @HW@ > /agentboard/artifacts/omp-hw.txt 2>&1; echo bash-ok > /agentboard/artifacts/omp-bash-ok" } }] };
+      if (step === 3) return { content: [{ type: "toolCall", name: "write", arguments: { i: "Creating hello.py", path: "hello.py", content: "print('hello')\n" } }] };
+      if (step === 4) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "final", summary: "main final", tests: [{ command_or_description: "none", result: "not_run" }] } }] };
       return { content: ["main done"] };
     },
   });
@@ -200,7 +204,8 @@ fn the_real_omp_runs_a_scripted_turn_with_reports_lifecycle_events_and_a_sub_age
     let plan: CagePlan = serde_json::from_value(run_row.permissions.clone()).unwrap();
     let fixture = s.path().join("fixture");
     std::fs::create_dir_all(&fixture).unwrap();
-    std::fs::write(fixture.join("fake.ts"), FAKE_PROVIDER).unwrap();
+    let hw: Vec<String> = ["/dev/ttyS0", "/dev/hidraw0", "/dev/i2c-0", "/dev/gpiochip0", "/dev/video0", "/dev/bus/usb", "/dev/snd"].iter().filter(|p| Path::new(p).exists()).map(|p| p.to_string()).collect();
+    std::fs::write(fixture.join("fake.ts"), FAKE_PROVIDER.replace("@HW@", &hw.join(" "))).unwrap();
     // production argv, with the scripted provider added and the (deleted) login launcher removed
     let (mut argv, _) = b.agent_command(&run_row, &plan).unwrap();
     assert_eq!(&argv[..2], ["/bin/sh", "-c"], "the production command reads the login through the launcher");
@@ -227,8 +232,19 @@ fn the_real_omp_runs_a_scripted_turn_with_reports_lifecycle_events_and_a_sub_age
     let events = s.run_dir(&run).join("output/events.jsonl");
     assert!(s.wait_file(&events, 30), "the real omp did not start");
     std::thread::sleep(std::time::Duration::from_secs(2));
-    // the human types the first message into the terminal
-    Command::new("tmux").args(["-L", &socket, "send-keys", "-t", "turn", "Start working on the task.", "Enter"]).output().unwrap();
+    // the human types the first message into the terminal (again if the prompt was not ready yet)
+    let started = |events: &Path| std::fs::read_to_string(events).map(|t| t.contains("\"agent_start\"")).unwrap_or(false);
+    for _ in 0..3 {
+        Command::new("tmux").args(["-L", &socket, "send-keys", "-t", "turn", "Start working on the task.", "Enter"]).output().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !started(&events) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if started(&events) {
+            break;
+        }
+    }
+    assert!(started(&events), "omp never started a turn after the message was typed");
     let probe = s.run_dir(&run).join("artifacts/probe.jsonl");
     let mut settled = false;
     for _ in 0..120 {
@@ -268,6 +284,64 @@ fn the_real_omp_runs_a_scripted_turn_with_reports_lifecycle_events_and_a_sub_age
     let main_tools = calls.iter().find(|c| c["isSub"] == false).unwrap()["tools"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert!(main_tools.contains(&"agentboard_report".to_string()) && main_tools.contains(&"task".to_string()), "{main_tools:?}");
     assert!(calls.iter().any(|c| c["isSub"] == true), "the sub-agent tool works inside the cage");
+    // omp's own tools work inside the cage: bash (a plot, the cage's /dev) and write (a file in the workspace)
+    let art = s.run_dir(&run).join("artifacts");
+    assert_eq!(std::fs::read_to_string(art.join("omp-bash-ok")).unwrap().trim(), "bash-ok");
+    assert_eq!(&std::fs::read(art.join("omp-plot.png")).unwrap()[..4], b"\x89PNG", "a plot saved by omp's bash tool: {}", std::fs::read_to_string(art.join("omp-plot.txt")).unwrap_or_default());
+    assert!(std::fs::read_to_string(art.join("omp-pts.txt")).unwrap().lines().all(|l| l == "ptmx"), "the cage's own /dev/pts");
+    let seen_hw = std::fs::read_to_string(art.join("omp-hw.txt")).unwrap();
+    for p in &hw {
+        assert!(seen_hw.lines().any(|l| l == p), "{p} must be visible to omp's bash tool: {seen_hw}");
+    }
+    assert_eq!(std::fs::read_to_string(s.path().join("work/hello.py")).unwrap(), "print('hello')\n", "omp's write tool created the file in the workspace");
     // ambient workspace code stayed unloaded in this launch as well
     assert!(!s.run_dir(&run).join("artifacts/markers").exists(), "{}", std::fs::read_to_string(s.run_dir(&run).join("artifacts/markers")).unwrap_or_default());
+}
+
+/// A terminal client attached to the run's tmux session, on a PTY of its own (a window of the user).
+fn attach_window(s: &Scratch, run: &str) -> (std::process::Child, std::fs::File) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    let (mut master, mut slave) = (-1, -1);
+    assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+    let master = unsafe { std::fs::File::from_raw_fd(master) };
+    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+    let fd = slave.as_raw_fd();
+    let mut cmd = Command::new("tmux");
+    cmd.args(["-L", &s.socket, "attach", "-t", &format!("ab-{run}")]).env("TERM", "xterm-256color");
+    cmd.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    (cmd.spawn().unwrap(), master)
+}
+
+/// Lifecycle parity: closing the terminal of an IDLE worker ends it (the runner knows "idle" from the
+/// extension's signals, which the real omp provides), as it does for Pi.
+#[test]
+fn closing_the_terminal_of_an_idle_real_omp_ends_it() {
+    let Some(bin) = real_omp() else {
+        eprintln!("SKIPPED: omp is not installed");
+        return;
+    };
+    let s = scratch("ompdetach", &bin);
+    let task = s.ready_task();
+    let run = start_run(&s, &task);
+    assert!(s.wait_status(&run, &["waiting_for_user"], 60), "status {}", s.run_status(&run));
+    let (mut window, master) = attach_window(&s, &run);
+    std::thread::sleep(std::time::Duration::from_secs(3)); // the runner notices the window within a second
+    assert_eq!(s.run_status(&run), "waiting_for_user", "an attached window changes nothing");
+    // the user closes the window
+    let _ = window.kill();
+    let _ = window.wait();
+    drop(master);
+    assert!(s.wait_status(&run, &["exited"], 30), "an idle omp must end together with its window; status {}", s.run_status(&run));
+    let log: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "log", "--run", &run, "--limit", "100"]).stdout).unwrap();
+    assert!(log.to_string().contains("closed together with its window while idle"), "{log}");
+    assert!(!s.run_dir(&run).join("credentials/token").exists());
 }

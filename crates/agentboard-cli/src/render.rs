@@ -183,6 +183,9 @@ pub fn preview(p: &StartPreview) -> String {
     s.push_str(&format!("model:      {}\n", p.model.clone().unwrap_or_else(|| format!("{} default", p.harness.label()))));
     s.push_str(&format!("git:        {}\n", p.plan.git_metadata));
     s.push_str(&format!("devices:    {}\n", p.plan.devices));
+    for (class, nodes) in agentboard_core::devices::listing(&p.plan.device_nodes) {
+        s.push_str(&format!("  {class:<7} {}\n", nodes.join(" ")));
+    }
     s.push_str(&format!("processes:  {}\n", p.plan.processes));
     if p.caged {
         s.push_str("mounts:\n");

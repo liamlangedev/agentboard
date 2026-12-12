@@ -44,7 +44,7 @@ pub fn export_json(board: &Board, project_id: &str) -> AbResult<Value> {
                     "permissions": r.permissions,
                     "created_at": r.created_at, "started_at": r.started_at, "ended_at": r.ended_at, "exit_code": r.exit_code,
                     "last_event_at": r.last_event_at, "activity": r.activity,
-                    "model": r.model, "created_by": r.created_by,
+                    "harness": r.harness, "model": r.model, "created_by": r.created_by,
                     "branch": r.branch, "base_ref": r.base_ref, "base_commit": r.base_commit,
                     "worktree": r.worktree_path.as_deref().map(path_ref),
                     "workdir": path_ref(&r.workdir),
