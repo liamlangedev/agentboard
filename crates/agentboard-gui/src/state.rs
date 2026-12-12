@@ -30,6 +30,8 @@ pub struct ProjectData {
     pub needs_you: Vec<agentboard_core::needsyou::NeedsItem>,
     /// The change feed: events after the moment the owner last looked at this project (empty when never).
     pub changes: Vec<agentboard_core::visibility::Change>,
+    /// Token totals (and the estimate, when prices are configured) of this project's runs, from their session logs.
+    pub usage: agentboard_core::usage::ProjectUsage,
 }
 
 pub struct TaskData {
@@ -66,13 +68,16 @@ pub fn load_summaries(b: &Board) -> AbResult<Vec<ProjectSummary>> {
 }
 
 pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<ProjectData> {
+    let runs = b.list_runs(Some(id), false)?;
+    let usage = agentboard_core::usage::project_usage(&b.cfg, &runs.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
     Ok(ProjectData {
+        usage,
         project: b.get_project(id)?,
         repos: b.list_repositories(id)?,
         folders: b.list_work_folders(id)?,
         decisions: b.list_decisions(id, None)?,
         cards: overview::task_cards(b, id)?,
-        runs: b.list_runs(Some(id), false)?,
+        runs,
         requests: b.list_start_requests(Some(id), true)?,
         events: b.list_events(Some(id), None, None, 14, 0)?,
         needs_you: agentboard_core::needsyou::needs_you(b, Some(id))?,

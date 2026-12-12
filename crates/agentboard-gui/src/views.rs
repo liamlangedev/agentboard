@@ -428,6 +428,18 @@ impl App {
                         stat(ui, pd.cards.iter().filter(|c| c.task.status == s).count(), s.label(), col);
                     }
                 });
+                if pd.usage.runs > 0 {
+                    let mut t = format!("Runs of this project (from the session logs): {}", agentboard_core::usage::tokens_text(&pd.usage.total));
+                    if pd.usage.runs_with_unknown_usage > 0 {
+                        t.push_str(&format!("; {} run(s) with unknown usage not included", pd.usage.runs_with_unknown_usage));
+                    }
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("project_usage_text"), t.clone() + &pd.usage.cost.as_ref().map(|c| format!("\n{}", agentboard_core::usage::cost_text(c))).unwrap_or_default()));
+                    ui.label(dim(t));
+                    if let Some(c) = &pd.usage.cost {
+                        ui.label(dim(agentboard_core::usage::cost_text(c)));
+                    }
+                }
             });
             ui.add_space(5.0);
             ui.columns(if wide { 2 } else { 1 }, |cols| {
@@ -885,6 +897,8 @@ impl App {
         });
         ui.label(dim("One entry per agent session. Closing its terminal window ends an idle agent; a working one keeps running. Stop by hand: \"...\" > Stop run."));
         ui.add_space(3.0);
+        self.usage_header(ui);
+        ui.add_space(3.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
@@ -978,6 +992,36 @@ impl App {
                 caption(ui, &format!("Ended  ({})", ended.len()));
                 for r in ended {
                     self.run_row(ui, r);
+                }
+            }
+        });
+    }
+
+    /// Provider windows (5 hours / 7 days) as `omp usage` reports them. Display only: nothing here
+    /// limits or warns. Fetched in the background and cached about a minute; always shows its age,
+    /// and `unknown` with the reason when there is no answer.
+    fn usage_header(&mut self, ui: &mut egui::Ui) {
+        let (u, loading) = agentboard_core::usage::provider_usage_cached(&self.board.cfg);
+        if loading {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        }
+        let lines: Vec<String> = match &u {
+            Some(u) => agentboard_core::usage::provider_lines(u),
+            None => vec!["provider windows: loading ...".into()],
+        };
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("usage_header_text"), lines.join("\n")));
+        panel_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            caption(ui, "Model capacity (display only)");
+            for (i, l) in lines.iter().enumerate() {
+                let known = u.as_ref().map(|u| u.unknown.is_none()).unwrap_or(false);
+                if l.contains("unknown") && !known {
+                    ui.label(RichText::new(l).color(AMBER()));
+                } else if i + 1 == lines.len() && known {
+                    ui.label(dim(l));
+                } else {
+                    ui.label(RichText::new(l).color(CREAM()));
                 }
             }
         });

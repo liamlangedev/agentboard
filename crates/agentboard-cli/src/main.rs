@@ -129,6 +129,16 @@ enum Cmd {
         #[arg(long)]
         dest: Option<PathBuf>,
     },
+    /// Capacity display, read only: the provider's 5-hour and 7-day windows (`omp usage`, cached about a
+    /// minute, `unknown` with the reason when it fails), and token totals per project from the runs'
+    /// session logs, with a cost estimate only when `[prices.<model>]` is configured. Never limits anything.
+    Usage {
+        /// Only this project's totals.
+        project: Option<String>,
+        /// Call `omp usage` again even if a cached answer is fresh.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Show the effective configuration and data locations.
     Config,
     /// Recent audit log entries.
@@ -566,7 +576,8 @@ enum RunCmd {
         #[arg(long)]
         active: bool,
     },
-    /// Status of one run (reconciles first).
+    /// Status of one run (reconciles first), with its token totals from the session log.
+    #[command(visible_alias = "show")]
     Status { id: String },
     /// Open (or focus) a terminal attached to the run; with --print only show the attach command.
     Terminal {
@@ -841,6 +852,21 @@ fn real_main(cli: Cli) -> AbResult<()> {
         Cmd::Backup { dest } => {
             let p = agentboard_core::export::backup_database(&ctx.board, dest.as_deref())?;
             emit(&ctx, json!({"backup": p}), || format!("backup written to {}\n", p.display()));
+            Ok(())
+        }
+        Cmd::Usage { project, refresh } => {
+            let prov = agentboard_core::usage::provider_usage(&ctx.board.cfg, refresh);
+            let projects = match &project {
+                Some(p) => vec![ctx.board.get_project(p)?],
+                None => ctx.board.list_projects()?,
+            };
+            let mut per = vec![];
+            for p in &projects {
+                let ids: Vec<String> = ctx.board.list_runs(Some(&p.id), false)?.into_iter().map(|r| r.id).collect();
+                per.push((p.clone(), agentboard_core::usage::project_usage(&ctx.board.cfg, &ids)));
+            }
+            let v = json!({"provider_windows": prov, "projects": per.iter().map(|(p, u)| json!({"project": p.id, "name": p.name, "usage": u})).collect::<Vec<_>>()});
+            emit(&ctx, v, || render::usage(&prov, &per));
             Ok(())
         }
         Cmd::Config => {
@@ -1247,7 +1273,8 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let has_final = reports.iter().any(|x| x.valid && x.body.as_ref().map(|y| y.report_type == ReportType::Final).unwrap_or(false));
             let session = agentboard_core::tmux::has_session(&b.cfg, &r.tmux_session);
             let messages = b.list_run_messages(&id)?;
-            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages}), || render::run_detail(&r, session, has_final, reports.len()) + &render::messages(&messages));
+            let usage = agentboard_core::usage::run_usage(&b.cfg, &id);
+            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages, "usage": usage}), || render::run_detail(&r, session, has_final, reports.len()) + &agentboard_core::usage::run_usage_text(&usage) + "\n" + &render::messages(&messages));
         }
         RunCmd::Terminal { id, print } => {
             if print {

@@ -388,6 +388,13 @@ impl App {
             if !r.status_note.is_empty() {
                 ui.label(dim(clip(&one_line(&r.status_note), 160)));
             }
+            let usage = agentboard_core::usage::run_usage(&self.board.cfg, &r.id);
+            let usage_text = agentboard_core::usage::run_usage_text(&usage);
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("run_usage_text", r.id.clone())), usage_text.clone()));
+            for l in usage_text.lines() {
+                ui.label(dim(l));
+            }
             // messages the orchestrator sent to this run, with the board's own record of what became of them
             let lines = message_lines(&td.messages, &r.id);
             if !lines.is_empty() {

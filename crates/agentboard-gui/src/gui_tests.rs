@@ -42,6 +42,8 @@ impl Gui {
             cfg.pi.agent_dir = dir.path().join("no-agent");
             cfg.pi.release_dir = Some(dir.path().join("no-release"));
             cfg.tmux.binary = dir.path().join("no-tmux").display().to_string();
+            // the Agents header calls `omp usage`: never the real one in a test
+            cfg.omp.binary = Some(dir.path().join("no-omp"));
             tweak(&mut cfg, dir.path());
             Board::open(cfg).unwrap()
         };
@@ -723,4 +725,75 @@ fn the_evidence_view_shows_failing_cases_first_a_plot_and_labels_an_unpaired_com
     g.app.apply(Action::LinkTest { report_id: rep.clone(), index: 0, attempt_id: a1.attempt.id.clone(), disposition: "disputed".into() });
     g.wait_review(|r| r.tests.first().and_then(|t| t.link.as_ref()).is_some_and(|l| l.disposition == "disputed" && l.attempt_id == a1.attempt.id));
     g.settle();
+}
+
+// ------------------------------------------------------- step 6: usage display
+
+fn usage_text(g: &Gui, id: &str) -> Option<String> {
+    g.ctx.data(|d| d.get_temp::<String>(egui::Id::new(id)))
+}
+
+fn wait_usage_header(g: &mut Gui, want: &str) -> String {
+    for _ in 0..200 {
+        g.settle();
+        let t = usage_text(g, "usage_header_text").unwrap_or_default();
+        if t.contains(want) {
+            return t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the Agents header never showed '{want}': {:?}", usage_text(g, "usage_header_text"));
+}
+
+#[test]
+fn the_agents_header_shows_the_provider_windows_with_their_age_and_unknown_with_the_reason() {
+    let ok = include_str!("../../agentboard-core/tests/fixtures/usage/omp_usage_ok.json");
+    let mut g = Gui::with_config(|cfg, dir| {
+        let bin = dir.join("bin/omp");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(dir.join("answer.json"), ok).unwrap();
+        std::fs::write(&bin, format!("#!/bin/sh\ncat '{}/answer.json'\n", dir.display())).unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        cfg.omp.binary = Some(bin);
+    });
+    g.app.view = View::Agents;
+    let t = wait_usage_header(&mut g, "7 days");
+    assert!(t.contains("openai-codex 5 hours: 12.5% used, resets in") && t.contains("openai-codex 7 days: 1.0% used"), "{t}");
+    assert!(t.contains("fetched") && t.contains("ago"), "the age is shown: {t}");
+    assert!(!t.contains("example.invalid"));
+
+    // no omp: unknown with the reason, no numbers
+    let mut g = Gui::new();
+    g.app.view = View::Agents;
+    let t = wait_usage_header(&mut g, "unknown");
+    assert!(t.starts_with("provider windows: unknown (omp is not available"), "{t}");
+    assert!(!t.contains('%'));
+}
+
+#[test]
+fn the_task_view_and_the_overview_show_tokens_from_the_session_log_and_an_estimate_only_with_prices() {
+    let mut g = Gui::with_config(|cfg, _| {
+        cfg.prices.insert("prov/m1".into(), agentboard_core::config::ModelPrice { input: 2.0, cache_read: 1.0, output: 10.0 });
+    });
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Measured task");
+    for id in ["r-aaaaaaaaa1", "r-aaaaaaaaa2"] {
+        g.other.conn.execute(&format!("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at) VALUES ('{id}','{}','{}','exited',1,'ab-x','/tmp','test','2026-01-01T00:00:00.000Z')", t.id, p.id), []).unwrap();
+    }
+    let sess = g.other.cfg.run_dir("r-aaaaaaaaa1").join("sessions");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::write(sess.join("j.jsonl"), "{\"message\":{\"role\":\"assistant\",\"provider\":\"prov\",\"model\":\"m1\",\"usage\":{\"input\":1000000,\"output\":100000,\"cacheRead\":0}}}\n").unwrap();
+    g.app.open_task(&t.id);
+    g.settle();
+    let with_log = g.ctx.data(|d| d.get_temp::<String>(egui::Id::new(("run_usage_text", "r-aaaaaaaaa1".to_string())))).expect("the run shows its usage");
+    assert!(with_log.contains("usage (from the session log): 1 model calls, input 1,000,000") && with_log.contains("estimate from configured prices"), "{with_log}");
+    assert!(with_log.contains("cost 3.0000"), "{with_log}");
+    let without = g.ctx.data(|d| d.get_temp::<String>(egui::Id::new(("run_usage_text", "r-aaaaaaaaa2".to_string())))).unwrap();
+    assert!(without.starts_with("usage: unknown ("), "{without}");
+
+    g.app.open_project(&p.id);
+    g.app.proj_tab = 1;
+    g.settle();
+    let o = usage_text(&g, "project_usage_text").expect("the overview shows the project's usage");
+    assert!(o.contains("1 run(s) with unknown usage") && o.contains("cost 3.0000"), "{o}");
 }

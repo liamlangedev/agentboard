@@ -492,3 +492,26 @@ pub fn recipe_preview(p: &agentboard_core::recipe_run::RecipePreview) -> String 
     }
     s
 }
+
+pub fn usage(prov: &agentboard_core::usage::ProviderUsage, per: &[(Project, agentboard_core::usage::ProjectUsage)]) -> String {
+    use agentboard_core::usage as u;
+    let mut s = String::from("Provider windows (display only, nothing is limited or blocked)\n");
+    for l in u::provider_lines(prov) {
+        s.push_str(&format!("  {l}\n"));
+    }
+    s.push_str("\nRuns (from the session logs)\n");
+    if per.is_empty() {
+        s.push_str("  no projects\n");
+    }
+    for (p, x) in per {
+        s.push_str(&format!("  {} {}: {} run(s); {}", p.id, one_line(&p.name), x.runs, u::tokens_text(&x.total)));
+        if x.runs_with_unknown_usage > 0 {
+            s.push_str(&format!("; {} run(s) with unknown usage (no readable log) not included", x.runs_with_unknown_usage));
+        }
+        s.push('\n');
+        if let Some(c) = &x.cost {
+            s.push_str(&format!("    {}\n", u::cost_text(c)));
+        }
+    }
+    s
+}
