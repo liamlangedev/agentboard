@@ -30,6 +30,23 @@ fn form_from(t: &Task) -> TaskForm {
     }
 }
 
+/// The history lines of the messages sent to one run: (state, text). State is what the board recorded:
+/// `queued`, `delivered` or `delivery unknown`.
+pub fn message_lines(messages: &[RunMessage], run_id: &str) -> Vec<(String, String)> {
+    messages
+        .iter()
+        .filter(|m| m.run_id == run_id)
+        .map(|m| {
+            let seen = match (&m.delivered_at, &m.acknowledged_at) {
+                (Some(d), Some(a)) => format!(", handed to the agent {} and a turn started {}", ago(d), ago(a)),
+                (Some(d), None) => format!(", handed to the agent {}; no turn since", ago(d)),
+                _ => String::new(),
+            };
+            (m.state.clone(), format!("#{} from {} {}{}: {}", m.seq, m.sender, ago(&m.created_at), seen, one_line(&m.text)))
+        })
+        .collect()
+}
+
 impl App {
     pub fn view_task(&mut self, ui: &mut egui::Ui) {
         let Some(td) = self.td.take() else {
@@ -122,6 +139,10 @@ impl App {
                     } else {
                         self.dialog = Some(Dialog::AddDep { task_id: t.id.clone(), choices, chosen: 0 });
                     }
+                    ui.close_menu();
+                }
+                if ui.button(it(I_BOLT, "Challenge a claim...")).on_hover_text("A fresh read-only session that sees only one claim and its evidence").clicked() {
+                    self.dialog = Some(Dialog::NewChallenge { task_id: t.id.clone(), report_id: None, claim: String::new() });
                     ui.close_menu();
                 }
                 if ui.button(it(I_GAVEL, "Open a decision")).clicked() {
@@ -225,6 +246,16 @@ impl App {
             }
             for r in td.runs.iter().rev() {
                 self.task_run_ui(ui, r, &td);
+            }
+            // answers of Challenge sessions: agent output, never a verdict
+            for n in &td.notes {
+                let resp = panel_frame().inner_margin(egui::Margin { left: 10, right: 5, top: 5, bottom: 5 }).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(it(I_BOLT, &sanitize_display(&n.label))).color(PURPLE()));
+                    copyable(ui, sanitize_display(n.body.trim()));
+                    ui.label(dim(format!("stored {}", ago(&n.created_at))));
+                });
+                accent_bar(ui, resp.response.rect, PURPLE());
             }
             if started {
             // review: changes
@@ -349,6 +380,18 @@ impl App {
             if !r.status_note.is_empty() {
                 ui.label(dim(clip(&one_line(&r.status_note), 160)));
             }
+            // messages the orchestrator sent to this run, with the board's own record of what became of them
+            let lines = message_lines(&td.messages, &r.id);
+            if !lines.is_empty() {
+                ui.label(RichText::new("Messages from the orchestrator").strong());
+                for (state, line) in lines {
+                    let col = match state.as_str() { "delivered" => GREEN(), "queued" => AMBER(), _ => RED() };
+                    ui.horizontal_wrapped(|ui| {
+                        chip(ui, &state, col);
+                        copyable(ui, line);
+                    });
+                }
+            }
             self.permissions_ui(ui, r);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Open / reconnect terminal").clicked() {
@@ -393,6 +436,9 @@ impl App {
                         });
                     }
                     ui.label(dim(format!("architecture impact: {} | report {}", b.architecture_impact, rep.id)));
+                    if ui.button(it(I_BOLT, "Challenge a claim of this report...")).on_hover_text("A fresh read-only session that sees only the claim and the evidence").clicked() {
+                        self.dialog = Some(Dialog::NewChallenge { task_id: rep.task_id.clone(), report_id: Some(rep.id.clone()), claim: String::new() });
+                    }
                 });
             }
             _ => {

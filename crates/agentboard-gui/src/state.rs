@@ -37,6 +37,9 @@ pub struct TaskData {
     pub decisions: Vec<Decision>,
     pub events: Vec<Event>,
     pub integration: Option<String>,
+    /// Messages sent to the runs of this task (all runs, oldest first) and notes such as Challenge answers.
+    pub messages: Vec<RunMessage>,
+    pub notes: Vec<TaskNote>,
 }
 
 pub fn load_summaries(b: &Board) -> AbResult<Vec<ProjectSummary>> {
@@ -79,7 +82,13 @@ pub fn load_task(b: &Board, id: &str) -> AbResult<TaskData> {
     }
     let runs = b.list_runs_for_task(id)?;
     let issues = if task.status == TaskStatus::Done { vec![] } else { b.evidence_issues(&task)? };
+    let mut messages = vec![];
+    for r in &runs {
+        messages.extend(b.list_run_messages(&r.id)?);
+    }
     Ok(TaskData {
+        messages,
+        notes: b.list_task_notes(id)?,
         report_state: overview::report_state(b, &task, &runs)?,
         reports: b.list_reports(id)?,
         decisions: b.list_decisions(&task.project_id, None)?.into_iter().filter(|d| d.task_id.as_deref() == Some(id)).collect(),
@@ -169,7 +178,7 @@ pub fn spawn_watcher(cfg: Config, ctx: eframe::egui::Context) {
                 }
                 if last_reconcile.elapsed() >= std::time::Duration::from_secs(5) {
                     last_reconcile = std::time::Instant::now();
-                    if board.list_runs(None, true).map(|r| !r.is_empty()).unwrap_or(false) {
+                    if board.list_runs(None, true).map(|r| !r.is_empty()).unwrap_or(false) || board.list_advisory(None, None).map(|a| a.iter().any(|x| x.status.is_active())).unwrap_or(false) {
                         if let Ok(ch) = board.reconcile() {
                             if !ch.is_empty() {
                                 wake = true;

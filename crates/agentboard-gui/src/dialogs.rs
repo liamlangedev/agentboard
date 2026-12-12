@@ -70,6 +70,40 @@ fn task_form(ui: &mut egui::Ui, f: &mut TaskForm, repos: &[Repository], creating
     }
 }
 
+fn dim_text(s: &str) -> RichText {
+    RichText::new(s).color(MUTED())
+}
+
+fn sanitize_text(s: &str) -> String {
+    agentboard_core::util::sanitize_display(s)
+}
+
+/// What an advisory session is, what it may touch and what the owner is told before confirming.
+fn advisory_summary(ui: &mut egui::Ui, p: &agentboard_core::advisory::AdvisoryPreview, intro: &str) {
+    ui.label(RichText::new(format!("Project {}", one_line(&p.project_name))).strong());
+    ui.label(intro);
+    ui.horizontal_wrapped(|ui| {
+        chip(ui, "isolated (cage)", GREEN());
+        chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
+        chip(ui, &format!("agent: {}", p.binary.as_ref().map(|b| b.version.clone()).unwrap_or_else(|| "omp".into())), GRAY());
+        chip(ui, &format!("model: {}", p.model.clone().unwrap_or_else(|| "none".into())), GRAY());
+        chip(ui, "no database, no hardware", GRAY());
+        if p.resume { chip(ui, "continues its session", BLUE()); }
+    });
+    ui.label(p.access.clone());
+    for w in &p.warnings {
+        ui.colored_label(AMBER(), w.to_string());
+    }
+    for b in &p.blockers {
+        ui.colored_label(RED(), b.to_string());
+    }
+    egui::CollapsingHeader::new(RichText::new("Every mount of the cage").color(MUTED())).id_salt("adv_mounts").show(ui, |ui| {
+        for m in &p.plan.mounts {
+            ui.label(RichText::new(format!("{}  {}{}  ({})", if m.writable { "rw" } else { "ro" }, m.inside, if m.credential { "  [CREDENTIALS]" } else { "" }, m.why)).small().monospace());
+        }
+    });
+}
+
 impl App {
     pub fn show_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.dialog.take() else { return };
@@ -94,6 +128,11 @@ impl App {
             Dialog::AddDep { .. } => "Add dependency",
             Dialog::MarkRun { .. } => "Mark run",
             Dialog::SubmitReport { .. } => "Submit a report",
+            Dialog::Orchestrator { .. } => "Open the orchestrator of this project",
+            Dialog::NewOrchestratedProject { .. } => "New project with the orchestrator",
+            Dialog::StartBatch { .. } => "Start several runs with one confirmation",
+            Dialog::NewChallenge { .. } => "Challenge a claim",
+            Dialog::ChallengePreview { .. } => "Start the Challenge session",
             Dialog::Confirm { .. } => "Review and confirm",
             Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => "Confirm action",
             Dialog::Diff { .. } => "Diff against base",
@@ -263,6 +302,66 @@ impl App {
                             *preview = self.board.start_preview(task_id, &opts).map_err(|e| e.to_string());
                         }
                     }
+                    Dialog::NewOrchestratedProject { name } => {
+                        ui.label("Name of the new project");
+                        ui.text_edit_singleline(name);
+                        ui.label(dim_text("Only the name is created. Its orchestrator then asks you about the project; nothing else is set up before you agree to it."));
+                        outcome = buttons(ui, "Create and open the orchestrator", !name.trim().is_empty());
+                    }
+                    Dialog::Orchestrator { project, preview, model } => {
+                        let mut refresh = false;
+                        match preview {
+                            Err(e) => {
+                                ui.colored_label(RED(), format!("Cannot prepare the orchestrator: {e}"));
+                                outcome = buttons(ui, "Open", false);
+                            }
+                            Ok(p) => {
+                                advisory_summary(ui, p, "The orchestrator is an omp session you talk to in a terminal window, one per project, resumable. It gets the current board state as its first message every time.");
+                                ui.horizontal(|ui| {
+                                    ui.label("Model (required unless set in the configuration)");
+                                    if ui.text_edit_singleline(model).changed() {
+                                        refresh = true;
+                                    }
+                                });
+                                outcome = buttons(ui, if p.resume { "Confirm and continue" } else { "Confirm and open" }, p.blockers.is_empty());
+                            }
+                        }
+                        if refresh {
+                            let m = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                            *preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, m.as_deref()).map_err(|e| e.to_string());
+                        }
+                    }
+                    Dialog::ChallengePreview { id, preview } => {
+                        if let Ok(a) = self.board.get_advisory(id) {
+                            ui.label(RichText::new("Claim").strong());
+                            copyable(ui, sanitize_text(&a.claim));
+                        }
+                        match preview {
+                            Err(e) => {
+                                ui.colored_label(RED(), format!("Cannot prepare the Challenge: {e}"));
+                                outcome = buttons(ui, "Start", false);
+                            }
+                            Ok(p) => {
+                                advisory_summary(ui, p, "A Challenge is a fresh session that sees only this claim and its evidence (never the author's transcript). It answers with the strongest counter-observation and the cheapest check; it decides nothing.");
+                                outcome = buttons(ui, "Confirm and start", p.blockers.is_empty());
+                            }
+                        }
+                    }
+                    Dialog::NewChallenge { claim, report_id, .. } => {
+                        ui.label(if report_id.is_some() { "The claim of this report that you dispute (as precisely as you can):" } else { "The claim of this task that you dispute (as precisely as you can):" });
+                        multiline(ui, "", claim, 5);
+                        ui.label(dim_text("Next you see what the Challenge session gets and confirm. It starts only then."));
+                        outcome = buttons(ui, "Continue", !claim.trim().is_empty());
+                    }
+                    Dialog::StartBatch { shown, open_terminals, requests } => {
+                        ui.label(format!("{} start requests, one combined preview. One confirmation starts all of them; each run gets its own cage and worktree.", requests.len()));
+                        for line in shown.iter() {
+                            let col = if line.starts_with("Overlap") || line.starts_with("Warning") { AMBER() } else { TEXT() };
+                            ui.label(RichText::new(line.clone()).color(col));
+                        }
+                        ui.checkbox(open_terminals, "Open a terminal window for each run");
+                        outcome = buttons(ui, &format!("Confirm and start {} runs", requests.len()), true);
+                    }
                     Dialog::Approve { note, ack, issues, integration, .. } => {
                         ui.label("You are about to mark this task as DONE. This is your decision; it does not merge or push anything.");
                         if let Some(i) = integration {
@@ -415,7 +514,7 @@ impl App {
                         && !matches!(&*action, Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. }) {
                         self.dialog = Some(*action);
                     }
-                } else if matches!(d, Dialog::StartRun { .. } | Dialog::Approve { .. }) {
+                } else if matches!(d, Dialog::StartRun { .. } | Dialog::Approve { .. } | Dialog::Orchestrator { .. } | Dialog::ChallengePreview { .. } | Dialog::StartBatch { .. }) {
                     // Approve: the ack checkbox rule is enforced by commit_dialog.
                     match self.confirm_shown_state(&d) {
                         Ok(c) => {
@@ -426,9 +525,27 @@ impl App {
                         Err(e) => {
                             self.fail(&e);
                             // Show the current state again instead of the stale one.
-                            if let Dialog::StartRun { task_id, opts, base, model, uncaged, open_terminal, preview, .. } = &mut d {
-                                let o = crate::app::start_opts(opts, base, model, *uncaged, *open_terminal);
-                                *preview = self.board.start_preview(task_id, &o).map_err(|e| e.to_string());
+                            match &mut d {
+                                Dialog::StartRun { task_id, opts, base, model, uncaged, open_terminal, preview, .. } => {
+                                    let o = crate::app::start_opts(opts, base, model, *uncaged, *open_terminal);
+                                    *preview = self.board.start_preview(task_id, &o).map_err(|e| e.to_string());
+                                }
+                                Dialog::Orchestrator { project, preview, model } => {
+                                    let m = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                                    *preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, m.as_deref()).map_err(|e| e.to_string());
+                                }
+                                Dialog::ChallengePreview { id, preview } => {
+                                    *preview = self.board.get_advisory(id).and_then(|a| {
+                                        let subject = agentboard_core::advisory::Subject { task_id: a.task_id.clone(), report_id: a.report_id.clone(), claim: a.claim.clone() };
+                                        self.board.advisory_preview(AdvisoryKind::Challenge, &a.project_id, Some(&subject), Some(id), None)
+                                    }).map_err(|e| e.to_string());
+                                }
+                                Dialog::StartBatch { requests, shown, .. } => {
+                                    if let Ok(p) = self.batch_preview(requests) {
+                                        *shown = p.summary();
+                                    }
+                                }
+                                _ => {}
                             }
                             self.dialog = Some(d);
                         }

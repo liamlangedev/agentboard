@@ -3,6 +3,7 @@ use crate::theme;
 use agentboard_core::board::{MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
 use agentboard_core::model::*;
 use agentboard_core::review::{Overlap, ReviewInfo};
+use agentboard_core::advisory::AdvisoryPreview;
 use agentboard_core::runs::{StartOpts, StartPreview};
 use agentboard_core::terminal::OpenOutcome;
 use agentboard_core::{AbError, AbResult, Board, Config};
@@ -73,6 +74,14 @@ pub enum Dialog {
     StopRun { run_id: String },
     CloseSession { run_id: String },
     RejectRequest { request_id: String },
+    /// Starting (or continuing) the orchestrator of a project: what it is and what it may touch.
+    Orchestrator { project: String, preview: Result<AdvisoryPreview, String>, model: String },
+    NewOrchestratedProject { name: String },
+    /// Several start requests, one combined preview, one confirmation. `shown` is what the owner reads.
+    StartBatch { requests: Vec<String>, shown: Vec<String>, open_terminals: bool },
+    /// A claim to challenge: of a report (when `report_id` is set) or of the task as a whole.
+    NewChallenge { task_id: String, report_id: Option<String>, claim: String },
+    ChallengePreview { id: String, preview: Result<AdvisoryPreview, String> },
     Confirm { preview: ConfirmationPreview, action: Box<Dialog> },
     EditProject { id: String, version: i64, name: String, desc: String, goal: String, arch: String },
     Diff { run_id: String },
@@ -111,6 +120,8 @@ pub struct App {
     pub proj_tab: u8,
     /// Page per lane in the half-width layout (blocks of 4 cards).
     pub lane_page: std::collections::HashMap<&'static str, usize>,
+    /// Start requests ticked in the Agents view for one combined confirmation.
+    pub batch_sel: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -134,6 +145,13 @@ pub enum Action {
     MoveTask { id: String, to: TaskStatus },
     ReorderTask { id: String, mv: QueueMove },
     OpenTerminal(String),
+    /// Open the orchestrator of a project: attach to the live session or show what starting it means.
+    OpenOrchestrator(String),
+    OpenAdvisoryTerminal(String),
+    /// Review the ticked start requests together.
+    PrepareBatch,
+    PrepareChallengeStart(String),
+    RejectChallenge(String),
     StopRun(String),
     CloseSession(String),
     PrepareStart { task_id: String, request: Option<String> },
@@ -226,6 +244,7 @@ impl App {
             attention_open: false,
             proj_tab: 0,
             lane_page: Default::default(),
+            batch_sel: Default::default(),
         };
         // After a GUI restart: compare stored runs with reality before showing anything.
         app.reconcile_now();
@@ -409,6 +428,17 @@ impl App {
         Ok(true)
     }
 
+    /// The confirmation preview of a combined start of the given start requests.
+    pub fn batch_preview(&self, requests: &[String]) -> AbResult<ConfirmationPreview> {
+        let mut items = vec![];
+        for id in requests {
+            let req = self.board.get_start_request(id)?;
+            let opts: StartOpts = serde_json::from_value(req.options).map_err(|e| AbError::Invalid(format!("invalid start request options: {e}")))?;
+            items.push(agentboard_core::runs::BatchItem { task_id: req.task_id, request_id: Some(id.clone()), opts });
+        }
+        self.board.confirmation_preview("run.start_batch", "batch", agentboard_core::runs::batch_details(&items))
+    }
+
     /// Start and completion dialogs already show everything the user needs, so their
     /// button is the confirmation. It only counts if the board still matches what is
     /// on screen; otherwise the dialog refreshes and the user looks again.
@@ -430,6 +460,37 @@ impl App {
                     return Err(AbError::Conflict("Evidence issues changed; reopen the approval and review them again".into()));
                 }
                 let p = self.board.confirmation_preview("task.approve_done", task_id, json!({"note": note, "acknowledge_open_issues": ack}))?;
+                Ok(Some(p.confirm_gui()))
+            }
+            Dialog::Orchestrator { project, preview, model } => {
+                let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
+                let now = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, model_opt.as_deref())?;
+                if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
+                    return Err(AbError::Conflict("What the orchestrator would get changed since it was shown; check it again and confirm".into()));
+                }
+                let p = self.board.confirmation_preview("orchestrator.open", project, json!({"model": model_opt}))?;
+                Ok(Some(p.confirm_gui()))
+            }
+            Dialog::ChallengePreview { id, preview } => {
+                let a = self.board.get_advisory(id)?;
+                let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
+                let subject = agentboard_core::advisory::Subject { task_id: a.task_id.clone(), report_id: a.report_id.clone(), claim: a.claim.clone() };
+                let now = self.board.advisory_preview(AdvisoryKind::Challenge, &a.project_id, Some(&subject), Some(id), None)?;
+                if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
+                    return Err(AbError::Conflict("What the Challenge would get changed since it was shown; check it again and confirm".into()));
+                }
+                let p = self.board.confirmation_preview("challenge.start", &a.project_id, Board::challenge_start_details(&a, None))?;
+                Ok(Some(p.confirm_gui()))
+            }
+            Dialog::StartBatch { requests, shown, .. } => {
+                let p = self.batch_preview(requests)?;
+                if &p.summary() != shown {
+                    return Err(AbError::Conflict("The combined preview changed since it was shown; check it again and confirm".into()));
+                }
+                if p.confirm_word() != "y" {
+                    return Err(AbError::Invalid("one of the runs is UNCAGED; start that one on its own, where you type UNCAGED".into()));
+                }
                 Ok(Some(p.confirm_gui()))
             }
             _ => Ok(None),
@@ -494,6 +555,51 @@ impl App {
                         OpenOutcome::Focused(d) => format!("Focused existing terminal ({d})"),
                         OpenOutcome::Opened(d) => format!("Opened terminal: {d}"),
                     });
+                }
+            }
+            Action::OpenOrchestrator(project) => {
+                let _ = self.board.reconcile_advisory();
+                match self.board.live_orchestrator(&project) {
+                    Ok(Some(live)) if agentboard_core::tmux::has_session(&self.cfg, &live.tmux_session) => {
+                        self.ok("The orchestrator of this project is already open: attaching to it.");
+                        self.apply(Action::OpenAdvisoryTerminal(live.id));
+                    }
+                    Ok(_) => {
+                        let preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, &project, None, None, None).map_err(|e| e.to_string());
+                        self.dialog = Some(Dialog::Orchestrator { project, preview, model: String::new() });
+                    }
+                    Err(e) => self.fail(&e),
+                }
+            }
+            Action::OpenAdvisoryTerminal(id) => {
+                let r = self.board.open_advisory_terminal(&id);
+                if let Some(o) = self.result(r) {
+                    self.ok(match o {
+                        OpenOutcome::Focused(d) => format!("Focused existing terminal ({d})"),
+                        OpenOutcome::Opened(d) => format!("Opened terminal: {d}"),
+                    });
+                }
+            }
+            Action::PrepareBatch => {
+                let requests: Vec<String> = self.batch_sel.iter().cloned().collect();
+                match self.batch_preview(&requests) {
+                    Ok(p) => self.dialog = Some(Dialog::StartBatch { requests, shown: p.summary(), open_terminals: true }),
+                    Err(e) => self.fail(&e),
+                }
+            }
+            Action::PrepareChallengeStart(id) => {
+                let r = self.board.get_advisory(&id).and_then(|a| {
+                    let subject = agentboard_core::advisory::Subject { task_id: a.task_id.clone(), report_id: a.report_id.clone(), claim: a.claim.clone() };
+                    self.board.advisory_preview(AdvisoryKind::Challenge, &a.project_id, Some(&subject), Some(&id), None)
+                });
+                let preview = r.map_err(|e| e.to_string());
+                self.dialog = Some(Dialog::ChallengePreview { id, preview });
+            }
+            Action::RejectChallenge(id) => {
+                let r = self.board.reject_challenge(&self.actor(), &id, "rejected in GUI");
+                if self.result(r).is_some() {
+                    self.ok("Challenge request rejected.");
+                    self.refresh();
                 }
             }
             Action::StopRun(run) => self.stage_action(Dialog::StopRun { run_id: run }),
@@ -675,6 +781,72 @@ impl App {
                         std::thread::sleep(Duration::from_millis(300));
                         self.apply(Action::OpenTerminal(rid));
                     }
+                    return true;
+                }
+            }
+            Dialog::Orchestrator { project, model, .. } => {
+                let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                let r = self.board.open_orchestrator(&actor, &project, model_opt.as_deref(), confirmation);
+                if let Some(o) = self.result(r) {
+                    self.ok(if o.attached { "Attached to the open orchestrator session." } else { "Orchestrator started; its first message is the current board state." });
+                    self.refresh();
+                    std::thread::sleep(Duration::from_millis(300));
+                    self.apply(Action::OpenAdvisoryTerminal(o.run.id));
+                    return true;
+                }
+            }
+            Dialog::NewOrchestratedProject { name } => {
+                let r = self.board.create_project(&actor, &name, "", "");
+                if let Some(p) = self.result(r) {
+                    self.open_project(&p.id);
+                    self.apply(Action::OpenOrchestrator(p.id));
+                    return true;
+                }
+            }
+            Dialog::StartBatch { requests, open_terminals, .. } => {
+                let items: AbResult<Vec<agentboard_core::runs::BatchItem>> = requests.iter().map(|id| {
+                    let req = self.board.get_start_request(id)?;
+                    let opts: StartOpts = serde_json::from_value(req.options).map_err(|e| AbError::Invalid(format!("invalid start request options: {e}")))?;
+                    Ok(agentboard_core::runs::BatchItem { task_id: req.task_id, request_id: Some(id.clone()), opts })
+                }).collect();
+                let Some(items) = self.result(items) else { return false };
+                let r = self.board.start_runs_batch(&actor, &items, confirmation);
+                if let Some(outcomes) = self.result(r) {
+                    let failed: Vec<String> = outcomes.iter().filter_map(|o| o.run.as_ref().err().map(|e| format!("{}: {e}", o.task_id))).collect();
+                    let started: Vec<String> = outcomes.iter().filter_map(|o| o.run.as_ref().ok().map(|r| r.id.clone())).collect();
+                    self.batch_sel.clear();
+                    if failed.is_empty() {
+                        self.ok(format!("Started {} runs with one confirmation.", started.len()));
+                    } else {
+                        self.toast = Some(Toast { text: format!("{} started, {} could not be launched and are marked failed:\n{}", started.len(), failed.len(), failed.join("\n")), error: true, since: Instant::now() });
+                    }
+                    self.refresh();
+                    if open_terminals {
+                        std::thread::sleep(Duration::from_millis(300));
+                        for id in started {
+                            let r = self.board.open_run_terminal(&id);
+                            let _ = r;
+                        }
+                    }
+                    return true;
+                }
+            }
+            Dialog::NewChallenge { task_id, report_id, claim } => {
+                let subject = report_id.clone().unwrap_or(task_id);
+                let r = self.board.create_challenge(&actor, None, &subject, &claim);
+                if let Some(c) = self.result(r) {
+                    self.refresh();
+                    self.apply(Action::PrepareChallengeStart(c.id));
+                    return true;
+                }
+            }
+            Dialog::ChallengePreview { id, .. } => {
+                let r = self.board.start_challenge(&actor, &id, None, confirmation);
+                if let Some(a) = self.result(r) {
+                    self.ok("Challenge started: a fresh session that sees only the claim and its evidence.");
+                    self.refresh();
+                    std::thread::sleep(Duration::from_millis(300));
+                    self.apply(Action::OpenAdvisoryTerminal(a.id));
                     return true;
                 }
             }

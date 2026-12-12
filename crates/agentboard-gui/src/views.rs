@@ -100,8 +100,14 @@ impl App {
         ui.horizontal(|ui| {
             page_header(ui, "Projects", "");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
+                if ghost(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
+                }
+                let b = primary(ui, &it(I_BOLT, "New project with orchestrator"));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("new_orchestrated_project"), b.rect));
+                if b.clicked() {
+                    self.dialog = Some(Dialog::NewOrchestratedProject { name: String::new() });
                 }
             });
         });
@@ -113,9 +119,12 @@ impl App {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No projects yet").size(22.0).color(CREAM()));
-                ui.label(RichText::new("Tell Hermes your idea. He plans it with you and sets up everything.").color(MUTED()));
+                ui.label(RichText::new("Tell the orchestrator your idea. It interviews you and plans the project with you, step by step.").color(MUTED()));
                 ui.add_space(6.0);
-                if primary(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
+                if primary(ui, &it(I_BOLT, "New project with orchestrator")).clicked() {
+                    self.dialog = Some(Dialog::NewOrchestratedProject { name: String::new() });
+                }
+                if ghost(ui, &it(I_BOLT, "New project with Hermes")).clicked() {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::NewProject));
                 }
             });
@@ -207,6 +216,12 @@ impl App {
                     self.dialog = Some(Dialog::NewTask { project: pd.project.id.clone(), f: TaskForm::default() });
                 }
                 self.project_menu(ui, &pd);
+                let b = ghost(ui, &it(I_BOLT, "Orchestrator")).on_hover_text("Talk to this project's orchestrator in a terminal (resumable; it gets the current board state)");
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("orchestrator_button"), b.rect));
+                if b.clicked() {
+                    self.acts.push(Action::OpenOrchestrator(pd.project.id.clone()));
+                }
             });
         });
         ui.add_space(5.0);
@@ -818,9 +833,32 @@ impl App {
         let runs = self.board.list_runs(None, false).unwrap_or_default();
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+            if reqs.len() > 1 {
+                ui.horizontal(|ui| {
+                    ui.label(dim("Tick several start requests to confirm them together (one combined preview, one confirmation)."));
+                    if !self.batch_sel.is_empty() {
+                        let b = primary(ui, &format!("Review & start {} together", self.batch_sel.len()));
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("batch_start_button"), b.rect));
+                        if b.clicked() {
+                            self.acts.push(Action::PrepareBatch);
+                        }
+                    }
+                });
+            }
+            self.batch_sel.retain(|id| reqs.iter().any(|r| &r.id == id));
             for r in &reqs {
                 let title = self.board.get_task(&r.task_id).map(|t| t.title).unwrap_or_default();
                 banner(ui, AMBER(), |ui| {
+                    if reqs.len() > 1 {
+                        let mut on = self.batch_sel.contains(&r.id);
+                        let c = ui.checkbox(&mut on, "");
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("batch_check", r.id.clone())), c.rect));
+                        if c.changed() {
+                            if on { self.batch_sel.insert(r.id.clone()); } else { self.batch_sel.remove(&r.id); }
+                        }
+                    }
                     ui.label(RichText::new(it(I_PLAY, "Start request")).color(AMBER()).strong());
                     ui.label(format!("{} wants to start \"{}\"", r.requested_by, clip(&one_line(&title), 50)));
                     if primary(ui, "Review & approve").clicked() {
@@ -830,6 +868,44 @@ impl App {
                         self.acts.push(Action::RejectRequest(r.id.clone()));
                     }
                 });
+            }
+            // orchestrator and Challenge sessions
+            let adv = self.board.list_advisory(None, None).unwrap_or_default();
+            for c in adv.iter().filter(|a| a.status == AdvisoryStatus::Requested) {
+                banner(ui, AMBER(), |ui| {
+                    ui.label(RichText::new(it(I_BOLT, "Challenge request")).color(AMBER()).strong());
+                    ui.label(format!("{} asks to challenge: \"{}\"", c.requested_by.clone().unwrap_or_default(), clip(&one_line(&c.claim), 70)));
+                    if primary(ui, "Review & start").clicked() {
+                        self.acts.push(Action::PrepareChallengeStart(c.id.clone()));
+                    }
+                    if link_btn(ui, "Reject").clicked() {
+                        self.acts.push(Action::RejectChallenge(c.id.clone()));
+                    }
+                });
+            }
+            let sessions: Vec<&AdvisoryRun> = adv.iter().filter(|a| !matches!(a.status, AdvisoryStatus::Requested | AdvisoryStatus::Rejected)).collect();
+            if !sessions.is_empty() {
+                caption(ui, &format!("Orchestrator and Challenge sessions  ({})", sessions.len()));
+                for a in sessions.iter().rev() {
+                    let proj = self.board.get_project(&a.project_id).map(|p| p.name).unwrap_or_default();
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            chip(ui, a.kind.as_str(), PURPLE());
+                            let col = if a.status.is_active() { GREEN() } else { MUTED() };
+                            ui.label(RichText::new(a.status.as_str().replace('_', " ")).color(col));
+                            ui.label(RichText::new(one_line(&proj)).color(CREAM()));
+                            copyable(ui, mono(&a.id));
+                            ui.label(dim(format!("started {}  |  last activity {}", a.started_at.as_deref().map(ago).unwrap_or_else(|| "-".into()), a.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()))));
+                            if a.status.is_active() && primary(ui, &it(I_TERM, "Terminal")).clicked() {
+                                self.acts.push(Action::OpenAdvisoryTerminal(a.id.clone()));
+                            }
+                        });
+                        if !a.claim.is_empty() {
+                            ui.label(dim(format!("claim: {}", clip(&one_line(&a.claim), 140))));
+                        }
+                    });
+                }
             }
             if runs.is_empty() {
                 ui.add_space(16.0);
