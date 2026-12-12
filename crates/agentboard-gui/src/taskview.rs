@@ -612,8 +612,10 @@ impl App {
                         chip(ui, txt, c);
                     }
                 });
+                self.test_facts_ui(ui, &info, t);
             }
         }
+        self.evidence_ui(ui, &info);
         if !info.run_reports.is_empty() {
             ui.label(RichText::new(format!("Reports of run {} in the order they arrived", bd.run_id.clone().unwrap_or_default())).strong());
             for rep in info.run_reports.clone().iter() {

@@ -126,6 +126,12 @@ pub struct App {
     pub batch_sel: std::collections::BTreeSet<String>,
     /// The change feed of the open project shows events after this one (`None`: the owner never looked before).
     pub feed_after: Option<i64>,
+    /// Recipe attempts of the open task (refreshed with the board), the ones whose case table is shown,
+    /// their loaded tables and the comparison the owner asked for.
+    pub attempts: Vec<agentboard_core::evidence::AttemptBrief>,
+    pub evidence_open: std::collections::BTreeSet<String>,
+    pub evidence_cache: HashMap<String, Result<agentboard_core::evidence::AttemptDetail, String>>,
+    pub compare: Option<agentboard_core::evidence::Comparison>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -177,6 +183,15 @@ pub enum Action {
     SelectFinal(Option<String>),
     /// Keep a proposal as an idea / dismiss it: plain owner actions, one click.
     ProposalDecision { report_id: String, index: usize, keep: bool },
+    /// Show or hide the case table of a recipe attempt.
+    ToggleAttempt(String),
+    /// Paired (or labelled exploratory) comparison of two attempts.
+    CompareAttempts(String, String),
+    CloseCompare,
+    /// The owner links a reported test to an attempt and sets the disposition (plain owner action).
+    LinkTest { report_id: String, index: usize, attempt_id: String, disposition: String },
+    UnlinkTest { report_id: String, index: usize },
+    SourceState(String, String),
 }
 
 fn kind_of(e: &AbError) -> &'static str {
@@ -260,6 +275,10 @@ impl App {
             lane_page: Default::default(),
             batch_sel: Default::default(),
             feed_after: None,
+            attempts: vec![],
+            evidence_open: Default::default(),
+            evidence_cache: HashMap::new(),
+            compare: None,
         };
         // After a GUI restart: compare stored runs with reality before showing anything.
         app.reconcile_now();
@@ -329,6 +348,11 @@ impl App {
                     self.load_error = Some(e.to_string());
                 }
             }
+            // recipe attempts change from the CLI while the board is open: read them with everything else
+            self.evidence_cache.clear();
+            self.attempts = self.board.attempt_briefs(&tid).unwrap_or_default();
+        } else {
+            self.attempts.clear();
         }
     }
 
@@ -721,6 +745,43 @@ impl App {
                     if self.result(r).is_some() {
                         self.ok("Proposal dismissed.");
                         self.refresh();
+                    }
+                }
+            }
+            Action::ToggleAttempt(id) => {
+                if !self.evidence_open.remove(&id) {
+                    self.evidence_open.insert(id);
+                }
+            }
+            Action::CompareAttempts(a, b) => {
+                let r = self.board.compare_attempts(&a, &b);
+                self.compare = self.result(r);
+            }
+            Action::CloseCompare => self.compare = None,
+            Action::LinkTest { report_id, index, attempt_id, disposition } => {
+                let r = self.board.link_test(&self.actor(), &report_id, index, &attempt_id, &disposition);
+                if self.result(r).is_some() {
+                    if let Some(t) = self.task_id.clone() {
+                        self.jobs.review_running = false;
+                        self.jobs.spawn_review(&self.cfg, t, self.review_final.clone(), self.ctx.clone());
+                    }
+                }
+            }
+            Action::UnlinkTest { report_id, index } => {
+                let r = self.board.unlink_test(&self.actor(), &report_id, index);
+                if self.result(r).is_some() {
+                    if let Some(t) = self.task_id.clone() {
+                        self.jobs.review_running = false;
+                        self.jobs.spawn_review(&self.cfg, t, self.review_final.clone(), self.ctx.clone());
+                    }
+                }
+            }
+            Action::SourceState(id, state) => {
+                let r = self.board.set_source_state(&self.actor(), &id, &state);
+                if self.result(r).is_some() {
+                    if let Some(t) = self.task_id.clone() {
+                        self.jobs.review_running = false;
+                        self.jobs.spawn_review(&self.cfg, t, self.review_final.clone(), self.ctx.clone());
                     }
                 }
             }

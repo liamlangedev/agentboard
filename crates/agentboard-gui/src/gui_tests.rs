@@ -636,3 +636,91 @@ fn the_board_shows_what_happened_since_the_owner_last_looked_and_looking_moves_t
     g.settle();
     assert!(g.app.pd.as_ref().unwrap().changes.is_empty());
 }
+
+// ------------------------------------------------------- step 5: evidence view
+
+fn recipe_fixture(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let to = dir.join("recipes").join(name);
+    copy(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../agentboard-core/tests/fixtures/recipes").join(name), &to);
+    to
+}
+
+#[test]
+fn the_evidence_view_shows_failing_cases_first_a_plot_and_labels_an_unpaired_comparison() {
+    let mut g = Gui::new();
+    g.height = 6000.0;
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Measure");
+    g.run_with_reports(&t, "r-aaaaaaaaa1", "2026-01-01T00:00:00.000Z", &[final_json("passed")]);
+    let work = g._dir.path().join("work-r-aaaaaaaaa1");
+    std::fs::create_dir_all(work.join("data")).unwrap();
+    std::fs::write(work.join("data/reference.csv"), "case,reference\nc1,1.0\nc2,2.0\nc3,3.0\nc4,4.0\nc5,5.0\nc6,6.0\n").unwrap();
+    std::fs::write(work.join("data/measured.csv"), "case,measured\nc1,1.1\nc2,2.2\nc3,3.0\nc4,6.0\nc5,5.3\nc6,6.0\n").unwrap();
+    g.other.conn.execute("UPDATE tasks SET status='review' WHERE id=?", [&t.id]).unwrap();
+    let toy = recipe_fixture(g._dir.path(), "toy");
+    let plot = recipe_fixture(g._dir.path(), "plot");
+    for r in [&toy, &plot] {
+        g.other.approve_recipe(&user(), r.to_str().unwrap()).unwrap();
+    }
+    let run = |recipe: &std::path::Path, params: &[(&str, &str)]| {
+        let params: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        g.other.run_recipe(&user(), recipe.to_str().unwrap(), "r-aaaaaaaaa1", &params).unwrap()
+    };
+    let a1 = run(&toy, &[]);
+    let a2 = run(&toy, &[]);
+    let a3 = run(&toy, &[("scale", "2")]);
+    let pl = run(&plot, &[]);
+    assert_eq!(a1.attempt.status, "complete");
+
+    g.app.open_task(&t.id);
+    g.wait_review(|r| r.attempts.len() == 4 && r.binding.final_id.is_some());
+    assert!(g.app.review.as_ref().unwrap().attempts.iter().all(|a| a.current), "all four measured the candidate under review");
+
+    // the case table of an attempt opens with one click and lists the failing case first
+    g.click_stored(egui::Id::new(("evidence_toggle", a1.attempt.id.clone())));
+    assert!(g.app.evidence_open.contains(&a1.attempt.id));
+    g.settle();
+    let rows: Vec<(String, String)> = g.ctx.data(|d| d.get_temp(egui::Id::new(("evidence_cases", a1.attempt.id.clone())))).expect("the case table was drawn");
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], ("c4".to_string(), "failed".to_string()), "failing and missing cases first: {rows:?}");
+    assert!(rows[1..].iter().all(|r| r.1 == "ok"));
+
+    // the plot of the plot recipe is decoded from the stored PNG and shown
+    g.app.apply(Action::ToggleAttempt(pl.attempt.id.clone()));
+    g.settle();
+    let sha = pl.cases[0].artifacts[0].sha256.clone();
+    match g.app.images.get(&format!("blob:{sha}")) {
+        Some(Ok(tex)) => assert!(tex.size()[0] > 0 && tex.size()[1] > 0),
+        other => panic!("the stored plot was not shown: {:?}", other.map(|r| r.as_ref().err())),
+    }
+
+    // different parameters: two separate tables labelled exploratory, naming the differing field
+    g.app.apply(Action::CompareAttempts(a1.attempt.id.clone(), a3.attempt.id.clone()));
+    g.settle();
+    let label: String = g.ctx.data(|d| d.get_temp(egui::Id::new("evidence_compare_label"))).expect("the comparison was drawn");
+    assert!(label.starts_with("exploratory, not paired") && label.contains("parameters (scale)"), "{label}");
+    assert!(g.app.compare.as_ref().unwrap().rows.is_empty(), "no paired rows without a pairing");
+    // identical conditions: a paired table
+    g.app.apply(Action::CompareAttempts(a1.attempt.id.clone(), a2.attempt.id.clone()));
+    g.settle();
+    let pairs: Vec<(String, String)> = g.ctx.data(|d| d.get_temp(egui::Id::new("evidence_pairs"))).expect("the paired table was drawn");
+    assert_eq!(pairs.len(), 6);
+    assert_eq!(pairs[0], ("c4".to_string(), "still failing".to_string()));
+    g.app.apply(Action::CloseCompare);
+
+    // the owner links the reported test to an attempt: independent result and disposition appear next to the claim
+    let rep = g.other.finals_of(&t.id).unwrap()[0].id.clone();
+    g.app.apply(Action::LinkTest { report_id: rep.clone(), index: 0, attempt_id: a1.attempt.id.clone(), disposition: "disputed".into() });
+    g.wait_review(|r| r.tests.first().and_then(|t| t.link.as_ref()).is_some_and(|l| l.disposition == "disputed" && l.attempt_id == a1.attempt.id));
+    g.settle();
+}

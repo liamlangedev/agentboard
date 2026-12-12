@@ -3,6 +3,7 @@
 
 mod app;
 mod dialogs;
+mod evidence_ui;
 #[cfg(test)]
 mod gui_tests;
 mod state;
