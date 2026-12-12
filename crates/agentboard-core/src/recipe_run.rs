@@ -47,6 +47,16 @@ pub struct RecipeInfo {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct PinRow {
+    pub name: String,
+    pub version: String,
+    pub digest: String,
+    pub path: String,
+    pub approved_at: String,
+    pub approved_by: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct ParamInfo {
     pub name: String,
     pub ptype: String,
@@ -160,9 +170,9 @@ impl Board {
         info_of(self, &l)
     }
 
-    pub fn list_recipe_pins(&self) -> AbResult<Vec<(String, String, String, String, String)>> {
-        let mut st = self.conn.prepare("SELECT name,version,digest,path,approved_at FROM recipe_pins ORDER BY approved_at DESC, rowid DESC")?;
-        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<Vec<_>, _>>()?;
+    pub fn list_recipe_pins(&self) -> AbResult<Vec<PinRow>> {
+        let mut st = self.conn.prepare("SELECT name,version,digest,path,approved_at,approved_by FROM recipe_pins ORDER BY approved_at DESC, rowid DESC")?;
+        let v = st.query_map([], |r| Ok(PinRow { name: r.get(0)?, version: r.get(1)?, digest: r.get(2)?, path: r.get(3)?, approved_at: r.get(4)?, approved_by: r.get(5)? }))?.collect::<Result<Vec<_>, _>>()?;
         Ok(v)
     }
 

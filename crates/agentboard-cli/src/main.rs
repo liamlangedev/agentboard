@@ -67,6 +67,12 @@ enum Cmd {
     },
     /// Mark what agents created or changed as seen (all projects, or one).
     Seen { project: Option<String> },
+    /// Offline recipes: pinned, versioned measurements recomputed in a cage with no model, no network.
+    #[command(subcommand)]
+    Recipe(RecipeCmd),
+    /// Source claims on a task: the claim, where it comes from, what is known about it.
+    #[command(subcommand)]
+    Source(SourceCmd),
     /// Agent runs (Pi or omp in tmux).
     #[command(subcommand)]
     Run(RunCmd),
@@ -144,6 +150,88 @@ enum Cmd {
     /// Internal: runs inside the tmux session of an orchestrator or Challenge session.
     #[command(hide = true)]
     AdvisoryRunner { id: String },
+}
+
+#[derive(Args, Clone)]
+struct RecipeRunArgs {
+    /// A recipe directory, or the name of a recipe below <data dir>/recipes.
+    recipe: String,
+    /// What to run on: a run id (its work now), a candidate id (c-...) or a candidate digest (12+ hex).
+    #[arg(long)]
+    candidate: String,
+    /// Parameter value `name=value` (repeatable); the rest take the recipe's defaults.
+    #[arg(long = "param", value_parser = parse_kv)]
+    params: Vec<(String, String)>,
+}
+
+fn parse_kv(s: &str) -> Result<(String, String), String> {
+    s.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| "expected name=value".to_string())
+}
+
+#[derive(Subcommand)]
+enum RecipeCmd {
+    /// Name, version, entry command, sha256 of the files and whether the owner pinned exactly these files.
+    Show { recipe: String },
+    /// Pin the recipe as it is now (owner only). Prints what is pinned first; no prompt. Any later change of any
+    /// file makes the recipe untrusted again.
+    Approve { recipe: String },
+    /// Recipes the owner pinned.
+    List,
+    /// What a run would do (recipe, digest, candidate, inputs, parameters, limits, case count). Starts nothing.
+    Preview(RecipeRunArgs),
+    /// Run it offline in a fresh cage (owner only): preview, then the run, then the attempt as stored.
+    Run(RecipeRunArgs),
+    /// Attempts on a task, oldest first.
+    Attempts { task: String },
+    /// One attempt with its case table (missing, invalid and failing cases first).
+    Attempt { id: String },
+    /// Paired table of two attempts, only when recipe version, inputs digest, parameters and case inventory
+    /// match; otherwise two tables labelled exploratory.
+    Compare { a: String, b: String },
+    /// Link entry <n> (from 0) of a final report's tests to a recipe attempt (owner only; recorded).
+    Link {
+        report: String,
+        index: usize,
+        attempt: String,
+        /// open | accepted | disputed
+        #[arg(long, default_value = "open")]
+        disposition: String,
+    },
+    Unlink { report: String, index: usize },
+    /// Write a stored artifact (by sha256) to a file.
+    Artifact { sha256: String, to: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum SourceCmd {
+    /// Attach a source claim to a task (the owner or an agent may; it starts as not_checked).
+    Add {
+        task: String,
+        claim: String,
+        /// paper, standard, datasheet, web page, dataset, ...
+        #[arg(long = "type")]
+        source_type: String,
+        /// URL or DOI
+        #[arg(long, default_value = "")]
+        url: String,
+        /// Document revision or date.
+        #[arg(long, default_value = "")]
+        revision: String,
+        /// Page, table or section.
+        #[arg(long, default_value = "")]
+        at: String,
+        /// A short supporting passage, quoted.
+        #[arg(long, default_value = "")]
+        passage: String,
+        /// Test conditions the source states.
+        #[arg(long, default_value = "")]
+        conditions: String,
+        #[arg(long, default_value = "")]
+        conflicting: String,
+    },
+    List { task: String },
+    /// Set what is known (owner only): not_checked | reachable | supported | contradicted.
+    State { id: String, state: String },
 }
 
 #[derive(Subcommand)]
@@ -697,6 +785,8 @@ fn real_main(cli: Cli) -> AbResult<()> {
             emit(&ctx, json!({"marked": n}), || format!("marked {n} item(s) as seen\n"));
             Ok(())
         }
+        Cmd::Recipe(c) => recipe(&ctx, c),
+        Cmd::Source(c) => source(&ctx, c),
         Cmd::Run(c) => run(&ctx, c),
         Cmd::Review(c) => review_cmd(&ctx, c),
         Cmd::Hermes { project, task, print_prompt } => {
@@ -979,6 +1069,100 @@ fn report(ctx: &Ctx, c: ReportCmd) -> AbResult<()> {
     Ok(())
 }
 
+
+fn recipe(ctx: &Ctx, c: RecipeCmd) -> AbResult<()> {
+    use agentboard_core::evidence::{render_attempt, render_comparison};
+    let b = &ctx.board;
+    match c {
+        RecipeCmd::Show { recipe } => {
+            let i = b.recipe_info(&recipe)?;
+            emit(ctx, serde_json::to_value(&i)?, || render::recipe_info(&i));
+        }
+        RecipeCmd::Approve { recipe } => {
+            ensure_user(ctx, "approving a recipe")?;
+            let before = b.recipe_info(&recipe)?;
+            if !ctx.json {
+                print!("approving what is on disk now:\n{}", render::recipe_info(&before));
+            }
+            let i = b.approve_recipe(&ctx.actor, &recipe)?;
+            emit(ctx, serde_json::to_value(&i)?, || format!("pinned {} {} ({})\n", i.name, i.version, i.digest));
+        }
+        RecipeCmd::List => {
+            let v = b.list_recipe_pins()?;
+            emit(ctx, serde_json::to_value(&v)?, || if v.is_empty() { "no pinned recipes\n".into() } else { v.iter().map(|p| format!("{} {}  {}  {}  pinned {} by {}\n", p.name, p.version, p.digest, p.path, p.approved_at, p.approved_by)).collect() });
+        }
+        RecipeCmd::Preview(a) => {
+            let p = b.recipe_preview(&a.recipe, &a.candidate, &a.params)?;
+            emit(ctx, serde_json::to_value(&p)?, || render::recipe_preview(&p));
+        }
+        RecipeCmd::Run(a) => {
+            ensure_user(ctx, "running a recipe")?;
+            let p = b.recipe_preview(&a.recipe, &a.candidate, &a.params)?;
+            if !ctx.json {
+                print!("{}", render::recipe_preview(&p));
+            }
+            let d = b.run_recipe(&ctx.actor, &a.recipe, &a.candidate, &a.params)?;
+            emit(ctx, serde_json::to_value(&d)?, || format!("\n{}", render_attempt(&d)));
+        }
+        RecipeCmd::Attempts { task } => {
+            let v = b.attempt_briefs(&task)?;
+            emit(ctx, serde_json::to_value(&v)?, || {
+                if v.is_empty() {
+                    return "no recipe attempts on this task\n".into();
+                }
+                v.iter().map(|a| format!("{} {} {} {}{}  {}  candidate {}  {}\n", a.id, a.recipe_name, a.recipe_version, a.status, if a.reason.is_empty() { String::new() } else { format!(" ({})", agentboard_core::util::clip(&agentboard_core::util::one_line(&a.reason), 100)) }, a.counts.line(), &a.candidate_digest[..12], agentboard_core::util::ago(&a.started_at))).collect()
+            });
+        }
+        RecipeCmd::Attempt { id } => {
+            let d = b.attempt_detail(&id)?;
+            emit(ctx, serde_json::to_value(&d)?, || {
+                let mut s = render_attempt(&d);
+                if !d.attempt.log.is_empty() {
+                    s.push_str(&format!("\n{}", d.attempt.log));
+                }
+                s
+            });
+        }
+        RecipeCmd::Compare { a, b: other } => {
+            let c = b.compare_attempts(&a, &other)?;
+            emit(ctx, serde_json::to_value(&c)?, || render_comparison(&c));
+        }
+        RecipeCmd::Link { report, index, attempt, disposition } => {
+            let l = b.link_test(&ctx.actor, &report, index, &attempt, &disposition)?;
+            emit(ctx, serde_json::to_value(&l)?, || format!("test {index} of {report} linked to {attempt} ({})\n", l.disposition));
+        }
+        RecipeCmd::Unlink { report, index } => {
+            b.unlink_test(&ctx.actor, &report, index)?;
+            emit(ctx, json!({"report": report, "index": index, "linked": false}), || format!("link of test {index} of {report} removed\n"));
+        }
+        RecipeCmd::Artifact { sha256, to } => {
+            let data = b.read_blob(&sha256, 64 * 1024 * 1024)?;
+            std::fs::write(&to, &data)?;
+            emit(ctx, json!({"bytes": data.len(), "to": to}), || format!("wrote {} bytes to {}\n", data.len(), to.display()));
+        }
+    }
+    Ok(())
+}
+
+fn source(ctx: &Ctx, c: SourceCmd) -> AbResult<()> {
+    let b = &ctx.board;
+    match c {
+        SourceCmd::Add { task, claim, source_type, url, revision, at, passage, conditions, conflicting } => {
+            let n = agentboard_core::sources::NewSource { claim, source_type, locator: url, revision, location: at, passage, conditions, conflicting };
+            let x = b.add_source_claim(&ctx.actor, &task, &n)?;
+            emit(ctx, serde_json::to_value(&x)?, || format!("source claim {} added (not_checked)\n", x.id));
+        }
+        SourceCmd::List { task } => {
+            let v = b.list_source_claims(&task)?;
+            emit(ctx, serde_json::to_value(&v)?, || if v.is_empty() { "no source claims on this task\n".into() } else { render::sources(&v) });
+        }
+        SourceCmd::State { id, state } => {
+            let x = b.set_source_state(&ctx.actor, &id, &state)?;
+            emit(ctx, serde_json::to_value(&x)?, || format!("source claim {id}: {}\n", x.state));
+        }
+    }
+    Ok(())
+}
 
 fn proposal(ctx: &Ctx, c: ProposalCmd) -> AbResult<()> {
     let b = &ctx.board;

@@ -66,6 +66,8 @@ pub struct ReviewInfo {
     /// Recipe attempts on this task (independent recomputations), oldest first. `current` marks the ones
     /// that measured the candidate this review is bound to.
     pub attempts: Vec<AttemptRef>,
+    /// Source claims attached to the task.
+    pub sources: Vec<crate::sources::SourceClaim>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -355,6 +357,7 @@ pub fn review_info_for(board: &Board, task_id: &str, selected_final: Option<&str
         proposals: board.list_proposals(None, Some(task_id), None, true)?,
         notes: board.list_task_notes(task_id)?,
         attempts,
+        sources: board.list_source_claims(task_id)?,
         binding,
     })
 }

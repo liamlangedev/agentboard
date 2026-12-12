@@ -335,8 +335,30 @@ pub fn review(i: &ReviewInfo) -> String {
                 (Some(e), None) => format!(" evidence {} (not checked)", one_line(e)),
                 (None, _) => String::new(),
             };
-            s.push_str(&format!("  [{}] {}{ev}\n", t.result, clip(&one_line(&t.command_or_description), 120)));
+            s.push_str(&format!("  #{} reported [{}] {}{ev}\n", t.index, t.result, clip(&one_line(&t.command_or_description), 120)));
+            match &t.link {
+                Some(l) => {
+                    let a = i.attempts.iter().find(|a| a.brief.id == l.attempt_id);
+                    let indep = match a {
+                        Some(a) => format!("{} attempt {} {} ({}){}", a.brief.recipe_name, a.brief.id, a.brief.status, a.brief.counts.line(), if a.current { "" } else { "; measured an OLDER state of the work" }),
+                        None => format!("attempt {}", l.attempt_id),
+                    };
+                    s.push_str(&format!("      independent result: {indep}\n      owner disposition: {} (linked by {} {})\n", l.disposition, l.linked_by, ago(&l.linked_at)));
+                }
+                None => s.push_str("      independent result: none linked (agentboard recipe link <report> <n> <attempt>)\n"),
+            }
         }
+    }
+    if !i.attempts.is_empty() {
+        s.push_str("\nRecipe attempts (independent recomputations, no model):\n");
+        for a in &i.attempts {
+            let b = &a.brief;
+            s.push_str(&format!("  {} {} {} {}{}  {}  candidate {}{}\n", b.id, b.recipe_name, b.recipe_version, b.status, if b.reason.is_empty() { String::new() } else { format!(" ({})", clip(&one_line(&b.reason), 100)) }, b.counts.line(), &b.candidate_digest[..12], if a.current { "" } else { "  [older state of the work]" }));
+        }
+    }
+    if !i.sources.is_empty() {
+        s.push_str("\nSource claims:\n");
+        s.push_str(&sources(&i.sources));
     }
     s.push_str("\nEvidence issues:\n");
     if i.evidence_issues.is_empty() {
@@ -420,4 +442,53 @@ pub fn advisory(v: &[AdvisoryRun]) -> String {
         return "none\n".into();
     }
     v.iter().map(|a| format!("{}  {:<12} {:<17} project {}{}  {}{}\n", a.id, a.kind.as_str(), a.status.as_str(), a.project_id, a.task_id.as_ref().map(|t| format!(" task {t}")).unwrap_or_default(), ago(&a.created_at), if a.claim.is_empty() { String::new() } else { format!("  claim: {}", clip(&one_line(&a.claim), 80)) })).collect()
+}
+
+pub fn sources(v: &[agentboard_core::sources::SourceClaim]) -> String {
+    let mut s = String::new();
+    for x in v {
+        s.push_str(&format!("  {} [{}] {} (by {}{})\n", x.id, x.state, clip(&one_line(&x.claim), 160), x.created_by, x.state_by.as_ref().map(|b| format!("; state set by {b}")).unwrap_or_default()));
+        for (label, val) in [("source", &x.source_type), ("url/doi", &x.locator), ("revision/date", &x.revision), ("page/table", &x.location), ("passage", &x.passage), ("conditions", &x.conditions), ("conflicting evidence", &x.conflicting)] {
+            if !val.is_empty() {
+                s.push_str(&format!("      {label}: {}\n", clip(&one_line(val), 300)));
+            }
+        }
+    }
+    s
+}
+
+pub fn recipe_info(i: &agentboard_core::recipe_run::RecipeInfo) -> String {
+    let mut s = format!("recipe {} version {}\n  directory {}\n  entry (no shell): {}\n  sha256 of the files: {}  ({} files)\n", i.name, i.version, i.path, i.entry.join(" "), i.digest, i.files);
+    s.push_str(&format!("  cases expected: {}\n  limits: {}\n", i.cases, i.limits.line()));
+    for p in &i.params {
+        s.push_str(&format!("  parameter {} ({}{}{}{}) default {}\n", p.name, p.ptype, if p.unit.is_empty() { String::new() } else { format!(", unit {}", p.unit) }, p.min.map(|m| format!(", min {m}")).unwrap_or_default(), p.max.map(|m| format!(", max {m}")).unwrap_or_default(), p.default));
+    }
+    if !i.inputs.is_empty() {
+        s.push_str(&format!("  inputs (relative to the candidate): {}\n", i.inputs.join(", ")));
+    }
+    s.push_str(&match (&i.approved_by, &i.approved_at) {
+        (Some(by), Some(at)) => format!("  TRUSTED: pinned by {by} {}\n", ago(at)),
+        _ => "  UNTRUSTED: these exact files were never approved (agentboard recipe approve)\n".into(),
+    });
+    s
+}
+
+pub fn recipe_preview(p: &agentboard_core::recipe_run::RecipePreview) -> String {
+    let mut s = recipe_info(&p.recipe);
+    let c = &p.candidate;
+    s.push_str(&format!("candidate {} ({}) digest {}\n  run {} task {}\n  folder {}{}\n", c.id, c.kind, c.digest, c.run_id, c.task_id, c.root, c.branch.as_ref().map(|b| format!("  branch {b}")).unwrap_or_default()));
+    s.push_str(&format!("parameters: {}\n", serde_json::to_string(&p.params).unwrap_or_default()));
+    s.push_str(&format!("inputs: {} file(s), digest {}\n", p.inputs.len(), p.inputs_digest));
+    for f in &p.inputs {
+        s.push_str(&format!("  {}  {} bytes  {}\n", f.path, f.size, &f.sha256[..16]));
+    }
+    s.push_str(&format!("cases: {} expected (inventory digest {})\nlimits: {}\n", p.cases, &p.inventory_digest[..16], p.limits.line()));
+    s.push_str(&format!("cage: network {}, devices {}, credentials {}, board database {}, agent program {}\n", p.cage.network, p.cage.devices, p.cage.credentials, p.cage.database, p.cage.agent));
+    for w in &p.warnings {
+        s.push_str(&format!("warning: {w}\n"));
+    }
+    for b in &p.blockers {
+        s.push_str(&format!("BLOCKED: {b}\n"));
+    }
+    s
 }

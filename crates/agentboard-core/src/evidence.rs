@@ -275,7 +275,14 @@ fn recipe_clip(s: &str) -> String {
 }
 
 /// Judge one parsed row of the results file. `Err` makes the case `invalid`.
-fn judge_row(def: &RecipeDef, v: &serde_json::Value, out: &Path) -> Result<(String, BTreeMap<String, CaseValue>, Vec<ArtifactDraft>, String), String> {
+struct Judged {
+    status: String,
+    values: BTreeMap<String, CaseValue>,
+    drafts: Vec<ArtifactDraft>,
+    note: String,
+}
+
+fn judge_row(def: &RecipeDef, v: &serde_json::Value, out: &Path) -> Result<Judged, String> {
     let status = match v.get("status").and_then(|s| s.as_str()) {
         Some("ok") => "ok",
         Some("failed") => "failed",
@@ -331,7 +338,7 @@ fn judge_row(def: &RecipeDef, v: &serde_json::Value, out: &Path) -> Result<(Stri
         Some(serde_json::Value::String(s)) => crate::util::clip(&crate::util::one_line(s), MAX_NOTE),
         Some(_) => return Err("note must be text".into()),
     };
-    Ok((status.to_string(), values, drafts, note))
+    Ok(Judged { status: status.to_string(), values, drafts, note })
 }
 
 /// Validate the text of `results.jsonl` against the recipe's contract and the expected inventory.
@@ -371,7 +378,7 @@ pub fn validate_results(def: &RecipeDef, inventory: &[String], text: &str, out: 
         match seen.get(id).map(|v| v.as_slice()) {
             None | Some([]) => rows.push(blank("missing", "no row for this case".into())),
             Some([(_, v)]) => match judge_row(def, v, out) {
-                Ok((status, values, drafts, note)) => rows.push(RowDraft { row: CaseRow { case_id: id.clone(), status, values, artifacts: drafts.iter().map(|d| d.art.clone()).collect(), note }, drafts }),
+                Ok(j) => rows.push(RowDraft { row: CaseRow { case_id: id.clone(), status: j.status, values: j.values, artifacts: j.drafts.iter().map(|d| d.art.clone()).collect(), note: j.note }, drafts: j.drafts }),
                 Err(why) => rows.push(blank("invalid", why)),
             },
             Some(many) => rows.push(blank("duplicate", format!("{} rows for this case (lines {}); none of them counts", many.len(), many.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>().join(", ")))),
@@ -384,7 +391,7 @@ pub fn validate_results(def: &RecipeDef, inventory: &[String], text: &str, out: 
 
 fn row_attempt(r: &Row) -> rusqlite::Result<Attempt> {
     let js = |c: &str| -> rusqlite::Result<serde_json::Value> { Ok(serde_json::from_str(&r.get::<_, String>(c)?).unwrap_or(serde_json::Value::Null)) };
-    let from = |c: &str| -> rusqlite::Result<_> { Ok(js(c)?) };
+    let from = js;
     let mut a = Attempt {
         id: r.get("id")?,
         project_id: r.get("project_id")?,

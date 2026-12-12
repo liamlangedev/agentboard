@@ -34,6 +34,7 @@ pub mod review;
 pub mod runner;
 pub mod runs;
 pub mod sha256;
+pub mod sources;
 pub mod terminal;
 pub mod tmux;
 pub mod util;
