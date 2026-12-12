@@ -49,6 +49,7 @@ pub fn export_json(board: &Board, project_id: &str) -> AbResult<Value> {
                     "worktree": r.worktree_path.as_deref().map(path_ref),
                     "workdir": path_ref(&r.workdir),
                     "artifacts": list_artifacts(&board.cfg.run_dir(&r.id).join("artifacts")),
+                    "messages_from_the_orchestrator": board.list_run_messages(&r.id).unwrap_or_default(),
                 })
             })
             .collect();
@@ -56,6 +57,7 @@ pub fn export_json(board: &Board, project_id: &str) -> AbResult<Value> {
         let mut tv = serde_json::to_value(t)?;
         tv["runs"] = json!(run_vals);
         tv["reports"] = serde_json::to_value(&reports)?;
+        tv["notes"] = serde_json::to_value(board.list_task_notes(&t.id)?)?;
         tv["history"] = serde_json::to_value(events.into_iter().rev().collect::<Vec<_>>())?;
         tv["evidence_issues"] = json!(if t.status == TaskStatus::Done { vec![] } else { board.evidence_issues(t)? });
         task_vals.push(tv);
@@ -70,6 +72,7 @@ pub fn export_json(board: &Board, project_id: &str) -> AbResult<Value> {
         "repositories": repos.iter().map(|r| json!({"id": r.id, "label": r.label, "default_base": r.default_base, "location": path_ref(&r.path)})).collect::<Vec<_>>(),
         "work_folders": folders.iter().map(|f| json!({"label": f.label, "location": path_ref(&f.path)})).collect::<Vec<_>>(),
         "decisions": board.list_decisions(project_id, None)?,
+        "advisory_sessions": board.list_advisory(Some(project_id), None)?.iter().map(|a| json!({"id": a.id, "kind": a.kind, "status": a.status, "task_id": a.task_id, "report_id": a.report_id, "claim": a.claim, "requested_by": a.requested_by, "model": a.model, "created_at": a.created_at, "ended_at": a.ended_at})).collect::<Vec<_>>(),
         "tasks": task_vals,
         "project_history": board.list_events(Some(project_id), None, None, 10_000, 0)?.into_iter().rev().collect::<Vec<_>>(),
     }))

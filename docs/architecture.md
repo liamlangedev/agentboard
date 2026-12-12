@@ -8,33 +8,36 @@
                      SQLite (WAL)  │   │   └─ git (argv, hooks/fsmonitor disabled on host calls)
                                    │   └───── tmux -L agentboard  ──►  agentboard runner <run>
                                    │                                     └─ bwrap … pi | omp (interactive TUI)
-                                   └───────── run dir: input/ output/ artifacts/ sessions/
-                                              + pi-agent/ (Pi) or omp-agent/ omp-logs/ credentials/ (omp)
+                                   ├───────── run dir: input/ output/ artifacts/ sessions/
+                                   │            + pi-agent/ (Pi) or omp-agent/ omp-logs/ credentials/ (omp)
+                                   └───────── orchestrators/<project>/ and challenges/<o-id>/ (advisory omp sessions)
+                                                 bridge socket served by the session's runner (orchestrator only)
 ```
 
 ## Crates
 
 | crate | role |
 |---|---|
-| `agentboard-core` | data model, SQLite schema + migrations, transition rules, approvals, runs (start/reconcile/stop), cage plan + preflight, devices, omp harness (binary identity, pinned settings, login hand-over), report ingest, git, tmux, terminal, review, overview, export, doctor |
+| `agentboard-core` | advisory sessions (orchestrator, Challenge), the board bridge, messages to workers, combined starts, data model, SQLite schema + migrations, transition rules, approvals, runs (start/reconcile/stop), cage plan + preflight, devices, omp harness (binary identity, pinned settings, login hand-over), report ingest, git, tmux, terminal, review, overview, export, doctor |
 | `agentboard-cli` | binary `agentboard`: human text + `--json`, stable exit codes; hidden `runner` subcommand executed inside tmux |
 | `agentboard-gui` | binary `agentboard-gui`: projects, board, task, agents, settings views |
 | `pi-extension/agentboard.ts` | Pi extension loaded only in AgentBoard runs (`pi -ne -e …`): `agentboard_report` tool + lifecycle signals |
 | `pi-extension/agentboard-omp.ts` | the same contract for omp (`omp -e … --no-extensions`); omp's events are mapped, main agent only |
+| `pi-extension/agentboard-advisor.ts` | omp extension of the advisory roles: lifecycle signals, the `board_*` tools (client of the bridge socket) or `challenge_answer` |
 | `hermes-skill/agentboard` | behaviour rules for Hermes (not a security mechanism) |
 
 The GUI and the CLI never implement rules themselves; both call `Board` methods. The GUI acts as actor `user@gui`; the CLI's actor is `user` in an interactive terminal, `script` otherwise, or whatever `--actor`/`AGENTBOARD_ACTOR` declares (`hermes`).
 
 ## Data model (SQLite)
 
-`projects`, `repositories` (registered git repos), `work_folders`, `decisions` (open/decided/superseded), `tasks` (+ `task_deps`), `runs`, `reports`, `start_requests`, `events` (audit log of every mutation and every technical event). Schema version in `PRAGMA user_version`; migrations are append-only. A newer schema than the binary knows is refused.
+`projects`, `repositories` (registered git repos), `work_folders`, `decisions` (open/decided/superseded), `tasks` (+ `task_deps`), `runs`, `reports`, `start_requests`, `run_messages` (messages to running workers), `advisory_runs` (orchestrator and Challenge sessions), `task_notes` (Challenge answers), `events` (audit log of every mutation and every technical event). Schema version in `PRAGMA user_version`; migrations are append-only. A newer schema than the binary knows is refused.
 
 Concurrency: WAL, `busy_timeout` 10 s, writes in `BEGIN IMMEDIATE` transactions, optimistic `version` checks for edits, conditional updates (`… WHERE status = old`) for transitions, and a partial unique index guaranteeing **at most one possibly-live run per task** (`starting`, `running`, `waiting_for_user`, `unknown`).
 
 ## Status model
 
 Task status (business): `backlog → ready → in_progress → review → done`, plus `blocked`.
-Standard transitions: backlog→ready, ready→in_progress, in_progress→review, in_progress→blocked, blocked→ready|in_progress, review→in_progress, review→done.
+Standard transitions: backlog→ready, ready→backlog (an idea again; nothing was started), ready→in_progress, in_progress→review, in_progress→blocked, blocked→ready|in_progress, review→in_progress, review→done.
 
 - `→ review` requires a valid structured **final report** (agent or user). Missing evidence is listed.
 - `→ done` only through `approve_done`: human actor, task in review, no active run, every open evidence issue explicitly acknowledged (recorded in the history), integration state noted (never implied).
@@ -89,6 +92,28 @@ The harness is chosen per run (`run start --harness omp`, the Agent selector of 
 `[cage] devices = "all"` (default) binds every hardware node of fixed classes that exists when the start is previewed into the cage with `--dev-bind`: `ttyUSB*`, `ttyACM*`, `ttyS*`, `ttyAMA*`, `rfcomm*`, `/dev/serial`, `/dev/bus/usb`, `hidraw*`, `i2c-*`, `spidev*`, `gpiochip*`, `video*`, `media*`, `v4l-subdev*`, `/dev/v4l`, `/dev/snd`. Never passed: block devices, `/dev/input`, `/dev/dri`, `/dev/fb*`, `uinput`/`uhid`, `mem`/`kmsg`, TPM, MTD flash, and the host's `/dev/pts` and `/dev/shm` (the cage keeps its own). The list is stored with the run, shown in the preview (`devices: all hardware: serial 32 (0 usable by your user now), …`) and checked by the preflight probe, which treats `/dev` as deny-by-default. `"none"` hides all of it. Group membership is not changed by AgentBoard.
 
 System Matplotlib looks for `/etc/matplotlibrc`, which the cage does not have. Every caged run gets `MATPLOTLIBRC=/agentboard/in` (a run-local file with `backend: Agg`), `MPLBACKEND=Agg` and `MPLCONFIGDIR=/tmp/matplotlib`, so `savefig` works without setup.
+
+## Orchestrator, messages and Challenge (step 3)
+
+**Orchestrator.** One omp agent per project, opened from the board (`orchestrator open`, GUI button "Orchestrator"); an interactive session in tmux, like a worker, in an advisory cage (see `security.md`). `advisory_runs` records every process incarnation (`o-...`); the omp session itself lives in `<data>/orchestrators/<project>/sessions/` and is continued with `--continue` at the next open, so omp compacts its own history. At every open the runner's first message is the current board state (`boardstate.rs`: project, repositories and folders, decisions, start requests, every task in full, runs, messages, the latest report per task, Challenge answers; nothing capped), and a short system prompt gives the role. A second open attaches to the live session (a unique index allows one live orchestrator per project). The same idle/detach rule applies: closing the terminal of an idle session ends it, a working one keeps running.
+
+**Bridge.** The cage has no database and no `agentboard` binary. The runner of the session serves a unix socket (`<dir>/bridge/b.sock`, mounted read-only into the cage) and executes typed requests on the host as the fixed actor `orchestrator@bridge`. The project comes from the session record, never from a request; every id in a request must belong to it; arguments are parsed strictly (an argument that does not exist is refused and recorded as `orchestrator.refused`). The extension registers one tool per operation:
+
+| group | operations |
+|---|---|
+| read | `overview`, `task_show`, `report_show`, `run_show`, `run_diff`, `artifact_list`, `artifact_read`, `roots`, `history` |
+| edit | `project_update`, `task_create`, `task_update`, `task_dep`, `task_order`, `task_move` (backlog and ready only, never forced), `decision_open` (never decided) |
+| ask the owner | `run_request`, `run_request_cancel` (only its own), `challenge_request` |
+| workers | `run_message` |
+| host | `create_project_folder` (a NEW folder below `[paths] projects_dir`, `git init`, empty first commit, registered; existing paths are refused) |
+
+There is no operation for deciding, superseding, starting, approving, marking done, forcing, registering paths, stopping, uncaged runs, extra mounts or another project; the bridge never creates a `HumanConfirmation` (a test scans its source), and the core would refuse those actions for any caller without one. A task's `workdir` must lie inside a folder the owner registered.
+
+**Combined start.** `run approve q1 q2 q3` (CLI) and "Review & start N together" (GUI, tick requests in the Agents view) show ONE combined preview (every run with agent, model, cage, base, workdir; the union of warnings; same-file overlap notes: tasks sharing a repository or directly sharing a folder, and existing same-file findings of their earlier runs). The confirmation (`run.start_batch`) is bound to the state of every item (`start_preview`, request, task evidence). `start_runs_batch` consumes it and reserves all runs, moves the tasks and approves the requests in ONE transaction (all or none; two concurrent confirmations cannot both win), then launches each run on its own: a failure to launch marks only that run failed (the CLI exits 6 then). A batch that contains an uncaged run needs the word `UNCAGED` and is refused in the GUI (start that run alone).
+
+**Messages to workers.** `run_messages` (id, run, sequence, sender, text, created, delivered, acknowledged). `send_run_message` accepts a live omp run only, writes the message as a file `input/messages/<seq>-<id>.json` (the input directory is read-only inside the cage) and records `run.message_queued`. The worker's AgentBoard extension polls that directory every second (managed timer), hands each new message to omp with `pi.sendMessage({customType, content, display: true, attribution: "agent"}, {deliverAs: "nextTurn"})` (never terminal keystrokes, never a shell), labelled as coming from the orchestrator agent and as not being the owner's approval, writes `message_delivered` (handed to omp), and `message_acknowledged` when the next turn of the main agent starts. The host turns the receipts into `delivered_at` / `acknowledged_at`. State shown everywhere: `queued` (no receipt, run alive), `delivered`, `delivery unknown` (no receipt and the run is over; also when the extension reported a failure). Nothing is ever resent. Limits: omp decides when a turn starts; "delivered" means omp has it for the next model request, not that the model acted on it; Pi workers do not receive messages (the owner is moving to omp).
+
+**Challenge.** `challenge <task-or-report> "<claim>"` records a request (`advisory_runs`, kind `challenge`, status `requested`), builds a pack on start (`claim.md`, `task.md`, the reports that make the claim, a complete diff and changed-file list per run, `runs.md`, `evidence.md`) and starts a fresh omp session whose cage has the pack and the runs' artifact directories and worktrees read-only: never `sessions/`, `omp-logs/`, the event log or any terminal capture of the author. It answers through the `challenge_answer` tool; the host stores each answer as a `task_notes` entry labelled "AGENT OUTPUT ... Not a verdict". The orchestrator can only request one; starting needs the owner's confirmation (`challenge.start`).
 
 ## Decisions and library choices
 

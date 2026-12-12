@@ -39,13 +39,22 @@ mkdir -p ~/.hermes/skills/agentboard && cp hermes-skill/agentboard/SKILL.md ~/.h
 
 ```sh
 agentboard project create "My tool" --goal "What it should achieve"
-agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified
+agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified; you confirm it
 agentboard task create p-xxxxxxxxxx "Add CSV export" --type code --repo g-xxxxxxxxxx \
     --acceptance "unit tests pass" --evidence "test output" --ready
 agentboard run start t-xxxxxxxxxx           # shows permissions, asks, opens a terminal
 agentboard overview p-xxxxxxxxxx            # compact view (what Hermes reads)
 agentboard review show t-xxxxxxxxxx         # diff stats, merge state, overlaps, evidence gaps
 agentboard review approve t-xxxxxxxxxx      # your explicit approval (interactive)
+```
+
+One orchestrator per project (an omp session you talk to in a terminal, resumable; it gets the current board state at every open):
+
+```sh
+agentboard orchestrator new "My tool"       # bare project (name only) + its orchestrator, which interviews you
+agentboard orchestrator open p-xxxxxxxxxx   # attach to the live session, or start/continue it (you confirm)
+agentboard run approve q-aaaaaaaaaa q-bbbbbbbbbb q-cccccccccc   # several start requests, ONE combined confirmation
+agentboard challenge t-xxxxxxxxxx "the claim you dispute"       # fresh read-only session for one claim and its evidence
 ```
 
 Or just run `agentboard-gui`. GUI and CLI use the same core library and the same database.

@@ -8,6 +8,9 @@
 | data dir | `~/.local/share/agentboard/` | `paths.data_dir` or `AGENTBOARD_DATA_DIR` |
 | database | `<data>/board.sqlite3` (WAL, mode 0600) | |
 | run dirs | `<data>/runs/<run-id>/{input,output,artifacts,sessions,workspace,state}` plus `pi-agent/` (Pi runs) or `omp-agent/`, `omp-logs/`, `credentials/` (omp runs; `credentials/token` exists only while the run lives) | |
+| orchestrator of a project | `<data>/orchestrators/<project-id>/{input,output,scratch,sessions,omp-agent,omp-logs,bridge,credentials}`; `sessions/` is the omp session that continues at every open; `credentials/token` exists only while a session lives | |
+| Challenge | `<data>/challenges/<o-id>/` (same layout; `input/pack/` is the evidence pack) | |
+| messages to a worker | `<data>/runs/<run-id>/input/messages/<seq>-<id>.json` | |
 | worktrees | `<data>/worktrees/<project>/<task>/<run>/` | `paths.worktree_dir` |
 | exports | `<data>/exports/` | `export --dir` |
 | tmux config | `<data>/tmux.conf` (dedicated server `tmux -L agentboard`) | `tmux.socket` |
@@ -55,6 +58,14 @@ allow_noninteractive_start = false   # legacy, ignored: every start needs a huma
 4. omp is pinned by hash per run: updating omp changes the sha256 and the next preview shows it; a version other than 19.4.11 is flagged "not tested". Repeat the functional tests (`cargo test --workspace`) after an update. omp's own update check is switched off in runs.
 5. Hot-plugged devices appear for runs started afterwards. Serial ports need your user in `dialout` (and cameras in `video`); AgentBoard does not change groups: `sudo usermod -aG dialout $USER`, then log in again.
 
+## Orchestrator: first use
+
+1. The same prerequisites as for omp workers (`omp login`, `[omp] model`, `agentboard doctor`).
+2. `agentboard orchestrator new "<name>"` (or the GUI button "New project with orchestrator") creates a project with only a name and opens its orchestrator, which interviews you. For an existing project: `orchestrator open <p>` or the "Orchestrator" button on its board. Starting needs your confirmation; attaching to a live session does not.
+3. It cannot register folders or repositories: register them yourself (`project add-folder`, confirmation) or let it create a new folder (`board_create_project_folder`, below `[paths] projects_dir`, default `~/Agentboard`).
+4. What it asks for appears as start requests (Agents view / `run requests`); tick several and confirm them once. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
+5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session with the current board state as the first message. The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
+
 ## Backup and restore
 
 - `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) to `<data>/backups/` and never overwrites.
@@ -73,6 +84,8 @@ Schema version lives in `PRAGMA user_version`. New versions only add migrations;
 | the agent (Pi or omp) exits | the runner records the exit code and cause and deletes the login token; the pane stays open (`remain-on-exit`) until you close it. |
 | runner or agent killed | reconcile marks the run `interrupted` (both verifiably gone) or `unknown` (agent still alive), and deletes a leftover login token. |
 | tmux server killed / machine rebooted | `interrupted`; no automatic resume. The worktree, branch, reports and Pi session log stay. |
+| orchestrator or Challenge session killed / runner gone | `reconcile` marks it `interrupted` (or `unknown` if omp still seems alive) and deletes its login token; the omp session directory stays and the next open continues it. |
+| a message to a worker that ended before it was delivered | shown as `delivery unknown`; never resent. |
 | state unclear | `unknown`. A new run for the task is refused until you resolve it (`run mark`). |
 | two writers change the same task | one wins; the other gets exit 4 / "modified concurrently". |
 

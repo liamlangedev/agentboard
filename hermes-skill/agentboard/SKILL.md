@@ -41,7 +41,7 @@ do not skip ahead; ask one or two questions at a time and keep each answer short
 3. **Task breakdown.** Small tasks (one agent, one sitting each), dependencies, what can run in parallel. For
    code tasks say which files/areas they touch, so overlaps stay visible. Prefer fewer, clearer tasks.
 4. **Only after the user agrees**, create things on the board: `project create`, register the repo/folder
-   (`project add-repo` needs an existing repo with a commit; for a brand-new folder ask first before
+   (the user confirms `project add-repo` / `add-folder` on their own terminal; you cannot; it needs an existing repo with a commit; for a brand-new folder ask first before
    creating it or running `git init`; new folders go in the projects dir shown by `agentboard config`
    ("new projects", default ~/Agentboard/<short-name>), never directly in the home folder), write goal and architecture (`project update`), record open questions
    (`decision add`), create all tasks as ideas, add dependencies.

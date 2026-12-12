@@ -27,6 +27,30 @@ Also: new user/PID/IPC/UTS/cgroup namespaces (`--unshare-all`), network shared (
 
 Not visible: your home directory contents, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.hermes`, `~/.omp`, `~/.pi/agent` (except the mounted `models.json` for Pi runs), `~/Schreibtisch`, `~/Projekte`, other runs, the board database, the X11 socket, `/run/user`, `/sys`, block devices, the host's `/dev/pts` and `/dev/shm`, `/dev/input`, `/dev/dri`.
 
+## Advisory sessions: orchestrator and Challenge
+
+Both run in a bubblewrap cage built by `cage::advisory_plan`, with the same fail-closed preflight, pinned omp flags and settings, program hash check and login hand-over as workers (see "omp login"). Differences:
+
+| inside | access | why |
+|---|---|---|
+| `/agentboard/scratch` | **rw** | its own working directory, the only place it can write besides omp's own state |
+| `/agentboard/out`, `/agentboard/omp-agent`, `$HOME/.omp/logs`, `/agentboard/sessions` | rw | lifecycle events and answers, omp's own state, its session (the orchestrator's persists and is continued) |
+| `/agentboard/in` | ro | system prompt, opening message (the board state), the Challenge pack |
+| the project's repositories and folders (real paths), `<data>/worktrees/<project>` | ro | the orchestrator reads the project; the worktrees show what workers did |
+| `/agentboard/bridge` | ro | the socket of the board bridge (orchestrator only) |
+| `/agentboard/evidence/<run>` and the runs' worktrees | ro | the primary evidence of a Challenge |
+| `/agentboard/cred/token`, `/agentboard/ext/agentboard-advisor.ts`, `/opt/omp/omp` | ro | login of this session, extension, program |
+
+No database (its path is on the must-be-hidden list and checked by the probe), no git write access, no hardware, no other project, no other run, no `sessions/` of workers. Network stays on (as everywhere; the token and the read-only files could be sent out).
+
+**What the bridge can and cannot do.** The orchestrator's only way to change the board is the bridge (see `architecture.md` for the operations). It runs as `orchestrator@bridge`; the project is fixed by the session record; ids of other projects answer "not found"; undefined arguments and unknown operations are refused and logged (`orchestrator.refused`). Nothing in it creates a human confirmation. Text the orchestrator reads (task texts, reports, files, web pages) cannot make it confirm anything: starts it requests wait for the owner's combined preview, decisions stay open, tasks never reach done through it, and it cannot register paths. It can still do harmful *unconfirmed* things inside its rights: write misleading tasks, open noisy decisions, queue many start requests, message workers with text that looks authoritative (it is labelled as an agent's message and cannot carry the owner's approval, but a worker may still follow it), or ask the host to create new folders below the projects directory (each is a new, empty git repository; existing paths are never taken over).
+
+**Registering paths now needs the owner.** `project add-repo` and `add-folder` (CLI and GUI) require a human confirmation: registering widens what agents of a project can read, and for folders without a repository what a run writes directly. The only registration without one is the host-created new folder above. A task's `workdir` through the bridge must lie in a registered folder. Not closed: the CLI's `task create --workdir <any existing directory>` (used by Hermes, which is removed in step 7) still accepts any directory, as before.
+
+**Challenge isolation.** It gets the claim, the reports that make the claim, diffs and the runs' artifacts and worktrees, never the author's omp session, logs, event file or terminal. Whether the *content* of reports or artifacts quotes the transcript is outside what the board can check.
+
+**Messages.** The message file is written by the host into a directory the worker's cage sees read-only; the extension reads it. A message is untrusted data for the worker, labelled with its sender; it is never typed into the terminal.
+
 ## Hardware devices (`cage.devices`)
 
 Owner decision: all hardware devices are open to every run, with no picker. With `devices = "all"` (default) the cage gets every node of these classes that exists when the start is previewed: serial (`ttyUSB*`, `ttyACM*`, `ttyS*`, `ttyAMA*`, `rfcomm*`, `/dev/serial`), USB (`/dev/bus/usb`), `hidraw*`, `i2c-*`, `spidev*`, `gpiochip*`, video (`video*`, `media*`, `v4l-subdev*`, `/dev/v4l`) and sound (`/dev/snd`). Nodes are passed whether or not your user may open them now; group membership decides (serial ports need `dialout`, cameras `video`; AgentBoard changes neither groups nor udev rules). The preview and the confirmation say so (`devices: all hardware: …`), with the list. A running cage sees what existed at its start, except that `/dev/bus/usb` shows later USB nodes live; restart the run to pick up other new devices. `devices = "none"` hides all of it.
@@ -58,7 +82,7 @@ Tested for omp 19.4.11 without any model call (`cargo test --workspace`; the tes
 
 ## Human confirmation
 
-Actor names are audit labels, not authority. Privileged actions require a GUI confirmation or an answer on the controlling terminal; flags, environment variables, JSON, reports and `--yes` cannot provide it. Confirmation is bound to the displayed action and its relevant state, is single-use, and must be repeated if that state changes. Start requests remain available to agents, but do not grant permission to start. In the GUI, the start and completion dialogs already show everything the confirmation covers, so their button is the confirmation; it only counts if the board still matches what the dialog shows. Other actions open a short review dialog first. Used confirmation ids are kept for 30 days.
+Actor names are audit labels, not authority. Privileged actions (also registering repositories and folders, starting or continuing an orchestrator session, starting a Challenge and starting several runs at once) require a GUI confirmation or an answer on the controlling terminal; flags, environment variables, JSON, reports and `--yes` cannot provide it. Confirmation is bound to the displayed action and its relevant state, is single-use, and must be repeated if that state changes. Start requests remain available to agents, but do not grant permission to start. In the GUI, the start and completion dialogs already show everything the confirmation covers, so their button is the confirmation; it only counts if the board still matches what the dialog shows. Other actions open a short review dialog first. Used confirmation ids are kept for 30 days.
 
 ## Known limits (honest list)
 

@@ -351,7 +351,7 @@ fn standin_gui(cfg: &mut Config, dir: &std::path::Path) {
 
 #[test]
 fn the_orchestrator_button_shows_what_it_may_touch_and_one_click_confirms_exactly_that() {
-    let mut g = Gui::with_config(|cfg, dir| standin_gui(cfg, dir));
+    let mut g = Gui::with_config(standin_gui);
     let p = g.other.create_project(&user(), "Nora", "", "").unwrap();
     let work = g._dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -395,7 +395,7 @@ fn the_orchestrator_button_shows_what_it_may_touch_and_one_click_confirms_exactl
 
 #[test]
 fn a_new_project_with_the_orchestrator_creates_only_the_name_and_then_asks_for_the_confirmation() {
-    let mut g = Gui::with_config(|cfg, dir| standin_gui(cfg, dir));
+    let mut g = Gui::with_config(standin_gui);
     g.click_stored(egui::Id::new("new_orchestrated_project"));
     let Some(Dialog::NewOrchestratedProject { name }) = &mut g.app.dialog else { panic!("expected the dialog") };
     *name = "Silent speech glasses".into();
@@ -409,7 +409,7 @@ fn a_new_project_with_the_orchestrator_creates_only_the_name_and_then_asks_for_t
 
 #[test]
 fn ticking_several_start_requests_gives_one_combined_dialog_and_one_click_reserves_all_runs() {
-    let mut g = Gui::with_config(|cfg, dir| standin_gui(cfg, dir));
+    let mut g = Gui::with_config(standin_gui);
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let mut requests = vec![];
     for n in 1..=3 {

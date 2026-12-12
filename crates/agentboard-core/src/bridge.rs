@@ -103,6 +103,27 @@ fn registered_workdir(b: &Board, project: &str, path: &str) -> AbResult<String> 
     Err(refused(format!("workdir {path} is not inside a folder the owner registered for this project (registering folders is the owner's decision)")))
 }
 
+/// Read a regular file that really lies below `root`. The directory is written by an agent, which could
+/// swap a path for a symlink between the check and the read: the file is opened without following a
+/// final symlink and the path that was actually opened is verified afterwards.
+fn read_confined(root: &Path, real: &Path) -> AbResult<Vec<u8>> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let not_ok = || refused("not a regular file inside this run's artifacts");
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(real).map_err(|_| not_ok())?;
+    if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err(not_ok());
+    }
+    let opened = std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).map_err(|_| not_ok())?;
+    if !opened.starts_with(root) {
+        return Err(not_ok());
+    }
+    let mut buf = Vec::new();
+    (&f).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 fn run_view(r: &Run) -> Value {
     json!({"id": r.id, "task_id": r.task_id, "status": r.status, "status_note": r.status_note, "harness": r.harness, "model": r.model, "caged": r.caged,
         "branch": r.branch, "base_ref": r.base_ref, "base_commit": r.base_commit, "worktree_path": r.worktree_path, "workdir": r.workdir,
@@ -345,10 +366,7 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
                 return Err(invalid!("path must be relative, without .. or ."));
             }
             let real = std::fs::canonicalize(root.join(rel)).map_err(|_| AbError::NotFound(format!("artifact {}", a.path)))?;
-            if !real.starts_with(&root) || !std::fs::symlink_metadata(&real).map(|m| m.is_file()).unwrap_or(false) {
-                return Err(refused("not a regular file inside this run's artifacts"));
-            }
-            let bytes = std::fs::read(&real)?;
+            let bytes = read_confined(&root, &real)?;
             match String::from_utf8(bytes) {
                 Ok(text) => Ok(json!({"path": a.path, "text": text})),
                 Err(e) => Err(invalid!("{} is a binary file ({} bytes); it is not shown as text", a.path, e.as_bytes().len())),

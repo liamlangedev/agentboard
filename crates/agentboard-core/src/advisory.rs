@@ -126,7 +126,7 @@ pub struct Subject {
     pub claim: String,
 }
 
-fn has_session_files(dir: &Path) -> bool {
+pub fn has_session_files(dir: &Path) -> bool {
     fn walk(d: &Path, depth: usize) -> bool {
         let Ok(rd) = std::fs::read_dir(d) else { return false };
         for e in rd.flatten() {
@@ -416,7 +416,7 @@ impl Board {
         })
     }
 
-    pub(crate) fn advisory_cage_args(&self, adv: &AdvisoryRun, plan: &CagePlan) -> Vec<std::ffi::OsString> {
+    pub fn advisory_cage_args(&self, adv: &AdvisoryRun, plan: &CagePlan) -> Vec<std::ffi::OsString> {
         cage::bwrap_args(&self.cfg, plan, &adv.id, "", ("AgentBoard", "agent@agentboard.invalid"))
     }
 

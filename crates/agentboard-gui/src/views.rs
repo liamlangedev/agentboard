@@ -883,7 +883,7 @@ impl App {
                     }
                 });
             }
-            let sessions: Vec<&AdvisoryRun> = adv.iter().filter(|a| !matches!(a.status, AdvisoryStatus::Requested | AdvisoryStatus::Rejected)).collect();
+            let sessions: Vec<&AdvisoryRun> = adv.iter().filter(|a| !matches!(a.status, AdvisoryStatus::Requested | AdvisoryStatus::Rejected) && (a.status.is_active() || self.show_done)).collect();
             if !sessions.is_empty() {
                 caption(ui, &format!("Orchestrator and Challenge sessions  ({})", sessions.len()));
                 for a in sessions.iter().rev() {
