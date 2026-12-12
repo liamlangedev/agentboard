@@ -42,3 +42,7 @@ Conditions: release build, window 1000x560 (floating), projects/board view, one 
 - The UI is event-driven: it repaints only on input, on a database change, or every 30 s (relative timestamps). No fixed frame rate is requested.
 - **Caveat:** my CPU readings of 0-3 % of a core over 5 s windows (about 1.8 % averaged over 60 s) were taken while the test window was under the author's mouse and keyboard; the frame log shows real key and pointer events in those windows. They therefore overstate true idle. I did not get an input-free long run, so no idle CPU figure is claimed.
 - CLI: `overview` 52 ms, `task list` 10 ms wall time on the test database.
+
+## Step 5: offline recipes and the evidence view
+
+Automated, no agent and no model: `crates/agentboard-core/tests/recipes.rs` (19 tests: recompute a known pass and a known failure, tampered and worker-written recipes, owner-only approve and run, every contract violation, timeout, output size, process and memory limits, candidate changed during a run, the cage probe from inside the cage, artifact checks, paired and exploratory comparison, links and the review), `crates/agentboard-cli/tests/recipes.rs` (4 tests through the real binary) and one headless GUI test (case table with failing cases first, a stored plot drawn, the exploratory label). Not verified: a recipe with a real simulator or ML workload, recipes on another machine, a hand-clicked GUI.

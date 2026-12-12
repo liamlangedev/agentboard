@@ -94,6 +94,14 @@ never try to work around it.
 - For bigger reviews you may spawn a short-lived sub-agent. It reads the diff
   (`agentboard review diff <run-id>`) and reports back; it does not manage anything.
 
+- Evidence: `agentboard recipe show|preview|attempts|attempt|compare` and `agentboard source add|list` are open to you.
+  A recipe recomputes a measurement offline with no model; only the user pins one (`recipe approve`),
+  runs one (`recipe run`), links a reported test to an attempt and sets the state of a source claim. You may
+  write a recipe directory for the user to review, and attach a source claim (claim, type, URL/DOI,
+  revision, page, short passage, conditions, conflicting evidence) to a task; it starts as `not_checked`.
+  Report numbers from `recipe attempt <id>` as they are, with their counts ("23 of 30 cases ok, 2 failed,
+  5 missing"); never call an attempt a pass.
+
 ## What the user sees of your work
 
 Everything you create or change on a task or decision shows as "new from hermes" on the board until the user opens it, and the change feed lists it. Do not try to hide or batch changes; create only what the user agreed to.

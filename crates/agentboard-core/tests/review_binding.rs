@@ -605,7 +605,7 @@ fn migration_v6_keeps_old_reports_and_their_order_and_reads_them_as_unbound() {
                 json!({"report_type": ty, "summary": format!("old {ty}"), "tests": [{"command_or_description": "x", "result": "passed"}], "architecture_impact": "none"}).to_string()],
         ).unwrap();
     }
-    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body;").unwrap();
+    b.conn.execute_batch("DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body;").unwrap();
     b.conn.execute_batch("ALTER TABLE tasks DROP COLUMN created_by; ALTER TABLE tasks DROP COLUMN agent_touched_by; ALTER TABLE tasks DROP COLUMN agent_touched_at; ALTER TABLE tasks DROP COLUMN seen_by_owner_at; ALTER TABLE decisions DROP COLUMN agent_touched_by; ALTER TABLE decisions DROP COLUMN agent_touched_at; ALTER TABLE decisions DROP COLUMN seen_by_owner_at; DROP TABLE project_looks; DROP TABLE orchestrator_opens;").unwrap();
     b.conn.pragma_update(None, "user_version", 5).unwrap();
     drop(b);

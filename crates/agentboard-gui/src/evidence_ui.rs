@@ -204,7 +204,7 @@ impl App {
                             if o.started_at < a.started_at {
                                 continue;
                             }
-                            if link_btn(ui, &format!("compare with {}", &o.id)).clicked() {
+                            if link_btn(ui, &format!("compare with {}", o.id)).clicked() {
                                 self.acts.push(Action::CompareAttempts(a.id.clone(), o.id.clone()));
                             }
                         }
@@ -323,7 +323,7 @@ impl App {
             ui.label(dim("link this test to an attempt:"));
             for a in info.attempts.iter().rev().take(6) {
                 let linked = t.link.as_ref().is_some_and(|l| l.attempt_id == a.brief.id);
-                if !linked && link_btn(ui, &format!("{} {}", a.brief.recipe_name, &a.brief.id)).clicked() {
+                if !linked && link_btn(ui, &format!("{} {}", a.brief.recipe_name, a.brief.id)).clicked() {
                     self.acts.push(Action::LinkTest { report_id: report.clone(), index: t.index, attempt_id: a.brief.id.clone(), disposition: "open".into() });
                 }
             }

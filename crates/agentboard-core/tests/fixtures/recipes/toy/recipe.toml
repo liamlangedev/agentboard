@@ -26,7 +26,7 @@ default = 0.5
 name = "fault"
 type = "string"
 default = "none"
-choices = ["none", "missing", "duplicate", "wrong_id", "nan", "wrong_unit", "huge", "exit1", "hang", "garbage_line", "bad_status", "extra_value", "path_escape"]
+choices = ["none", "missing", "duplicate", "wrong_id", "nan", "wrong_unit", "huge", "exit1", "hang", "garbage_line", "bad_status", "extra_value", "path_escape", "forks", "memory"]
 
 [cases]
 prefix = "c"

@@ -307,6 +307,21 @@ fn a_timeout_kills_the_recipe_and_leaves_the_unfinished_case_missing() {
 }
 
 #[test]
+fn the_process_and_memory_limits_kill_the_attempt_and_it_is_never_complete() {
+    let e = Env::new();
+    e.run();
+    let t = std::time::Instant::now();
+    let d = fault(&e, "forks");
+    assert_eq!(d.attempt.status, "incomplete");
+    assert!(d.attempt.reason.contains("process limit of 16"), "{}", d.attempt.reason);
+    assert_eq!(d.counts.ok, 0);
+    let d = fault(&e, "memory");
+    assert_eq!(d.attempt.status, "incomplete");
+    assert!(d.attempt.reason.contains("memory limit of 512 MB"), "{}", d.attempt.reason);
+    assert!(t.elapsed().as_secs() < 30, "the monitor must not wait for the wall limit");
+}
+
+#[test]
 fn a_candidate_that_changes_while_the_recipe_runs_makes_the_attempt_unknown() {
     let e = Env::new();
     let run = e.run();

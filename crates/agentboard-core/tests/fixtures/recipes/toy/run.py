@@ -22,6 +22,16 @@ def emit(obj, raw=None):
     res.flush()
 
 
+if fault == "forks":
+    for _ in range(40):
+        if os.fork() == 0:
+            time.sleep(30)
+            os._exit(0)
+    time.sleep(30)
+if fault == "memory":
+    hog = b"x" * (900 * 1024 * 1024)
+    time.sleep(30)
+
 cases = ["c1", "c2", "c3", "c4", "c5", "c6"]
 for c in cases:
     if fault == "missing" and c == "c3":
