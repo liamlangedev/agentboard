@@ -74,6 +74,19 @@ allow_noninteractive_start = false   # legacy, ignored: only the actor `user` st
 - `agentboard backup` copies the database only. The evidence files and attempt directories are **not** in a backup yet: copy `<data>/evidence` and `<data>/recipe-runs` yourself if you need them after a restore. A missing blob is reported when it is read (`stored artifact file ... not found`), the case row and its hash stay.
 - Host prerequisites for recipes: `bwrap` as for runs, plus whatever interpreter the recipe's entry names (`python3` for the examples; Matplotlib is used by the plot example when present).
 
+## Usage display and prices (step 6)
+
+The Agents view shows the 5-hour and 7-day windows of your provider accounts as `omp usage` reports them (fetched at most once a minute, with its age). It needs omp installed and logged in on the host; otherwise it says `unknown` and why. To get a cost estimate add to `config.toml` (prices are yours to keep current; any currency):
+
+```toml
+[prices."openai-codex/gpt-6-luna"]
+input = 1.5       # per million tokens
+cache_read = 0.15
+output = 6.0
+```
+
+Token totals come from the runs' session logs (`data/runs/<id>/sessions`); deleting a run directory makes its usage unknown.
+
 ## Backup and restore
 
 - `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) to `<data>/backups/` and never overwrites.

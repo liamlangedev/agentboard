@@ -91,6 +91,11 @@ reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--proj
 
 `changes [project]` prints the raw events (id, time, kind, task or run, message as logged) grouped by project, then actor, then kind: tasks, decisions, reports, runs, messages, requests, evidence (recipe attempts, links, source claims), sessions. Without `--since` it shows what happened after the last time *you* looked at the project (listing its tasks or `overview` as `user` is looking; the marker moves when you run `changes` as `user`, an agent asking does not move it). `--since` takes an RFC 3339 time, a date (UTC) or an age (`30m`, `2h`, `3d`) and moves nothing. No summary is written.
 
+### Usage (step 6, read only)
+
+- `agentboard usage [project] [--refresh]`: the provider's windows from `omp usage --json` (percent used, reset time, age of the answer; cached 60 s; `unknown (reason)` if omp is missing, fails, times out or prints something unrecognised) and token totals per project from the runs' session logs. A cost estimate appears only with `[prices."provider/model"]` in the config (`input`, `cache_read`, `output` per million tokens) and is labelled as an estimate. Runs without a readable log are counted as unknown, not as zero.
+- `agentboard run show <run>` (same as `run status`) ends with the run's usage; `--json` has `usage` (tokens, per model, cost).
+
 ### Recipes and evidence (step 5)
 
 A recipe recomputes a measurement **without any model** in a fresh cage with no network, no credentials, no board database, no devices and no agent program, and the result is shown as raw material next to what a worker claimed. Pin, run and link are the owner's actions (`--actor user`, no prompt); other actors get exit code 5. Looking (show, preview, attempts, compare) is open to everyone.

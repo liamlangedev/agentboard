@@ -142,6 +142,15 @@ There is no operation for deciding, superseding, starting, approving, marking do
 - **Orchestrator delta**: `orchestrator_opens` holds the last open of the project's orchestrator (time and newest event id it was told about).
 - **Needs you** gets category `agent_new` (priority 7): one item per project with unseen agent items; it never blocks anything.
 
+## Usage display (step 6, read only)
+
+`crates/agentboard-core/src/usage.rs`. Nothing limits, warns or blocks; every number says where it comes from.
+
+- **Provider windows.** The host runs `omp usage --json` (omp's own command; no arguments besides these, no credential on the command line, never in a cage). The JSON (`reports[].limits[]` with `window.label`, `window.resetsAt`, `amount.usedFraction`, `status`) is parsed defensively; account emails and ids in it are never read or stored (accounts of one provider are only numbered). The answer is cached for 60 s per omp binary; the cache keeps the time it was fetched and the display shows that age. The GUI fetches in a background thread and never blocks a frame. Missing binary, non-zero exit, no answer in 20 s, non-JSON or unrecognised structure, or no account: `unknown (reason)` and no numbers, never the previous answer. Verified format: omp 19.4.11 (the plain-text output is not parsed).
+- **Per-run tokens.** All `*.jsonl` files below `<run dir>/sessions` (omp and Pi journals alike): every record with `message.role = "assistant"` and a `usage` object counts as one model call; `input`, `cacheRead`, `cacheWrite` and `output` are summed, also per model (`provider/model`). Lines that are not JSON are counted and reported, not summed. No journal or none readable: `unknown`, never 0. Results are cached by file size and modification time. Not covered: orchestrator and Challenge sessions (they are not runs). The journal's own `cost` fields are ignored.
+- **Cost.** Only when `[prices."<model>"]` (`input`, `cache_read`, `output`, per million tokens, any currency) is configured: tokens times the price of the model name `provider/model` or, failing that, the bare model name. Models without an entry are listed as not priced and not counted. Cache-write tokens are shown in JSON but not priced. There is no built-in table.
+- Shown in: the Agents view header (windows), the task view (per run), the project Overview (per project), `agentboard usage`, `agentboard run show <run>`.
+
 ## Decisions and library choices
 
 | choice | why |

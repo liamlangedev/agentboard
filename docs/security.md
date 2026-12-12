@@ -110,6 +110,10 @@ AgentBoard used to ask for a confirmation (a GUI click or a typed answer on the 
 
 Work folders are agent-written. The candidate capture reads them without following symlinks (the opened descriptor is checked against the tree), records a link out of the tree as rejected and never copies contents. Proposals are text from the agent: they become backlog tasks only through the owner's `proposal keep`; agent actors are refused.
 
+## Usage display (step 6)
+
+Read only. The one external act is running the host's `omp usage --json`, which makes omp contact the provider with the login omp already has in `~/.omp`; AgentBoard passes no credential, reads no credential file, and discards account emails and ids from the output (they are not stored, logged or shown). It is never run inside a cage. Session journals are read from the run directory only. No new privileged action.
+
 ## Known limits (honest list)
 
 1. **Credentials + network.** The agent needs your provider login and network. Whatever is readable inside the cage could be sent out by a malicious or manipulated agent. The cage reduces *what* is readable; it does not prevent exfiltration of that. For Pi that is `models.json` with the provider API key. For omp it is one access token (see "omp login" below). There is no auth proxy and no network-isolated mode in this version.
