@@ -54,13 +54,18 @@ pub fn project(p: &Project, repos: &[Repository], folders: &[WorkFolder], decisi
     s
 }
 
+/// The marker for something an agent created or changed that you have not opened yet.
+pub fn chip(from: Option<String>) -> String {
+    from.map(|f| format!("  [new from {f}]")).unwrap_or_default()
+}
+
 fn decisions_block(d: &[Decision]) -> String {
     let mut s = String::from("\nDecisions:\n");
     if d.is_empty() {
         s.push_str("  (none)\n");
     }
     for x in d {
-        s.push_str(&format!("  [{}] {} {}{}\n", x.status, x.id, one_line(&x.title), if x.outcome.is_empty() { String::new() } else { format!(" -> {}", clip(&one_line(&x.outcome), 120)) }));
+        s.push_str(&format!("  [{}] {} {}{}{}\n", x.status, x.id, one_line(&x.title), if x.outcome.is_empty() { String::new() } else { format!(" -> {}", clip(&one_line(&x.outcome), 120)) }, chip(x.unseen_from())));
     }
     s
 }
@@ -72,7 +77,7 @@ pub fn decisions(d: &[Decision]) -> String {
 pub fn tasks(v: &[Task], total: usize, offset: usize) -> String {
     let mut s = String::new();
     for t in v {
-        s.push_str(&format!("{}  {:<12} {:<8} {}{}\n", t.id, t.status.as_str(), t.task_type.as_str(), clip(&one_line(&t.title), 70), if t.status == TaskStatus::Blocked { format!("  [blocked: {}]", clip(&one_line(&t.blocked_reason), 50)) } else { String::new() }));
+        s.push_str(&format!("{}  {:<12} {:<8} {}{}{}\n", t.id, t.status.as_str(), t.task_type.as_str(), clip(&one_line(&t.title), 70), if t.status == TaskStatus::Blocked { format!("  [blocked: {}]", clip(&one_line(&t.blocked_reason), 50)) } else { String::new() }, chip(t.unseen_from())));
     }
     s.push_str(&format!("({} of {} shown, offset {})\n", v.len(), total, offset));
     s
@@ -80,6 +85,11 @@ pub fn tasks(v: &[Task], total: usize, offset: usize) -> String {
 
 pub fn task_detail(t: &Task, rs: ReportState, runs: &[Run], reports: &[Report], issues: &[String], integration: Option<&str>, decisions: &[Decision]) -> String {
     let mut s = format!("{} [{}]\n", one_line(&t.title), t.id);
+    if let Some(f) = t.unseen_from() {
+        s.push_str(&format!("[new from {f}]  (shown until you open it; created by {})\n", t.created_by));
+    } else if !t.created_by.starts_with("user@") && !t.created_by.is_empty() {
+        s.push_str(&format!("created by {}\n", t.created_by));
+    }
     s.push_str(&format!("type: {}   status: {}   (last status change {}, version {})\n", t.task_type, t.status, ago(&t.status_changed_at), t.version));
     if t.status == TaskStatus::Blocked {
         s.push_str(&format!("blocked: {}\n", one_line(&t.blocked_reason)));

@@ -7,8 +7,6 @@ use agentboard_core::advisory::AdvisoryPreview;
 use agentboard_core::runs::{StartOpts, StartPreview};
 use agentboard_core::terminal::OpenOutcome;
 use agentboard_core::{AbError, AbResult, Board, Config};
-use agentboard_core::authority::{ConfirmationPreview, HumanConfirmation};
-use serde_json::json;
 use eframe::egui;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -58,13 +56,12 @@ pub enum Dialog {
         base: String,
         model: String,
         uncaged: bool,
-        uncaged_text: String,
         open_terminal: bool,
         request: Option<String>,
         show_mounts: bool,
     },
     /// `shown` is what the owner reads (the preview's lines: selected final, candidate, issues); the click only
-    /// counts while the board still produces exactly these lines.
+    /// works while the board still produces exactly these lines (the review stamp is checked too).
     Approve { task_id: String, note: String, ack: bool, issues: Vec<String>, integration: Option<String>, final_id: Option<String>, shown: Vec<String>, stamp: agentboard_core::binding::ReviewStamp },
     Block { task_id: String, reason: String },
     Override { task_id: String, to: TaskStatus, reason: String },
@@ -79,12 +76,11 @@ pub enum Dialog {
     /// Starting (or continuing) the orchestrator of a project: what it is and what it may touch.
     Orchestrator { project: String, preview: Result<AdvisoryPreview, String>, model: String },
     NewOrchestratedProject { name: String },
-    /// Several start requests, one combined preview, one confirmation. `shown` is what the owner reads.
+    /// Several start requests, one combined preview, one click. `shown` is what the owner reads.
     StartBatch { requests: Vec<String>, shown: Vec<String>, open_terminals: bool },
     /// A claim to challenge: of a report (when `report_id` is set) or of the task as a whole.
     NewChallenge { task_id: String, report_id: Option<String>, claim: String },
     ChallengePreview { id: String, preview: Result<AdvisoryPreview, String> },
-    Confirm { preview: ConfirmationPreview, action: Box<Dialog> },
     EditProject { id: String, version: i64, name: String, desc: String, goal: String, arch: String },
     Diff { run_id: String },
     Help,
@@ -126,8 +122,10 @@ pub struct App {
     pub proj_tab: u8,
     /// Page per lane in the half-width layout (blocks of 4 cards).
     pub lane_page: std::collections::HashMap<&'static str, usize>,
-    /// Start requests ticked in the Agents view for one combined confirmation.
+    /// Start requests ticked in the Agents view for one combined preview.
     pub batch_sel: std::collections::BTreeSet<String>,
+    /// The change feed of the open project shows events after this one (`None`: the owner never looked before).
+    pub feed_after: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -145,6 +143,8 @@ pub fn width_class(ctx: &egui::Context) -> Width {
 pub enum Action {
     Hermes(agentboard_core::hermes::HermesMode),
     Refresh,
+    /// "Mark all seen": what agents created or changed in this project no longer shows as new.
+    MarkAllSeen(String),
     OpenProject(String),
     OpenTask(String),
     Go(View),
@@ -259,6 +259,7 @@ impl App {
             proj_tab: 0,
             lane_page: Default::default(),
             batch_sel: Default::default(),
+            feed_after: None,
         };
         // After a GUI restart: compare stored runs with reality before showing anything.
         app.reconcile_now();
@@ -312,7 +313,7 @@ impl App {
             Err(e) => self.load_error = Some(e.to_string()),
         }
         if let Some(pid) = self.project_id.clone() {
-            match load_project(&self.board, &pid) {
+            match load_project(&self.board, &pid, self.feed_after) {
                 Ok(pd) => self.pd = Some(pd),
                 Err(e) => {
                     self.pd = None;
@@ -378,6 +379,11 @@ impl App {
     }
 
     pub fn open_project(&mut self, id: &str) {
+        // the feed shows what happened since the owner last looked; opening the board is looking
+        if self.project_id.as_deref() != Some(id) || self.view != View::Board {
+            self.feed_after = self.board.last_looked(id).ok().flatten().map(|(_, e)| e);
+            let _ = self.board.mark_looked(id);
+        }
         self.project_id = Some(id.to_string());
         self.task_id = None;
         self.td = None;
@@ -401,48 +407,18 @@ impl App {
         self.review = None;
         self.view = View::Task;
         self.refresh();
+        // the chip "new from ..." was in the data just loaded; opening the task clears it for the next load
+        let _ = self.board.mark_task_seen(id);
+        if let Some(td) = &self.td {
+            for d in td.decisions.iter().filter(|d| d.unseen_from().is_some()) {
+                let _ = self.board.mark_decision_seen(&d.id);
+            }
+        }
         self.jobs.spawn_review(&self.cfg, id.to_string(), self.review_final.clone(), self.ctx.clone());
     }
 
     pub fn actor(&self) -> Actor {
         Actor::user("gui")
-    }
-
-    pub fn stage_confirmation(&mut self, mut action: Dialog) -> AbResult<bool> {
-        if let Dialog::StartRun { opts, base, model, uncaged, open_terminal, .. } = &mut action {
-            *opts = start_opts(opts, base, model, *uncaged, *open_terminal);
-        }
-        let (kind, target, details) = match &action {
-            Dialog::StartRun { task_id, opts, request, .. } =>
-                ("run.start", task_id.as_str(), json!({"opts": opts, "request_id": request})),
-            Dialog::Approve { task_id, note, ack, stamp, final_id, .. } => {
-                let (_, _, _, now) = self.approval_view(task_id, final_id.as_deref())?;
-                if now != *stamp {
-                    return Err(AbError::Conflict("Review is stale, look again: the selected final report, the state of the work or the evidence issues changed".into()));
-                }
-                ("task.approve_done", task_id.as_str(), json!({"note": note, "acknowledge_open_issues": ack}))
-            }
-            Dialog::Override { task_id, to, reason } =>
-                ("task.move", task_id.as_str(), json!({"to": to.as_str(), "reason": reason, "force": true, "expected_version": null})),
-            Dialog::Decide { id, outcome, .. } =>
-                ("decision.decide", id.as_str(), json!({"outcome": outcome})),
-            Dialog::MarkRun { run_id, status, reason, force } =>
-                ("run.mark", run_id.as_str(), json!({"status": status.as_str(), "reason": reason, "force": force})),
-            Dialog::SubmitReport { task_id, rtype, summary, tests, open_items } =>
-                ("report.submit", task_id.as_str(), json!({"body": report_body(*rtype, summary, tests, open_items)?})),
-            Dialog::RegisterRepo { project, path, label, base } =>
-                ("project.register_repo", project.as_str(), json!({"path": path.trim(), "label": label, "default_base": if base.trim().is_empty() { None } else { Some(base.trim()) }})),
-            Dialog::RegisterFolder { project, path } =>
-                ("project.register_folder", project.as_str(), json!({"path": path.trim(), "label": ""})),
-            Dialog::StopRun { run_id } => ("run.stop", run_id.as_str(), json!({})),
-            Dialog::CloseSession { run_id } => ("run.close_session", run_id.as_str(), json!({})),
-            Dialog::RejectRequest { request_id } =>
-                ("request.close", request_id.as_str(), json!({"status": "rejected", "run_id": null, "note": "rejected in GUI"})),
-            _ => return Ok(false),
-        };
-        let preview = self.board.confirmation_preview(kind, target, details)?;
-        self.dialog = Some(Dialog::Confirm { preview, action: Box::new(action) });
-        Ok(true)
     }
 
     /// What the approval dialog shows: the issues of the selected final plus candidate checks, the integration
@@ -459,49 +435,48 @@ impl App {
         Ok((bd.issues, agentboard_core::review::integration_note(&self.board, &task), lines, stamp))
     }
 
-    /// The confirmation preview of a combined start of the given start requests.
-    pub fn batch_preview(&self, requests: &[String]) -> AbResult<ConfirmationPreview> {
+    /// The items of a combined start of the given start requests.
+    pub fn batch_items(&self, requests: &[String]) -> AbResult<Vec<agentboard_core::runs::BatchItem>> {
         let mut items = vec![];
         for id in requests {
             let req = self.board.get_start_request(id)?;
             let opts: StartOpts = serde_json::from_value(req.options).map_err(|e| AbError::Invalid(format!("invalid start request options: {e}")))?;
             items.push(agentboard_core::runs::BatchItem { task_id: req.task_id, request_id: Some(id.clone()), opts });
         }
-        self.board.confirmation_preview("run.start_batch", "batch", agentboard_core::runs::batch_details(&items))
+        Ok(items)
     }
 
-    /// Start and completion dialogs already show everything the user needs, so their
-    /// button is the confirmation. It only counts if the board still matches what is
-    /// on screen; otherwise the dialog refreshes and the user looks again.
-    pub fn confirm_shown_state(&mut self, d: &Dialog) -> AbResult<Option<HumanConfirmation>> {
+    /// The combined preview (what the owner reads) of a combined start.
+    pub fn batch_preview(&self, requests: &[String]) -> AbResult<agentboard_core::batchpreview::BatchPreview> {
+        self.board.batch_preview(&self.batch_items(requests)?)
+    }
+
+    /// The start and completion dialogs show data the owner reads; the click only works while the board
+    /// still matches what is on screen. Otherwise the dialog refreshes and the owner looks again.
+    pub fn check_shown_state(&mut self, d: &Dialog) -> AbResult<()> {
+        let changed = |what: &str| AbError::Conflict(format!("{what} changed since it was shown; check it again and press the button again"));
         match d {
-            Dialog::StartRun { task_id, preview, opts, base, model, uncaged, open_terminal, request, .. } => {
+            Dialog::StartRun { task_id, preview, opts, base, model, uncaged, open_terminal, .. } => {
                 let opts = start_opts(opts, base, model, *uncaged, *open_terminal);
                 let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
                 let now = self.board.start_preview(task_id, &opts)?;
                 if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
-                    return Err(AbError::Conflict("The start preview changed since it was shown; check it again and confirm".into()));
+                    return Err(changed("The start preview"));
                 }
-                let p = self.board.confirmation_preview("run.start", task_id, json!({"opts": opts, "request_id": request}))?;
-                Ok(Some(p.confirm_gui()))
             }
-            Dialog::Approve { task_id, note, ack, stamp, final_id, .. } => {
+            Dialog::Approve { task_id, stamp, final_id, .. } => {
                 let (_, _, _, now) = self.approval_view(task_id, final_id.as_deref())?;
                 if now != *stamp {
                     return Err(AbError::Conflict("Review is stale, look again: the selected final report, the state of the work or the evidence issues changed".into()));
                 }
-                let p = self.board.confirmation_preview("task.approve_done", task_id, json!({"note": note, "acknowledge_open_issues": ack}))?;
-                Ok(Some(p.confirm_gui()))
             }
             Dialog::Orchestrator { project, preview, model } => {
                 let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
                 let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
                 let now = self.board.advisory_preview(AdvisoryKind::Orchestrator, project, None, None, model_opt.as_deref())?;
                 if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
-                    return Err(AbError::Conflict("What the orchestrator would get changed since it was shown; check it again and confirm".into()));
+                    return Err(changed("What the orchestrator would get"));
                 }
-                let p = self.board.confirmation_preview("orchestrator.open", project, json!({"model": model_opt}))?;
-                Ok(Some(p.confirm_gui()))
             }
             Dialog::ChallengePreview { id, preview } => {
                 let a = self.board.get_advisory(id)?;
@@ -509,29 +484,26 @@ impl App {
                 let subject = agentboard_core::advisory::Subject { task_id: a.task_id.clone(), report_id: a.report_id.clone(), claim: a.claim.clone() };
                 let now = self.board.advisory_preview(AdvisoryKind::Challenge, &a.project_id, Some(&subject), Some(id), None)?;
                 if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
-                    return Err(AbError::Conflict("What the Challenge would get changed since it was shown; check it again and confirm".into()));
+                    return Err(changed("What the Challenge would get"));
                 }
-                let p = self.board.confirmation_preview("challenge.start", &a.project_id, Board::challenge_start_details(&a, None))?;
-                Ok(Some(p.confirm_gui()))
             }
             Dialog::StartBatch { requests, shown, .. } => {
                 let p = self.batch_preview(requests)?;
-                if &p.summary() != shown {
-                    return Err(AbError::Conflict("The combined preview changed since it was shown; check it again and confirm".into()));
+                if &p.lines != shown {
+                    return Err(changed("The combined preview"));
                 }
-                if p.confirm_word() != "y" {
-                    return Err(AbError::Invalid("one of the runs is UNCAGED; start that one on its own, where you type UNCAGED".into()));
+                if p.any_uncaged {
+                    return Err(AbError::Invalid("one of the runs is UNCAGED; start that one on its own".into()));
                 }
-                Ok(Some(p.confirm_gui()))
             }
-            _ => Ok(None),
+            _ => {}
         }
+        Ok(())
     }
 
+    /// Stop, close and reject are single clicks: they run now.
     pub fn stage_action(&mut self, action: Dialog) {
-        if let Err(e) = self.stage_confirmation(action) {
-            self.fail(&e);
-        }
+        self.commit_dialog(action);
     }
 
 
@@ -556,6 +528,13 @@ impl App {
                     self.jobs.spawn_overlaps(&self.cfg, p, self.ctx.clone());
                 }
             }
+            Action::MarkAllSeen(project) => {
+                let r = self.board.mark_all_seen(Some(&project));
+                if let Some(n) = self.result(r) {
+                    self.ok(format!("Marked {n} item(s) as seen."));
+                    self.refresh();
+                }
+            }
             Action::OpenProject(id) => self.open_project(&id),
             Action::OpenTask(id) => self.open_task(&id),
             Action::Go(v) => {
@@ -566,7 +545,7 @@ impl App {
                 self.refresh();
             }
             Action::MoveTask { id, to } => {
-                let r = self.board.move_task(&self.actor(), &id, to, &MoveOpts::default(), None);
+                let r = self.board.move_task(&self.actor(), &id, to, &MoveOpts::default());
                 if let Some(o) = self.result(r) {
                     let w = if o.warnings.is_empty() { String::new() } else { format!("\nGaps: {}", o.warnings.join("; ")) };
                     self.ok(format!("Moved to {}{w}", o.task.status.label()));
@@ -614,7 +593,7 @@ impl App {
             Action::PrepareBatch => {
                 let requests: Vec<String> = self.batch_sel.iter().cloned().collect();
                 match self.batch_preview(&requests) {
-                    Ok(p) => self.dialog = Some(Dialog::StartBatch { requests, shown: p.summary(), open_terminals: true }),
+                    Ok(p) => self.dialog = Some(Dialog::StartBatch { requests, shown: p.lines, open_terminals: true }),
                     Err(e) => self.fail(&e),
                 }
             }
@@ -659,7 +638,6 @@ impl App {
                     base,
                     model,
                     uncaged: opts.uncaged,
-                    uncaged_text: String::new(),
                     open_terminal: opts.open_terminal,
                     request,
                     show_mounts: false,
@@ -675,7 +653,7 @@ impl App {
                 }
             }
             Action::RequestReview(id) => {
-                let r = self.board.move_task(&self.actor(), &id, TaskStatus::Review, &MoveOpts::default(), None);
+                let r = self.board.move_task(&self.actor(), &id, TaskStatus::Review, &MoveOpts::default());
                 match r {
                     Ok(o) => {
                         self.ok(format!("In review. Gaps shown on the task: {}", if o.warnings.is_empty() { "none recorded".into() } else { o.warnings.join("; ") }));
@@ -749,7 +727,7 @@ impl App {
         }
     }
 
-    pub fn commit_dialog(&mut self, d: Dialog, confirmation: Option<HumanConfirmation>) -> bool {
+    pub fn commit_dialog(&mut self, d: Dialog) -> bool {
         // Returns true when the dialog is finished (successfully); false keeps it open.
         let actor = self.actor();
         match d {
@@ -769,7 +747,7 @@ impl App {
                 }
             }
             Dialog::RegisterRepo { project, path, label, base } => {
-                let r = self.board.add_repository(&actor, &project, path.trim(), &label, if base.trim().is_empty() { None } else { Some(base.trim()) }, confirmation);
+                let r = self.board.add_repository(&actor, &project, path.trim(), &label, if base.trim().is_empty() { None } else { Some(base.trim()) });
                 if let Some(rp) = self.result(r) {
                     self.ok(format!("Registered {} (not modified).", rp.path));
                     self.refresh();
@@ -777,7 +755,7 @@ impl App {
                 }
             }
             Dialog::RegisterFolder { project, path } => {
-                let r = self.board.add_work_folder(&actor, &project, path.trim(), "", confirmation);
+                let r = self.board.add_work_folder(&actor, &project, path.trim(), "");
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
@@ -828,7 +806,7 @@ impl App {
                 }
             }
             Dialog::StartRun { task_id, open_terminal, request, opts, .. } => {
-                let r = self.board.start_run(&actor, &task_id, &opts, confirmation, request.as_deref());
+                let r = self.board.start_run(&actor, &task_id, &opts, request.as_deref());
                 if let Some(run) = self.result(r) {
                     self.ok(format!("Started run {}{}", run.id, if run.caged { " (caged)" } else { " (UNCAGED)" }));
                     self.refresh();
@@ -843,7 +821,7 @@ impl App {
             }
             Dialog::Orchestrator { project, model, .. } => {
                 let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
-                let r = self.board.open_orchestrator(&actor, &project, model_opt.as_deref(), confirmation);
+                let r = self.board.open_orchestrator(&actor, &project, model_opt.as_deref());
                 if let Some(o) = self.result(r) {
                     self.ok(if o.attached { "Attached to the open orchestrator session." } else { "Orchestrator started; its first message is the current board state." });
                     self.refresh();
@@ -867,13 +845,13 @@ impl App {
                     Ok(agentboard_core::runs::BatchItem { task_id: req.task_id, request_id: Some(id.clone()), opts })
                 }).collect();
                 let Some(items) = self.result(items) else { return false };
-                let r = self.board.start_runs_batch(&actor, &items, confirmation);
+                let r = self.board.start_runs_batch(&actor, &items);
                 if let Some(outcomes) = self.result(r) {
                     let failed: Vec<String> = outcomes.iter().filter_map(|o| o.run.as_ref().err().map(|e| format!("{}: {e}", o.task_id))).collect();
                     let started: Vec<String> = outcomes.iter().filter_map(|o| o.run.as_ref().ok().map(|r| r.id.clone())).collect();
                     self.batch_sel.clear();
                     if failed.is_empty() {
-                        self.ok(format!("Started {} runs with one confirmation.", started.len()));
+                        self.ok(format!("Started {} runs together.", started.len()));
                     } else {
                         self.toast = Some(Toast { text: format!("{} started, {} could not be launched and are marked failed:\n{}", started.len(), failed.len(), failed.join("\n")), error: true, since: Instant::now() });
                     }
@@ -898,7 +876,7 @@ impl App {
                 }
             }
             Dialog::ChallengePreview { id, .. } => {
-                let r = self.board.start_challenge(&actor, &id, None, confirmation);
+                let r = self.board.start_challenge(&actor, &id, None);
                 if let Some(a) = self.result(r) {
                     self.ok("Challenge started: a fresh session that sees only the claim and its evidence.");
                     self.refresh();
@@ -912,7 +890,7 @@ impl App {
                     self.fail(&AbError::ApprovalRequired("tick the box to acknowledge the open issues, or cancel and resolve them".into()));
                     return false;
                 }
-                let r = self.board.approve_done_selected(&actor, &task_id, &note, ack, final_id.as_deref(), Some(&stamp), confirmation);
+                let r = self.board.approve_done_selected(&actor, &task_id, &note, ack, final_id.as_deref(), Some(&stamp));
                 if let Some(o) = self.result(r) {
                     self.ok(format!("Task marked done by you. {}", o.warnings.join(" ")));
                     self.refresh();
@@ -920,14 +898,14 @@ impl App {
                 }
             }
             Dialog::Block { task_id, reason } => {
-                let r = self.board.move_task(&actor, &task_id, TaskStatus::Blocked, &MoveOpts { reason: Some(reason), ..Default::default() }, None);
+                let r = self.board.move_task(&actor, &task_id, TaskStatus::Blocked, &MoveOpts { reason: Some(reason), ..Default::default() });
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
             Dialog::Override { task_id, to, reason } => {
-                let r = self.board.move_task(&actor, &task_id, to, &MoveOpts { reason: Some(reason), force: true, expected_version: None }, confirmation);
+                let r = self.board.move_task(&actor, &task_id, to, &MoveOpts { reason: Some(reason), force: true, expected_version: None });
                 if let Some(o) = self.result(r) {
                     self.ok(format!("Override recorded in the history. {}", o.warnings.join("; ")));
                     self.refresh();
@@ -935,14 +913,14 @@ impl App {
                 }
             }
             Dialog::NewDecision { project, task, title, body } => {
-                let r = self.board.add_decision(&actor, &project, task.as_deref(), &title, &body, None, None);
+                let r = self.board.add_decision(&actor, &project, task.as_deref(), &title, &body, None);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
             Dialog::Decide { id, outcome, .. } => {
-                let r = self.board.decide(&actor, &id, &outcome, confirmation);
+                let r = self.board.decide(&actor, &id, &outcome);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
@@ -958,7 +936,7 @@ impl App {
                 }
             }
             Dialog::MarkRun { run_id, status, reason, force } => {
-                let r = self.board.mark_run(&actor, &run_id, status, &reason, force, confirmation);
+                let r = self.board.mark_run(&actor, &run_id, status, &reason, force);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
@@ -967,14 +945,14 @@ impl App {
             Dialog::SubmitReport { task_id, rtype, summary, tests, open_items } => {
                 let r = report_body(rtype, &summary, &tests, &open_items);
                 let Some(body) = self.result(r) else { return false };
-                let r = self.board.submit_user_report(&actor, &task_id, &body, confirmation);
+                let r = self.board.submit_user_report(&actor, &task_id, &body);
                 if self.result(r).is_some() {
                     self.refresh();
                     return true;
                 }
             }
             Dialog::StopRun { run_id } => {
-                let r = self.board.stop_run(&actor, &run_id, confirmation);
+                let r = self.board.stop_run(&actor, &run_id);
                 if let Some(message) = self.result(r) {
                     self.ok(message);
                     self.refresh();
@@ -982,21 +960,20 @@ impl App {
                 }
             }
             Dialog::CloseSession { run_id } => {
-                let r = self.board.close_session(&actor, &run_id, confirmation);
+                let r = self.board.close_session(&actor, &run_id);
                 if self.result(r).is_some() {
                     self.ok("Closed the tmux session of this run.");
                     return true;
                 }
             }
             Dialog::RejectRequest { request_id } => {
-                let r = self.board.close_start_request(&actor, &request_id, "rejected", None, "rejected in GUI", confirmation);
+                let r = self.board.close_start_request(&actor, &request_id, "rejected", None, "rejected in GUI");
                 if self.result(r).is_some() {
                     self.ok("Start request rejected.");
                     self.refresh();
                     return true;
                 }
             }
-            Dialog::Confirm { .. } => return false,
             Dialog::Diff { .. } | Dialog::Help => return true,
         }
         false

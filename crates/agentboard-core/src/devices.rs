@@ -8,7 +8,7 @@
 //! `/dev/mem`, `/dev/kmsg`, TPM, MTD flash, and the host's `/dev/pts` and `/dev/shm`.
 //!
 //! The list is taken once, when the start is previewed, stored with the run and shown in the
-//! confirmation. A device plugged in later is only seen by runs started afterwards (directory
+//! start dialog. A device plugged in later is only seen by runs started afterwards (directory
 //! classes such as `/dev/bus/usb` show later nodes of that directory live, a convenience that does
 //! not widen the classes).
 

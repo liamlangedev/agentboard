@@ -1,5 +1,5 @@
 //! The real omp binary as orchestrator and as a worker that receives a message, through AgentBoard's
-//! production path (confirmation on a PTY, per-session cage, pinned settings, the advisory extension).
+//! production path (one `--actor user` command, per-session cage, pinned settings, the advisory extension).
 //!
 //! NO MODEL IS CALLED and no real credential is used: the login is a fake token, the cage has no network,
 //! and the turns are played by a scripted provider (omp's own mock provider) registered by a test-only
@@ -63,13 +63,10 @@ fn wait_until(secs: u64, mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
-/// Open the orchestrator as the owner does (PTY confirmation); returns the session id.
+/// Open the orchestrator as the owner does (one command, no terminal); returns the session id.
 fn open_orchestrator(s: &Scratch, project: &str) -> String {
     let args = ["--json", "--actor", "user", "orchestrator", "open", project, "--no-terminal"];
-    let (child, mut tty, prompt) = pty_command(s, &args, "y");
-    assert!(prompt.contains("Start the orchestrator session") && prompt.contains("Agent: omp omp/"), "{prompt}");
-    Scratch::answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
+    let out = s.detached(&args);
     assert!(out.status.success(), "open failed: {}", String::from_utf8_lossy(&out.stderr));
     s.json(&["orchestrator", "list", "--project", project]).as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_owned()
 }
@@ -284,15 +281,11 @@ fn a_message_reaches_a_real_omp_worker_at_its_next_turn_labelled_as_from_the_orc
     let task = s.ready_task();
     // a production start gives the cage, the extension and the command line; it is ended before the scripted run
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
-    let (child, mut tty, _) = pty_command(&s, &start, "y");
-    Scratch::answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&start).status.success());
     let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
     assert!(s.wait_status(&run, &["waiting_for_user"], 60), "status {}", s.run_status(&run));
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    let (stopper, mut tty2, _) = pty_command(&s, &stop, "y");
-    Scratch::answer(&mut tty2, "y");
-    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 30));
 
     let b = s.board();

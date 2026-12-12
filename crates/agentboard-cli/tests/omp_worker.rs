@@ -1,5 +1,5 @@
-//! End to end: omp (and Pi) as workers in the real cage, with real tmux and a PTY standing in for the
-//! human, but a stand-in script instead of the agent, so no model is ever called.
+//! End to end: omp (and Pi) as workers in the real cage, with real tmux, and the owner played by
+//! `--actor user` without a terminal, but a stand-in script instead of the agent, so no model is ever called.
 //!
 //! The stand-in answers `--version`, `--help`, `config list` and `token` like omp would, and as the
 //! "agent" it records what it can see from inside the cage (arguments, environment, /dev, a plot).
@@ -9,7 +9,6 @@ mod common;
 use agentboard_core::omp;
 use common::*;
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const TOKEN: &str = "standin-token-0123456789abcdef";
@@ -62,12 +61,8 @@ fn env_names(text: &str) -> Vec<String> {
     text.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k.to_string())).collect()
 }
 
-fn answer(tty: &mut std::fs::File, word: &str) {
-    writeln!(tty, "{word}").unwrap();
-}
-
 #[test]
-fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_command_line() {
+fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     let s = Scratch::new("omptest", "");
     let d = s.path().to_path_buf();
     let hw = host_hardware();
@@ -117,17 +112,20 @@ fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_comman
     assert!(text.contains("[CREDENTIALS]") && text.contains("devices:    all hardware") && text.contains("agent:      omp"), "{text}");
 
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
-    // Without a human nothing starts.
-    assert!(!s.detached(&start).status.success());
-    assert!(s.runs().is_empty(), "a start without a terminal must not create a run");
+    // An agent's label cannot start it.
+    assert!(!s.detached(&["--json", "--actor", "hermes", "run", "start", &task, "--harness", "omp", "--no-terminal"]).status.success());
+    assert!(s.runs().is_empty(), "a start by another actor must not create a run");
 
-    // The human sees the harness, the program identity, the login and the devices before typing.
-    let (child, mut tty, prompt) = pty_command(&s, &start, "y");
-    for want in ["Agent: omp omp/19.4.11", &format!("sha256 {}", &sha256(&canonical)[..16]), "Program: ", "Model: stand/model", "Login: standin token handed to the run", "Devices: all hardware"] {
-        assert!(prompt.contains(want), "the confirmation must show '{want}':\n{prompt}");
-    }
-    answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
+    // What the owner reads before starting: the harness, the program identity, the login and the devices.
+    let preview = s.json(&["run", "preview", &task, "--harness", "omp"]);
+    assert_eq!(preview["harness"], "omp");
+    assert_eq!(preview["binary"]["version"], "omp/19.4.11");
+    assert_eq!(preview["binary"]["sha256"], sha256(&canonical));
+    assert_eq!(preview["model"], "stand/model");
+    assert_eq!(preview["plan"]["agent"]["credential_provider"], "standin");
+    assert!(preview["plan"]["devices"].as_str().unwrap().starts_with("all"), "{}", preview["plan"]["devices"]);
+    // One command, no terminal, no prompt.
+    let out = s.detached(&start);
     assert!(out.status.success(), "start failed: {}", String::from_utf8_lossy(&out.stderr));
     let runs = s.runs();
     assert_eq!(runs.len(), 1, "{runs:?}");
@@ -139,10 +137,8 @@ fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_comman
     assert!(s.wait_file(&out_dir.join("diag-done"), 30), "the stand-in never ran inside the cage; status {}", s.run_status(&run));
     assert!(matches!(s.run_status(&run).as_str(), "running" | "waiting_for_user"));
 
-    // A second start of the same task is refused even with a valid human confirmation.
-    let (second, mut tty2, _) = pty_command(&s, &start, "y");
-    answer(&mut tty2, "y");
-    assert!(!second.wait_with_output().unwrap().status.success(), "a second active run for one task must be refused");
+    // A second start of the same task is refused: one active run per task.
+    assert!(!s.detached(&start).status.success(), "a second active run for one task must be refused");
     assert_eq!(s.runs().len(), 1);
 
     // --- what the agent saw from inside the cage
@@ -194,13 +190,11 @@ fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_comman
     assert_eq!(std::fs::read_to_string(&token_file).unwrap(), TOKEN);
     assert_eq!(std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(&token_file).unwrap()) & 0o777, 0o600);
 
-    // Stopping needs a human too, and ends the run.
+    // Stopping is the user's, and ends the run.
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    assert!(!s.detached(&stop).status.success());
-    let (stopper, mut tty3, _) = pty_command(&s, &stop, "y");
-    answer(&mut tty3, "y");
-    assert!(stopper.wait_with_output().unwrap().status.success());
-    assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20), "run did not end after the confirmed stop (status {})", s.run_status(&run));
+    assert!(!s.detached(&["--json", "--actor", "hermes", "run", "stop", &run]).status.success());
+    assert!(s.detached(&stop).status.success());
+    assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20), "run did not end after the stop (status {})", s.run_status(&run));
     assert!(!token_file.exists(), "the login token must be deleted when the run ends");
 
     // The secret is nowhere in what AgentBoard keeps.
@@ -220,10 +214,10 @@ fn an_omp_start_is_confirmed_caged_identified_and_keeps_the_login_off_the_comman
     let _ = std::fs::remove_file(shm_marker);
 }
 
-/// A runner is a fresh process, so it must recompute the binary identity after the user confirms.
+/// A runner is a fresh process, so it must recompute the binary identity after the owner starts it.
 /// The test credential command mutates only this scratch stand-in after preparation.
 #[test]
-fn the_runner_rehashes_the_confirmed_omp_and_cleans_up_if_it_changed() {
+fn the_runner_rehashes_the_previewed_omp_and_cleans_up_if_it_changed() {
     let s = Scratch::new("omprehash", "");
     let d = s.path().to_path_buf();
     let omp_bin = d.join("bin/omp");
@@ -232,7 +226,7 @@ fn the_runner_rehashes_the_confirmed_omp_and_cleans_up_if_it_changed() {
     make_executable(
         &fetch,
         &format!(
-            "#!/bin/sh\nprintf '\\n# swapped after confirmation\\n' >> '{}'\nprintf '%s\\n' '{}'\n",
+            "#!/bin/sh\nprintf '\\n# swapped after the start\\n' >> '{}'\nprintf '%s\\n' '{}'\n",
             omp_bin.display(), TOKEN
         ),
     );
@@ -249,10 +243,7 @@ fn the_runner_rehashes_the_confirmed_omp_and_cleans_up_if_it_changed() {
 
     let task = s.ready_task();
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
-    let (child, mut tty, prompt) = pty_command(&s, &start, "y");
-    assert!(prompt.contains("Program: ") && prompt.contains("sha256 "), "{prompt}");
-    answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
+    let out = s.detached(&start);
     assert!(out.status.success(), "start failed before the runner could check the program: {}", String::from_utf8_lossy(&out.stderr));
 
     let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
@@ -264,7 +255,7 @@ fn the_runner_rehashes_the_confirmed_omp_and_cleans_up_if_it_changed() {
 /// Explicitly uncaged omp gets host paths and the small set of AgentBoard variables. This uses a
 /// scratch binary that records only non-secret diagnostics; no provider/model is contacted.
 #[test]
-fn an_explicitly_uncaged_omp_uses_host_paths_and_runs_only_after_confirmation() {
+fn an_explicitly_uncaged_omp_uses_host_paths_and_is_flagged() {
     let s = Scratch::new("ompun", "");
     let d = s.path().to_path_buf();
     let omp_bin = d.join("bin/omp");
@@ -288,12 +279,11 @@ fn an_explicitly_uncaged_omp_uses_host_paths_and_runs_only_after_confirmation() 
 
     let task = s.ready_task();
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--uncaged", "--no-terminal"];
-    assert!(!s.detached(&start).status.success(), "uncaged start needs the human's typed confirmation");
+    assert!(!s.detached(&["--json", "--actor", "hermes", "run", "start", &task, "--harness", "omp", "--uncaged", "--no-terminal"]).status.success(), "an uncaged start is the owner's");
     assert!(s.runs().is_empty());
-    let (child, mut tty, prompt) = pty_command(&s, &start, "UNCAGED");
-    assert!(prompt.contains("UNCAGED") && prompt.contains("Agent: omp"), "{prompt}");
-    answer(&mut tty, "UNCAGED");
-    let out = child.wait_with_output().unwrap();
+    let preview = s.json(&["run", "preview", &task, "--harness", "omp", "--uncaged"]);
+    assert_eq!(preview["caged"], false, "the preview says UNCAGED");
+    let out = s.detached(&start);
     assert!(out.status.success(), "start failed: {}", String::from_utf8_lossy(&out.stderr));
 
     let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
@@ -317,9 +307,7 @@ fn an_explicitly_uncaged_omp_uses_host_paths_and_runs_only_after_confirmation() 
     assert!(env.contains(&format!("agent_dir={}", s.run_dir(&run).join("omp-agent").display())), "{env}");
 
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    let (stopper, mut tty, _) = pty_command(&s, &stop, "y");
-    answer(&mut tty, "y");
-    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20));
     assert!(!s.run_dir(&run).join("credentials/token").exists());
 }
@@ -352,10 +340,7 @@ fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
     assert!(preview["plan"]["devices"].as_str().unwrap().starts_with("none"), "{}", preview["plan"]["devices"]);
 
     let start = ["--json", "--actor", "user", "run", "start", &task, "--no-terminal"];
-    let (child, mut tty, prompt) = pty_command(&s, &start, "y");
-    assert!(prompt.contains("Devices: none") && prompt.contains("Agent: pi"), "{prompt}");
-    answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&start).status.success());
     let runs = s.runs();
     assert_eq!(runs.len(), 1);
     let run = runs[0]["id"].as_str().unwrap().to_owned();
@@ -377,9 +362,7 @@ fn a_pi_run_is_unchanged_devices_none_hides_all_hardware_and_plots_work() {
     assert!(argv.lines().any(|l| l == "/agentboard/ext/agentboard.ts") && argv.lines().any(|l| l == "--no-mcp"), "{argv}");
     // stop
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    let (stopper, mut tty2, _) = pty_command(&s, &stop, "y");
-    answer(&mut tty2, "y");
-    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 20));
 }
 
@@ -398,9 +381,7 @@ fn a_crashed_omp_run_is_reconciled_and_its_login_token_is_swept() {
     .unwrap();
     let task = s.ready_task();
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
-    let (child, mut tty, _) = pty_command(&s, &start, "y");
-    answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&start).status.success());
     let run_row = s.runs()[0].clone();
     let run = run_row["id"].as_str().unwrap().to_owned();
     assert!(s.wait_file(&s.run_dir(&run).join("output/diag-done"), 30));
@@ -414,9 +395,7 @@ fn a_crashed_omp_run_is_reconciled_and_its_login_token_is_swept() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(s.run_status(&run), "interrupted");
     assert!(!token_file.exists(), "a crash must not leave the login token behind");
-    // the task can get a new run only through a new confirmed start (the old one is not active any more)
-    let (second, mut tty2, _) = pty_command(&s, &start, "y");
-    answer(&mut tty2, "y");
-    assert!(second.wait_with_output().unwrap().status.success(), "a new start is possible after a crash");
+    // the task can get a new run only through a new start by the owner (the old one is not active any more)
+    assert!(s.detached(&start).status.success(), "a new start is possible after a crash");
     assert_eq!(s.runs().len(), 2);
 }

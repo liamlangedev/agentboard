@@ -1,5 +1,5 @@
 //! The orchestrator, combined starts, messages to workers and Challenge, end to end: real tmux, real
-//! bubblewrap cages, real runners and a PTY standing in for the human, but a stand-in script instead of
+//! bubblewrap cages, real runners and the owner played by `--actor user` without a terminal, but a stand-in script instead of
 //! omp, so no model is ever called. The stand-in "agent" looks around from inside the cage and talks to the
 //! bridge socket with python, the way the extension's tools do.
 
@@ -59,19 +59,17 @@ fn live_sessions(s: &Scratch) -> Vec<String> {
     String::from_utf8_lossy(&s.tmux(&["ls", "-F", "#{session_name}"]).stdout).lines().map(str::to_owned).collect()
 }
 
-fn open_orchestrator_with_human(s: &Scratch, project: &str) -> (String, String) {
+fn open_orchestrator_as_owner(s: &Scratch, project: &str) -> String {
     let args = ["--json", "--actor", "user", "orchestrator", "open", project, "--no-terminal"];
-    let (child, mut tty, prompt) = pty_command(s, &args, "y");
-    Scratch::answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
+    let out = s.detached(&args);
     assert!(out.status.success(), "open failed: {}", String::from_utf8_lossy(&out.stderr));
     let sessions = s.json(&["orchestrator", "list", "--project", project]);
     let last = sessions.as_array().unwrap().last().unwrap().clone();
-    (last["id"].as_str().unwrap().to_owned(), prompt)
+    last["id"].as_str().unwrap().to_owned()
 }
 
 #[test]
-fn the_orchestrator_is_confirmed_caged_attaches_once_serves_the_bridge_and_resumes_with_fresh_state() {
+fn the_orchestrator_is_caged_attaches_once_serves_the_bridge_and_resumes_with_fresh_state() {
     let s = Scratch::new("orch", "");
     let d = s.path().to_path_buf();
     let work = d.join("work");
@@ -87,7 +85,7 @@ fn the_orchestrator_is_confirmed_caged_attaches_once_serves_the_bridge_and_resum
 
     // what the stand-in "orchestrator" will try over the bridge, among them everything it must not be able to do
     let calls = json!([
-        {"op": "task_create", "args": {"title": "From the orchestrator", "description": "d", "acceptance_criteria": "a", "ready": true}},
+        {"op": "task_create", "args": {"title": "From the orchestrator", "description": "d", "acceptance_criteria": "a"}},
         {"op": "decision_open", "args": {"title": "Open question from the orchestrator"}},
         {"op": "overview", "args": {}},
         {"op": "decide", "args": {"decision_id": decision, "outcome": "yes"}},
@@ -96,27 +94,31 @@ fn the_orchestrator_is_confirmed_caged_attaches_once_serves_the_bridge_and_resum
         {"op": "run_request", "args": {"task_id": existing, "uncaged": true}},
         {"op": "task_show", "args": {"task_id": other_task}},
         {"op": "add_folder", "args": {"path": "/home"}},
-        {"op": "task_create", "args": {"title": "elsewhere", "workdir": "/tmp"}}
+        {"op": "task_create", "args": {"title": "elsewhere", "workdir": "/tmp"}},
+        {"op": "task_move", "args": {"task_id": existing, "to": "ready"}},
+        {"op": "task_update", "args": {"task_id": existing, "status": "ready"}}
     ]);
     let od = orchestrator_dir(&s, &project);
     std::fs::create_dir_all(od.join("scratch")).unwrap();
     std::fs::write(od.join("scratch/calls.json"), calls.to_string()).unwrap();
 
-    // without a human nothing starts: no terminal, no session
-    let refused = s.detached(&["--json", "--actor", "user", "orchestrator", "open", &project, "--no-terminal"]);
+    // another actor cannot open it: no session
+    let refused = s.detached(&["--json", "--actor", "hermes", "orchestrator", "open", &project, "--no-terminal"]);
     assert_eq!(refused.status.code(), Some(5), "{}", String::from_utf8_lossy(&refused.stderr));
     assert!(s.json(&["orchestrator", "list"]).as_array().unwrap().is_empty());
 
-    // the human sees what the session is and what it may touch before typing y
-    let (first, prompt) = open_orchestrator_with_human(&s, &project);
-    for want in ["Start the orchestrator session: project Nora", "Agent: omp omp/19.4.11", "Model: stand/model", "Login: standin token", "Mounts: read-only:"] {
-        assert!(prompt.contains(want), "the confirmation must show '{want}':\n{prompt}");
-    }
-    assert!(prompt.contains(&work.display().to_string()), "the registered folder is named as read-only: {prompt}");
+    // what the owner reads before opening (the dialog): the program, model, login and what it may touch
+    let pv = s.board().advisory_preview(agentboard_core::model::AdvisoryKind::Orchestrator, &project, None, None, None).unwrap();
+    assert_eq!(pv.binary.as_ref().unwrap().version, "omp/19.4.11");
+    assert_eq!(pv.model.as_deref(), Some("stand/model"));
+    assert_eq!(pv.plan.agent.as_ref().and_then(|a| a.credential_provider.as_deref()), Some("standin"));
+    assert!(pv.access.starts_with("read-only:") && pv.access.contains(&work.display().to_string()), "the registered folder is named as read-only: {}", pv.access);
+    // one command opens it: no prompt, no terminal
+    let first = open_orchestrator_as_owner(&s, &project);
     let out = od.join("output");
     assert!(s.wait_file(&out.join("diag-done"), 40), "the stand-in orchestrator never ran; {:?}", s.json(&["orchestrator", "list"]));
 
-    // opening it again attaches to the live session: no confirmation, no second process
+    // opening it again attaches to the live session: no second process
     let again = s.detached(&["--json", "--actor", "user", "orchestrator", "open", &project, "--no-terminal"]);
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     let sessions = s.json(&["orchestrator", "list", "--project", &project]);
@@ -156,10 +158,10 @@ fn the_orchestrator_is_confirmed_caged_attaches_once_serves_the_bridge_and_resum
     let results: Value = serde_json::from_str(&std::fs::read_to_string(od.join("scratch/results.json")).unwrap()).unwrap();
     let r = |i: usize| results[i].clone();
     assert_eq!(r(0)["ok"], true, "{}", r(0));
-    assert_eq!(r(0)["result"]["status"], "ready");
+    assert_eq!(r(0)["result"]["status"], "backlog", "the orchestrator creates ideas");
     assert_eq!(r(1)["ok"], true);
     assert!(r(2)["result"]["text"].as_str().unwrap().contains("Existing idea"));
-    for i in 3..10 {
+    for i in 3..12 {
         assert_eq!(r(i)["ok"], false, "call {i} must be refused: {}", r(i));
     }
     assert!(r(7)["error"].as_str().unwrap().contains("not found"), "another project's task: {}", r(7));
@@ -187,19 +189,21 @@ fn the_orchestrator_is_confirmed_caged_attaches_once_serves_the_bridge_and_resum
     let before = std::fs::read_to_string(&session_file).unwrap();
 
     // the board changes while the orchestrator is away; reopening continues the SAME session directory
-    // and hands it the CURRENT state as its first message
+    // and hands it only what changed since its last open
     s.create(&["task", "create", &project, "Added while you were away"]);
     let _ = std::fs::remove_file(out.join("diag-done"));
     let _ = std::fs::remove_file(od.join("scratch/calls.json"));
-    let (second, prompt2) = open_orchestrator_with_human(&s, &project);
+    let second = open_orchestrator_as_owner(&s, &project);
     assert_ne!(first, second, "a new process incarnation");
-    assert!(prompt2.contains("Start the orchestrator session"), "starting again needs the human again");
     assert!(s.wait_file(&out.join("diag-done"), 40), "the second incarnation never ran");
     let argv2 = read("argv.txt");
     assert!(argv2.lines().any(|l| l == "--continue"), "the session is continued: {argv2}");
     let opening2 = read("opening-seen.md");
-    assert!(opening2.contains("Added while you were away") && opening2.contains("From the orchestrator") && opening2.contains("CURRENT state"), "{opening2}");
-    assert!(!opening2.contains("NEW project"), "{opening2}");
+    assert!(opening2.contains("Added while you were away") && opening2.contains("From the orchestrator"), "{opening2}");
+    assert!(opening2.contains("only the changes since you were last opened") && opening2.contains("board_overview"), "{opening2}");
+    assert!(opening2.contains("task.created") && opening2.contains("full text"), "the raw events and the full text of what changed: {opening2}");
+    assert!(!opening2.contains("Existing idea") && !opening2.contains("Which sensor?"), "what did not change is not sent again: {opening2}");
+    assert!(!opening2.contains("NEW project") && !opening2.contains("# State of project"), "{opening2}");
     assert_eq!(std::fs::read_to_string(&session_file).unwrap(), before, "same session directory, untouched by AgentBoard");
     assert_eq!(s.json(&["orchestrator", "list", "--project", &project]).as_array().unwrap().len(), 2);
     std::fs::write(od.join("scratch/exit"), "").unwrap();
@@ -226,13 +230,10 @@ fn a_new_project_shell_gets_its_orchestrator_with_the_interview_prompt() {
     standin_omp(&d.join("bin/omp"), "cp /agentboard/in/opening.md /agentboard/out/opening-seen.md\nexec sleep 300\n");
     s.use_omp(&d.join("bin/omp"), "");
     let args = ["--json", "--actor", "user", "orchestrator", "new", "Silent speech glasses", "--no-terminal"];
-    assert!(!s.detached(&args).status.success());
-    let (child, mut tty, prompt) = pty_command(&s, &args, "y");
-    assert!(prompt.contains("Silent speech glasses"), "{prompt}");
-    Scratch::answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(!s.detached(&["--json", "--actor", "hermes", "orchestrator", "new", "Silent speech glasses", "--no-terminal"]).status.success());
+    assert!(s.detached(&args).status.success());
     let projects = s.json(&["project", "list"]);
-    // the attempt without a human left a bare project shell (harmless: its orchestrator can still be opened later)
+    // the attempt by another actor left a bare project shell (harmless: its orchestrator can still be opened later)
     let shells: Vec<&Value> = projects.as_array().unwrap().iter().filter(|p| p["name"] == "Silent speech glasses").collect();
     assert_eq!(shells.len(), 2, "{projects}");
     let p = shells.iter().find(|p| s.json(&["orchestrator", "list", "--project", p["id"].as_str().unwrap()]).as_array().unwrap().len() == 1).expect("the project with the session");
@@ -245,7 +246,7 @@ fn a_new_project_shell_gets_its_orchestrator_with_the_interview_prompt() {
 }
 
 #[test]
-fn several_start_requests_become_one_combined_preview_one_confirmation_and_one_run_each() {
+fn several_start_requests_become_one_combined_preview_one_command_and_one_run_each() {
     let s = Scratch::new("batch", "");
     let d = s.path().to_path_buf();
     standin_omp(&d.join("bin/omp"), "exec sleep 300\n");
@@ -265,20 +266,17 @@ fn several_start_requests_become_one_combined_preview_one_confirmation_and_one_r
     assert_eq!(refused.status.code(), Some(5), "{}", String::from_utf8_lossy(&refused.stderr));
     assert!(s.runs().is_empty());
 
-    // ONE prompt for all three, listing each run; the human types y once
-    let args = ["--json", "--actor", "user", "run", "approve", &q1, &q2, &q3, "--no-terminal"];
-    let (child, mut tty, prompt) = pty_command(&s, &args, "y");
-    assert!(prompt.contains("Start runs: 3 runs with ONE confirmation"), "{prompt}");
+    // the owner's single command: the combined preview (one line per run) is printed, all three start
+    let args = ["--actor", "user", "run", "approve", &q1, &q2, &q3, "--no-terminal"];
+    let out = s.detached(&args);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let prompt = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(prompt.contains("Start runs: 3 runs"), "{prompt}");
     for (n, title) in [(1, "T1 sensor"), (2, "T2 filter"), (3, "T3 model")] {
         assert!(prompt.contains(&format!("Run {n}: {title}")), "run {n} must be listed with its own facts:\n{prompt}");
     }
     assert!(prompt.matches("omp omp/19.4.11").count() == 3 && prompt.matches("model stand/model").count() == 3, "{prompt}");
     assert!(prompt.contains("Overlap: ") && prompt.contains("work DIRECTLY in the same folder"), "tasks that share a folder show the overlap warning in the combined preview:\n{prompt}");
-    // nothing started before the answer
-    assert!(s.runs().is_empty());
-    Scratch::answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let runs = s.runs();
     assert_eq!(runs.len(), 3, "{runs:?}");
     let mut tasks: Vec<&str> = runs.iter().map(|r| r["task_id"].as_str().unwrap()).collect();
@@ -293,17 +291,18 @@ fn several_start_requests_become_one_combined_preview_one_confirmation_and_one_r
     assert_eq!(s.json(&["run", "requests", "--all"]).as_array().unwrap().iter().filter(|r| r["status"] == "approved").count(), 3);
     assert_eq!(live_sessions(&s).iter().filter(|n| n.starts_with("ab-r-")).count(), 3, "three tmux sessions, three cages");
 
-    // two humans confirming the same combined preview at once: exactly one wins, no duplicate runs
+    // two combined starts of the same requests at once: exactly one wins, no duplicate runs
     let (t4, t5) = (mk("T4"), mk("T5"));
     let (q4, q5) = (request(&t4), request(&t5));
     let args2 = ["--json", "--actor", "user", "run", "approve", &q4, &q5, "--no-terminal"];
-    let (c1, mut tty1, _) = pty_command(&s, &args2, "y");
-    let (c2, mut tty2, _) = pty_command(&s, &args2, "y");
-    Scratch::answer(&mut tty1, "y");
-    Scratch::answer(&mut tty2, "y");
-    let (o1, o2) = (c1.wait_with_output().unwrap(), c2.wait_with_output().unwrap());
+    let (h1, h2) = {
+        let (a, b) = (s.command(&args2), s.command(&args2));
+        let spawn = |mut c: std::process::Command| std::thread::spawn(move || { c.stdin(std::process::Stdio::null()); c.output().unwrap() });
+        (spawn(a), spawn(b))
+    };
+    let (o1, o2) = (h1.join().unwrap(), h2.join().unwrap());
     let codes = [o1.status.code(), o2.status.code()];
-    assert!(codes.contains(&Some(0)) && codes.iter().filter(|c| **c == Some(0)).count() == 1, "exactly one confirmation wins: {codes:?}\n{}\n{}", String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr));
+    assert!(codes.contains(&Some(0)) && codes.iter().filter(|c| **c == Some(0)).count() == 1, "exactly one start wins: {codes:?}\n{}\n{}", String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr));
     assert_eq!(s.runs().len(), 5, "no duplicate runs");
     let per_task = |t: &str| s.runs().iter().filter(|r| r["task_id"] == t).count();
     assert_eq!((per_task(&t4), per_task(&t5)), (1, 1));
@@ -326,8 +325,7 @@ fn a_run_that_cannot_be_launched_fails_alone_in_a_combined_start() {
     }
     {
         let b = s.board();
-        let c = b.confirmation_preview("project.register_repo", &project, json!({"path": repo.to_str().unwrap(), "label": "", "default_base": null})).unwrap().confirm_gui();
-        b.add_repository(&agentboard_core::model::Actor::user("test"), &project, repo.to_str().unwrap(), "", None, Some(c)).unwrap();
+        b.add_repository(&agentboard_core::model::Actor::user("test"), &project, repo.to_str().unwrap(), "", None).unwrap();
     }
     let repo_id = s.board().list_repositories(&project).unwrap()[0].id.clone();
     let good1 = s.create(&["task", "create", &project, "good 1", "--description", "d", "--acceptance", "a", "--workdir", work.to_str().unwrap(), "--ready"])["id"].as_str().unwrap().to_owned();
@@ -338,9 +336,7 @@ fn a_run_that_cannot_be_launched_fails_alone_in_a_combined_start() {
     std::fs::write(wt_parent.join(&bad), "a file where a directory has to be").unwrap();
     let reqs: Vec<String> = [&good1, &bad, &good2].iter().map(|t| s.create(&["run", "request", t, "--harness", "omp"])["id"].as_str().unwrap().to_owned()).collect();
     let args = ["--json", "--actor", "user", "run", "approve", &reqs[0], &reqs[1], &reqs[2], "--no-terminal"];
-    let (child, mut tty, _) = pty_command(&s, &args, "y");
-    Scratch::answer(&mut tty, "y");
-    let out = child.wait_with_output().unwrap();
+    let out = s.detached(&args);
     assert_eq!(out.status.code(), Some(6), "a partly failed combined start is reported: {}", String::from_utf8_lossy(&out.stderr));
     let runs = s.runs();
     assert_eq!(runs.len(), 3);
@@ -380,9 +376,7 @@ fn a_message_reaches_the_worker_is_shown_in_the_history_and_an_undelivered_one_s
     s.use_omp(&d.join("bin/omp"), "");
     let task = s.ready_task();
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
-    let (child, mut tty, _) = pty_command(&s, &start, "y");
-    Scratch::answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&start).status.success());
     let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
     let out = s.run_dir(&run).join("output");
     assert!(s.wait_file(&out.join("standin-ready"), 30));
@@ -418,9 +412,7 @@ fn a_message_reaches_the_worker_is_shown_in_the_history_and_an_undelivered_one_s
 
     // the run ends: the unacknowledged message reads `delivery unknown`; nothing is resent
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
-    let (stopper, mut tty3, _) = pty_command(&s, &stop, "y");
-    Scratch::answer(&mut tty3, "y");
-    assert!(stopper.wait_with_output().unwrap().status.success());
+    assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 30));
     let v = s.json(&["run", "messages", &run]);
     assert_eq!((v[0]["state"].as_str(), v[1]["state"].as_str()), (Some("delivered"), Some("delivery unknown")), "{v}");
@@ -430,7 +422,7 @@ fn a_message_reaches_the_worker_is_shown_in_the_history_and_an_undelivered_one_s
 }
 
 #[test]
-fn a_challenge_is_confirmed_sees_only_the_claim_and_its_evidence_and_answers_as_a_labelled_draft_note() {
+fn a_challenge_started_by_the_owner_sees_only_the_claim_and_its_evidence_and_answers_as_a_labelled_draft_note() {
     let s = Scratch::new("chal", "");
     let d = s.path().to_path_buf();
     // the stand-in Challenge: looks for the author's transcript, reads the pack, answers through the answer file
@@ -472,13 +464,13 @@ exec sleep 300
     let id = req["result"]["challenge"].as_str().unwrap().to_owned();
     assert_eq!(s.json(&["challenges", "list", "--pending"]).as_array().unwrap().len(), 1);
     assert!(s.json(&["orchestrator", "list"]).as_array().unwrap().is_empty());
-    // the owner starts it: a script cannot, the human sees the claim before typing y
+    // the owner starts it: a script cannot; the owner's dialog shows the claim and what the session gets
     let args = ["--json", "--actor", "user", "challenges", "approve", &id, "--no-terminal"];
-    assert_eq!(s.detached(&args).status.code(), Some(5));
-    let (child, mut tty, prompt) = pty_command(&s, &args, "y");
-    assert!(prompt.contains("Start a Challenge session") && prompt.contains("Claim: latency is below 10 ms") && prompt.contains("Agent: omp omp/19.4.11"), "{prompt}");
-    Scratch::answer(&mut tty, "y");
-    assert!(child.wait_with_output().unwrap().status.success());
+    assert_eq!(s.detached(&["--json", "--actor", "script", "challenges", "approve", &id, "--no-terminal"]).status.code(), Some(5));
+    let a = s.board().get_advisory(&id).unwrap();
+    assert_eq!(a.claim, "latency is below 10 ms");
+    assert_eq!(a.status, agentboard_core::model::AdvisoryStatus::Requested, "nothing started yet");
+    assert!(s.detached(&args).status.success());
     let cd = d.join("data/challenges").join(&id);
     assert!(s.wait_file(&cd.join("output/diag-done"), 40), "{:?}", s.json(&["challenges", "show", &id]));
     let read = |f: &str| std::fs::read_to_string(cd.join("output").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
@@ -514,8 +506,10 @@ exec sleep 300
     assert_eq!(s.json(&["task", "show", &task])["task"]["status"], "backlog");
     // the owner's own call: `agentboard challenge <task> "<claim>"`
     let own = ["--json", "--actor", "user", "challenge", &task, "the plot shows a trend", "--no-terminal"];
-    assert!(!s.detached(&own).status.success(), "no human, no Challenge");
+    let own_script = ["--json", "--actor", "script", "challenge", &task, "the plot shows a trend", "--no-terminal"];
+    assert_eq!(s.detached(&own_script).status.code(), Some(5), "another actor cannot start a Challenge");
     let all = s.json(&["challenges", "list"]);
     let mine = all.as_array().unwrap().iter().find(|c| c["claim"] == "the plot shows a trend").expect("the request is recorded");
-    assert_eq!(mine["status"], "rejected", "an unconfirmed Challenge is closed as not started: {mine}");
+    assert_eq!(mine["status"], "requested", "it waits for the owner: {mine}");
+    assert!(s.detached(&own).status.success(), "the owner's own call starts one");
 }

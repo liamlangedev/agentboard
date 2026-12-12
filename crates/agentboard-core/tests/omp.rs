@@ -63,8 +63,7 @@ impl Fixture {
         let b = Board::open(cfg).unwrap();
         let p = b.create_project(&user(), "P", "", "").unwrap();
         let work = self.dir.path().join("work");
-        let c = b.confirmation_preview("project.register_folder", &p.id, serde_json::json!({"path": work.to_str().unwrap(), "label": "w"})).unwrap().confirm_gui();
-        b.add_work_folder(&user(), &p.id, work.to_str().unwrap(), "w", Some(c)).unwrap();
+        b.add_work_folder(&user(), &p.id, work.to_str().unwrap(), "w").unwrap();
         let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "t".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), workdir: Some(work.display().to_string()), ..Default::default() }).unwrap();
         (b, t.id)
     }
@@ -74,10 +73,9 @@ fn omp_opts() -> StartOpts {
     StartOpts { harness: Some(Harness::Omp), ..Default::default() }
 }
 
-/// Start with a valid human confirmation of the very preview a human would have seen.
+/// Start as the owner does (the dialog or the CLI command; there is no prompt).
 fn confirmed_start(b: &Board, task: &str, opts: &StartOpts) -> Result<Run, AbError> {
-    let c = b.confirmation_preview("run.start", task, json!({"opts": opts, "request_id": null})).unwrap().confirm_gui();
-    b.start_run(&user(), task, opts, Some(c), None)
+    b.start_run(&user(), task, opts, None)
 }
 
 fn blockers(b: &Board, task: &str, opts: &StartOpts) -> Vec<String> {
@@ -99,7 +97,7 @@ fn a_good_stand_in_gives_a_clean_preview_with_identity_devices_and_one_credentia
     assert_eq!(pv.plan.mounts.iter().filter(|m| m.credential).count(), 1);
     assert_eq!(pv.plan.agent.as_ref().unwrap().credential_env.as_deref(), Some("STANDIN_TOKEN"));
     assert!(pv.plan.devices.starts_with("all hardware"));
-    assert!(pv.warnings.iter().any(|w| w.contains("devices:") && w.contains("flash")), "the confirmation must say what hardware access means: {:?}", pv.warnings);
+    assert!(pv.warnings.iter().any(|w| w.contains("devices:") && w.contains("flash")), "the preview must say what hardware access means: {:?}", pv.warnings);
     assert!(pv.warnings.iter().any(|w| w.contains("credentials")), "network + credentials warning stays: {:?}", pv.warnings);
     // the default harness is still Pi, omp only when asked for
     assert_eq!(b.start_preview(&task, &StartOpts::default()).unwrap().harness, Harness::Pi);
@@ -196,16 +194,16 @@ fn model_and_login_have_no_silent_defaults() {
 }
 
 #[test]
-fn the_confirmation_is_bound_to_the_program_so_a_swapped_binary_makes_it_stale() {
+fn a_swapped_program_changes_the_preview_so_a_dialog_that_showed_the_old_one_is_stale() {
     let f = Fixture::new();
     let (b, task) = f.board(f.config());
     let opts = omp_opts();
-    let c = b.confirmation_preview("run.start", &task, json!({"opts": opts, "request_id": null})).unwrap().confirm_gui();
-    // the owner confirmed what the dialog showed; then the file under that path is replaced
+    let shown = serde_json::to_value(b.start_preview(&task, &opts).unwrap()).unwrap();
+    // the owner looked at the dialog; then the file under that path is replaced
     write_exec(&f.bin, &format!("{}# replaced\n", script(&full_settings(), omp::REQUIRED_FLAGS, true)));
-    let err = b.start_run(&user(), &task, &opts, Some(c), None).unwrap_err();
-    assert!(matches!(err, AbError::ApprovalRequired(_)) && err.to_string().contains("stale"), "{err}");
-    assert!(b.list_runs(None, false).unwrap().is_empty());
+    let now = serde_json::to_value(b.start_preview(&task, &opts).unwrap()).unwrap();
+    assert_ne!(shown["binary"]["sha256"], now["binary"]["sha256"], "the program's identity is part of what the owner reads");
+    assert_ne!(shown, now);
 }
 
 #[test]

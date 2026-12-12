@@ -5,9 +5,8 @@ use std::path::Path;
 use std::process::Command;
 use serde_json::json;
 
-fn confirm(b: &Board, action: &str, target: &str, details: serde_json::Value) -> Option<agentboard_core::HumanConfirmation> {
-    Some(b.confirmation_preview(action, target, details).unwrap().confirm_gui())
-}
+/// SQL that takes a current database back before migration v7 (drops what v7 adds).
+const BEFORE_V7: &str = "ALTER TABLE tasks DROP COLUMN created_by; ALTER TABLE tasks DROP COLUMN agent_touched_by; ALTER TABLE tasks DROP COLUMN agent_touched_at; ALTER TABLE tasks DROP COLUMN seen_by_owner_at; ALTER TABLE decisions DROP COLUMN agent_touched_by; ALTER TABLE decisions DROP COLUMN agent_touched_at; ALTER TABLE decisions DROP COLUMN seen_by_owner_at; DROP TABLE project_looks; DROP TABLE orchestrator_opens;";
 
 fn board(dir: &Path) -> Board {
     let mut cfg = Config::default();
@@ -46,8 +45,7 @@ fn standard_transitions_and_guards() {
     let t = new_task(&b, &p.id, "T");
     let mv = |to: TaskStatus, force| {
         let opts = MoveOpts { reason: Some("because".into()), force, expected_version: None };
-        let confirmation = if force { confirm(&b, "task.move", &t.id, json!({"to": to.as_str(), "reason": opts.reason, "force": force, "expected_version": opts.expected_version})) } else { None };
-        b.move_task(&user(), &t.id, to, &opts, confirmation)
+        b.move_task(&user(), &t.id, to, &opts)
     };
     // backlog -> in_progress is not standard
     assert!(matches!(mv(TaskStatus::InProgress, false), Err(AbError::Conflict(_))));
@@ -57,18 +55,18 @@ fn standard_transitions_and_guards() {
     assert!(matches!(mv(TaskStatus::Done, false), Err(AbError::ApprovalRequired(_))));
     // review needs a final report
     assert!(matches!(mv(TaskStatus::Review, false), Err(AbError::Conflict(_))));
-    // a declared non-user has no confirmation, even with a reason
-    let r = b.move_task(&hermes(), &t.id, TaskStatus::Review, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }, None);
+    // a declared non-user cannot force, even with a reason
+    let r = b.move_task(&hermes(), &t.id, TaskStatus::Review, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None });
     assert!(matches!(r, Err(AbError::ApprovalRequired(_))));
     // user override works, needs reason, and is recorded
-    assert!(b.move_task(&user(), &t.id, TaskStatus::Review, &MoveOpts { reason: None, force: true, expected_version: None }, None).is_err());
+    assert!(b.move_task(&user(), &t.id, TaskStatus::Review, &MoveOpts { reason: None, force: true, expected_version: None }).is_err());
     let o = mv(TaskStatus::Review, true).unwrap();
     assert!(o.warnings.iter().any(|w| w.contains("WITHOUT a final report")));
     let ev = b.list_events(None, Some(&t.id), None, 50, 0).unwrap();
     assert!(ev.iter().any(|e| e.kind == "task.review_requested" && e.data["warnings"].to_string().contains("WITHOUT")));
     // blocking needs a reason
     mv(TaskStatus::InProgress, false).unwrap();
-    assert!(b.move_task(&user(), &t.id, TaskStatus::Blocked, &MoveOpts::default(), None).is_err());
+    assert!(b.move_task(&user(), &t.id, TaskStatus::Blocked, &MoveOpts::default()).is_err());
 }
 
 #[test]
@@ -78,7 +76,7 @@ fn done_requires_user_review_and_acknowledgement() {
     let p = b.create_project(&user(), "P", "", "").unwrap();
     let t = new_task(&b, &p.id, "T");
     for s in [TaskStatus::Ready, TaskStatus::InProgress] {
-        b.move_task(&user(), &t.id, s, &MoveOpts::default(), None).unwrap();
+        b.move_task(&user(), &t.id, s, &MoveOpts::default()).unwrap();
     }
     let body = ReportBody {
         report_type: ReportType::Final,
@@ -93,17 +91,16 @@ fn done_requires_user_review_and_acknowledgement() {
         schema_version: 1,
         proposals: vec![],
     };
-    let confirmation = confirm(&b, "report.submit", &t.id, json!({"body": body}));
-    b.submit_user_report(&user(), &t.id, &body, confirmation).unwrap();
-    b.move_task(&user(), &t.id, TaskStatus::Review, &MoveOpts::default(), None).unwrap();
-    // a declared actor cannot approve without confirmation
-    assert!(matches!(b.approve_done(&hermes(), &t.id, "", true, None), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.submit_user_report(&hermes(), &t.id, &body), Err(AbError::ApprovalRequired(_))));
+    b.submit_user_report(&user(), &t.id, &body).unwrap();
+    b.move_task(&user(), &t.id, TaskStatus::Review, &MoveOpts::default()).unwrap();
+    // a declared actor cannot approve
+    assert!(matches!(b.approve_done(&hermes(), &t.id, "", true), Err(AbError::ApprovalRequired(_))));
     // user must acknowledge the not_run test
     let issues = b.evidence_issues(&b.get_task(&t.id).unwrap()).unwrap();
     assert!(issues.iter().any(|i| i.contains("not_run")), "{issues:?}");
-    assert!(matches!(b.approve_done(&user(), &t.id, "", false, None), Err(AbError::ApprovalRequired(_))));
-    let confirmation = confirm(&b, "task.approve_done", &t.id, json!({"note": "ok", "acknowledge_open_issues": true}));
-    let o = b.approve_done(&user(), &t.id, "ok", true, confirmation).unwrap();
+    assert!(matches!(b.approve_done(&user(), &t.id, "", false), Err(AbError::ApprovalRequired(_))));
+    let o = b.approve_done(&user(), &t.id, "ok", true).unwrap();
     assert_eq!(o.task.status, TaskStatus::Done);
     let ev = b.list_events(None, Some(&t.id), None, 50, 0).unwrap();
     assert!(ev.iter().any(|e| e.kind == "task.approved_done" && e.data["acknowledged_open_issues"].to_string().contains("not_run")));
@@ -226,7 +223,7 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     // no commits: refuse with an understandable error, do not "fix" it
-    let e = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", None, None).unwrap_err();
+    let e = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", None).unwrap_err();
     assert!(e.to_string().contains("no commits"), "{e}");
     assert!(!repo.join(".git/refs/heads/main").exists());
     std::fs::write(repo.join("a.txt"), "a").unwrap();
@@ -235,13 +232,11 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
     std::fs::write(repo.join("dirty.txt"), "uncommitted").unwrap();
     let snapshot = |p: &Path| Command::new("git").arg("-C").arg(p).args(["status", "--porcelain"]).output().unwrap().stdout;
     let before = snapshot(&repo);
-    // registering needs a human: an agent's label, a missing confirmation and a confirmation for other arguments all fail
-    let args = json!({"path": repo.to_str().unwrap(), "label": "", "default_base": "main"});
-    assert!(matches!(b.add_repository(&hermes(), &p.id, repo.to_str().unwrap(), "", Some("main"), None), Err(AbError::ApprovalRequired(_))));
-    let other = confirm(&b, "project.register_repo", &p.id, json!({"path": "/somewhere/else", "label": "", "default_base": "main"}));
-    assert!(matches!(b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main"), other), Err(AbError::ApprovalRequired(_))));
+    // registering is the owner's: an agent's label is refused and nothing is registered
+    assert!(matches!(b.add_repository(&hermes(), &p.id, repo.to_str().unwrap(), "", Some("main")), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.add_work_folder(&hermes(), &p.id, repo.to_str().unwrap(), ""), Err(AbError::ApprovalRequired(_))));
     assert!(b.list_repositories(&p.id).unwrap().is_empty());
-    let r = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main"), confirm(&b, "project.register_repo", &p.id, args)).unwrap();
+    let r = b.add_repository(&user(), &p.id, repo.to_str().unwrap(), "", Some("main")).unwrap();
     assert_eq!(snapshot(&repo), before);
     let task = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "c".into(), repository_id: Some(r.id), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let pv = b.start_preview(&task.id, &Default::default()).unwrap();
@@ -254,17 +249,18 @@ fn registering_a_repo_never_modifies_it_and_needs_a_commit() {
 }
 
 #[test]
-fn start_needs_approval_and_uncaged_needs_a_human() {
+fn only_the_user_starts_runs_and_nothing_is_created_by_a_refused_start() {
     let d = tempfile::tempdir().unwrap();
-    let mut b = board(d.path());
-    b.cfg.permissions.allow_noninteractive_start = true;
+    let b = board(d.path());
     let p = b.create_project(&user(), "P", "", "").unwrap();
     let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "t".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let mut o = agentboard_core::runs::StartOpts::default();
-    assert!(matches!(b.start_run(&hermes(), &t.id, &o, None, None), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.start_run(&hermes(), &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
     o.uncaged = true;
-    assert!(matches!(b.start_run(&hermes(), &t.id, &o, None, None), Err(AbError::ApprovalRequired(_))));
-    assert!(matches!(b.start_run(&user(), &t.id, &o, None, None), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.start_run(&hermes(), &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
+    let orchestrator = agentboard_core::bridge::actor();
+    assert!(matches!(b.start_run(&orchestrator, &t.id, &o, None), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.start_runs_batch(&hermes(), &[agentboard_core::runs::BatchItem { task_id: t.id.clone(), request_id: None, opts: Default::default() }]), Err(AbError::ApprovalRequired(_))));
     assert_eq!(b.list_runs(None, false).unwrap().len(), 0, "nothing may be created by refused starts");
 }
 
@@ -274,8 +270,7 @@ fn export_is_complete_and_contains_no_credentials() {
     let b = board(d.path());
     let p = b.create_project(&user(), "Export me", "d", "goal").unwrap();
     let t = new_task(&b, &p.id, "Task one");
-    let confirmation = confirm(&b, "decision.add", &p.id, json!({"task_id": &t.id, "title": "Pick X", "body": "why", "outcome": "X"}));
-    b.add_decision(&user(), &p.id, Some(&t.id), "Pick X", "why", Some("X"), confirmation).unwrap();
+    b.add_decision(&user(), &p.id, Some(&t.id), "Pick X", "why", Some("X")).unwrap();
     let j = agentboard_core::export::export_json(&b, &p.id).unwrap();
     assert_eq!(j["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(j["decisions"].as_array().unwrap().len(), 1);
@@ -300,14 +295,14 @@ fn ready_means_well_defined() {
     assert!(matches!(r, Err(AbError::Invalid(_))));
     // an idea is fine, but not ready
     let t = b.create_task(&user(), &NewTask { project_id: p.id.clone(), title: "idea".into(), ..Default::default() }).unwrap();
-    let e = b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap_err();
+    let e = b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap_err();
     assert!(e.to_string().contains("acceptance criteria"), "{e}");
-    // an override needs confirmation and a reason
-    assert!(matches!(b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }, None), Err(AbError::ApprovalRequired(_))));
-    assert!(b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts { reason: None, force: true, expected_version: None }, None).is_err());
+    // an override is the owner's and needs a reason
+    assert!(matches!(b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts { reason: Some("x".into()), force: true, expected_version: None }), Err(AbError::ApprovalRequired(_))));
+    assert!(b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts { reason: None, force: true, expected_version: None }).is_err());
     // defining it makes it ready for everyone (incl. Hermes)
     b.update_task(&hermes(), &t.id, &TaskUpdate { description: Some("build X".into()), acceptance_criteria: Some("X passes tests".into()), ..Default::default() }, None).unwrap();
-    b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+    b.move_task(&hermes(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
 }
 
 #[test]
@@ -331,8 +326,8 @@ fn queue_order_within_a_lane() {
     b.reorder_task(&user(), &e.id, QueueMove::Up).unwrap();
     assert_eq!(b.list_events(None, Some(&e.id), None, 50, 0).unwrap().len(), before);
     // up/down only swap inside the same lane; entering a lane means the back of its queue
-    b.move_task(&user(), &c.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
-    b.move_task(&user(), &a.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+    b.move_task(&user(), &c.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    b.move_task(&user(), &a.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
     let ready: Vec<_> = b.list_tasks(&p.id, Some(TaskStatus::Ready)).unwrap().into_iter().map(|t| t.title).collect();
     assert_eq!(ready, ["B", "A"]);
     b.reorder_task(&user(), &a.id, QueueMove::Up).unwrap();
@@ -349,7 +344,8 @@ fn migration_gives_existing_tasks_their_creation_order() {
     new_task(&b, &p.id, "A");
     new_task(&b, &p.id, "B");
     // simulate a pre-queue (v1) database, then reopen so the migration runs
-    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE consumed_confirmations; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 1).unwrap();
     drop(b);
     let b = board(d.path());
@@ -367,6 +363,7 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v3 database: the schema before runs had a harness
     b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 3).unwrap();
     drop(b);
     let b = board(d.path());
@@ -384,64 +381,29 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
 }
 
 #[test]
-fn confirmation_binds_arguments_state_and_is_single_use_across_connections() {
-    let d = tempfile::tempdir().unwrap();
-    let b = board(d.path());
-    let other = board(d.path());
-    let p = b.create_project(&user(), "P", "", "").unwrap();
-    let t = new_task(&b, &p.id, "T");
-    let details = json!({"task_id": null, "title": "Pick", "body": "Context", "outcome": "A"});
-    let preview = b.confirmation_preview("decision.add", &p.id, details).unwrap();
-    assert!(matches!(b.add_decision(&user(), &p.id, None, "Pick", "Context", Some("B"), Some(preview.clone().confirm_gui())), Err(AbError::ApprovalRequired(_))));
-    b.add_decision(&user(), &p.id, None, "Pick", "Context", Some("A"), Some(preview.clone().confirm_gui())).unwrap();
-    assert!(matches!(other.add_decision(&user(), &p.id, None, "Pick", "Context", Some("A"), Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(_))));
-
-    let decision = b.add_decision(&hermes(), &p.id, Some(&t.id), "Question", "Context", None, None).unwrap();
-    let preview = b.confirmation_preview("decision.decide", &decision.id, json!({"outcome": "yes"})).unwrap();
-    let supersede = confirm(&other, "decision.supersede", &decision.id, json!({"note": "new context"}));
-    other.supersede_decision(&user(), &decision.id, "new context", supersede).unwrap();
-    assert!(matches!(b.decide(&user(), &decision.id, "yes", Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(_))));
-    assert_eq!(b.get_decision(&decision.id).unwrap().status, DecisionStatus::Superseded);
-}
-
-#[test]
-fn changed_evidence_invalidates_completion_preview() {
+fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
     let d = tempfile::tempdir().unwrap();
     let b = board(d.path());
     let p = b.create_project(&user(), "P", "", "").unwrap();
     let t = new_task(&b, &p.id, "T");
-    for status in [TaskStatus::Ready, TaskStatus::InProgress] {
-        b.move_task(&user(), &t.id, status, &MoveOpts::default(), None).unwrap();
-    }
-    let opts = MoveOpts { force: true, reason: Some("review without report".into()), expected_version: None };
-    let approval = confirm(&b, "task.move", &t.id, json!({"to": "review", "reason": opts.reason, "force": true, "expected_version": null}));
-    b.move_task(&user(), &t.id, TaskStatus::Review, &opts, approval).unwrap();
-    let preview = b.confirmation_preview("task.approve_done", &t.id, json!({"note": "", "acknowledge_open_issues": true})).unwrap();
-    b.add_decision(&hermes(), &p.id, Some(&t.id), "Late question", "", None, None).unwrap();
-    assert!(matches!(b.approve_done(&user(), &t.id, "", true, Some(preview.confirm_gui())), Err(AbError::ApprovalRequired(_))));
-    assert_eq!(b.get_task(&t.id).unwrap().status, TaskStatus::Review);
+    insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
+    // a v4 database: before messages, advisory sessions and notes existed
+    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch(BEFORE_V7).unwrap();
+    b.conn.pragma_update(None, "user_version", 4).unwrap();
+    drop(b);
+    let b = board(d.path());
+    let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, agentboard_core::db::SCHEMA_VERSION);
+    assert_eq!(b.get_task(&t.id).unwrap().title, "T");
+    assert_eq!(b.get_run("r-aaaaaaaaa1").unwrap().status, RunStatus::Exited);
+    assert!(b.list_run_messages("r-aaaaaaaaa1").unwrap().is_empty());
+    assert!(b.list_advisory(None, None).unwrap().is_empty());
+    assert!(b.list_task_notes(&t.id).unwrap().is_empty());
 }
 
 #[test]
-fn start_confirmation_rejects_changed_options_and_task_revision() {
-    let d = tempfile::tempdir().unwrap();
-    let mut cfg = Config::default();
-    cfg.paths.data_dir = Some(d.path().join("data"));
-    cfg.pi.release_dir = Some(d.path().join("release"));
-    let b = Board::open(cfg).unwrap();
-    let p = b.create_project(&user(), "P", "", "").unwrap();
-    let t = b.create_task(&user(), &NewTask { project_id: p.id, title: "T".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
-    let opts = agentboard_core::runs::StartOpts { uncaged: true, model: Some("first".into()), ..Default::default() };
-    let preview = b.confirmation_preview("run.start", &t.id, json!({"opts": opts, "request_id": null})).unwrap();
-    let changed = agentboard_core::runs::StartOpts { model: Some("other".into()), ..opts.clone() };
-    assert!(matches!(b.start_run(&user(), &t.id, &changed, Some(preview.clone().confirm_gui()), None), Err(AbError::ApprovalRequired(_))));
-    b.update_task(&hermes(), &t.id, &TaskUpdate { goal: Some("new goal".into()), ..Default::default() }, None).unwrap();
-    assert!(matches!(b.start_run(&user(), &t.id, &opts, Some(preview.confirm_gui()), None), Err(AbError::ApprovalRequired(_))));
-    assert!(b.list_runs_for_task(&t.id).unwrap().is_empty());
-}
-
-#[test]
-fn simultaneous_approvals_claim_one_start_request() {
+fn simultaneous_starts_claim_one_start_request() {
     let d = tempfile::tempdir().unwrap();
     let mut cfg = Config::default();
     cfg.paths.data_dir = Some(d.path().join("data"));
@@ -453,11 +415,8 @@ fn simultaneous_approvals_claim_one_start_request() {
     let t = b.create_task(&user(), &NewTask { project_id: p.id, title: "T".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() }).unwrap();
     let request = b.create_start_request(&hermes(), &t.id, json!({}), "please start").unwrap();
     let opts = agentboard_core::runs::StartOpts { uncaged: true, ..Default::default() };
-    let details = json!({"opts": opts, "request_id": request.id});
-    let first = b.confirmation_preview("run.start", &t.id, details.clone()).unwrap().confirm_gui();
-    let second = b.confirmation_preview("run.start", &t.id, details).unwrap().confirm_gui();
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let threads: Vec<_> = [first, second].into_iter().map(|approval| {
+    let threads: Vec<_> = (0..2).map(|_| {
         let cfg = cfg.clone();
         let task_id = t.id.clone();
         let request_id = request.id.clone();
@@ -466,12 +425,12 @@ fn simultaneous_approvals_claim_one_start_request() {
         std::thread::spawn(move || {
             let b = Board::open(cfg).unwrap();
             barrier.wait();
-            b.start_run(&user(), &task_id, &opts, Some(approval), Some(&request_id))
+            b.start_run(&user(), &task_id, &opts, Some(&request_id))
         })
     }).collect();
     for thread in threads { let _ = thread.join().unwrap(); }
     let runs = b.list_runs_for_task(&t.id).unwrap();
-    assert_eq!(runs.len(), 1);
+    assert_eq!(runs.len(), 1, "two simultaneous starts of one request produce one run");
     let request = b.get_start_request(&request.id).unwrap();
     assert_eq!(request.status, "approved");
     assert_eq!(request.run_id.as_deref(), Some(runs[0].id.as_str()));
@@ -479,43 +438,161 @@ fn simultaneous_approvals_claim_one_start_request() {
 }
 
 #[test]
-fn live_run_activity_does_not_invalidate_stop_or_decision_confirmations() {
+fn users_act_without_any_confirmation_and_other_actors_cannot_decide_force_start_or_approve() {
     let d = tempfile::tempdir().unwrap();
     let b = board(d.path());
+    let orchestrator = agentboard_core::bridge::actor();
     let p = b.create_project(&user(), "P", "", "").unwrap();
+    // deciding: the user just does it; nobody else can, not even by recording a decision with an outcome
+    let q = b.add_decision(&orchestrator, &p.id, None, "Which?", "", None).unwrap();
+    for who in [hermes(), orchestrator.clone(), Actor { kind: "agent".into(), via: "x".into() }] {
+        assert!(matches!(b.decide(&who, &q.id, "A"), Err(AbError::ApprovalRequired(_))), "{}", who.label());
+        assert!(matches!(b.supersede_decision(&who, &q.id, ""), Err(AbError::ApprovalRequired(_))));
+        assert!(matches!(b.add_decision(&who, &p.id, None, "Done deal", "", Some("A")), Err(AbError::ApprovalRequired(_))));
+    }
+    assert_eq!(b.get_decision(&q.id).unwrap().status, DecisionStatus::Open);
+    assert_eq!(b.decide(&user(), &q.id, "A").unwrap().status, DecisionStatus::Decided);
+    // forcing, completing and the start-request verdict are the owner's
     let t = new_task(&b, &p.id, "T");
+    assert!(matches!(b.move_task(&hermes(), &t.id, TaskStatus::Done, &MoveOpts::default()), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.move_task(&orchestrator, &t.id, TaskStatus::InProgress, &MoveOpts { reason: Some("r".into()), force: true, expected_version: None }), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.approve_done(&orchestrator, &t.id, "", true), Err(AbError::ApprovalRequired(_))));
+    let req = b.create_start_request(&hermes(), &t.id, json!({}), "").unwrap();
+    assert!(matches!(b.close_start_request(&hermes(), &req.id, "rejected", None, ""), Err(AbError::ApprovalRequired(_))));
+    b.close_start_request(&hermes(), &req.id, "cancelled", None, "withdrawn").unwrap();
+    // the orchestrator cannot even create or move a task into ready
+    let ready = NewTask { project_id: p.id.clone(), title: "r".into(), description: "d".into(), acceptance_criteria: "a".into(), status: Some(TaskStatus::Ready), ..Default::default() };
+    assert!(matches!(b.create_task(&orchestrator, &ready), Err(AbError::ApprovalRequired(_))));
+    let idea = b.create_task(&orchestrator, &NewTask { status: None, ..ready.clone() }).unwrap();
+    assert_eq!(idea.status, TaskStatus::Backlog);
+    assert!(matches!(b.move_task(&orchestrator, &idea.id, TaskStatus::Ready, &MoveOpts::default()), Err(AbError::ApprovalRequired(_))));
+    b.move_task(&user(), &idea.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    // stop, mark and close are the owner's too
     insert_run(&b, &t, "r-aaaaaaaaa1", "running").unwrap();
-    let stop = b.confirmation_preview("run.stop", "r-aaaaaaaaa1", json!({})).unwrap();
-    let add = b.confirmation_preview("decision.add", &p.id, json!({"task_id": t.id, "title": "Pick", "body": "", "outcome": "A"})).unwrap();
-    // What a working agent does to its run row every few seconds.
-    b.conn.execute("UPDATE runs SET status='waiting_for_user', activity='idle', activity_at='2026-01-01T00:00:05.000Z', last_event_at='2026-01-01T00:00:05.000Z', events_offset=512 WHERE id='r-aaaaaaaaa1'", []).unwrap();
-    b.add_decision(&user(), &p.id, Some(&t.id), "Pick", "", Some("A"), Some(add.confirm_gui())).unwrap();
-    let r = b.stop_run(&user(), "r-aaaaaaaaa1", Some(stop.confirm_gui()));
-    assert!(!matches!(r, Err(AbError::ApprovalRequired(_))), "stop was rejected as stale: {r:?}");
-    // A run that has ended meanwhile does invalidate a pending "mark" confirmation.
-    insert_run(&b, &new_task(&b, &p.id, "U"), "r-aaaaaaaaa2", "unknown").unwrap();
-    let mark = b.confirmation_preview("run.mark", "r-aaaaaaaaa2", json!({"status": "interrupted", "reason": "gone", "force": true})).unwrap();
-    b.conn.execute("UPDATE runs SET status='exited' WHERE id='r-aaaaaaaaa2'", []).unwrap();
-    assert!(matches!(b.mark_run(&user(), "r-aaaaaaaaa2", RunStatus::Interrupted, "gone", true, Some(mark.confirm_gui())), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.stop_run(&hermes(), "r-aaaaaaaaa1"), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.mark_run(&hermes(), "r-aaaaaaaaa1", RunStatus::Interrupted, "x", true), Err(AbError::ApprovalRequired(_))));
+    assert!(matches!(b.close_session(&hermes(), "r-aaaaaaaaa1"), Err(AbError::ApprovalRequired(_))));
 }
 
 #[test]
-fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
+fn migration_v7_drops_the_nonce_table_adds_the_seen_markers_and_keeps_all_data() {
     let d = tempfile::tempdir().unwrap();
     let b = board(d.path());
+    let orchestrator = agentboard_core::bridge::actor();
     let p = b.create_project(&user(), "P", "", "").unwrap();
-    let t = new_task(&b, &p.id, "T");
-    insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
-    // a v4 database: before messages, advisory sessions and notes existed
-    b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
-    b.conn.pragma_update(None, "user_version", 4).unwrap();
+    let mine = new_task(&b, &p.id, "mine");
+    let theirs = b.create_task(&orchestrator, &NewTask { project_id: p.id.clone(), title: "theirs".into(), ..Default::default() }).unwrap();
+    let dec = b.add_decision(&orchestrator, &p.id, None, "Q", "", None).unwrap();
+    insert_run(&b, &mine, "r-aaaaaaaaa1", "exited").unwrap();
+    // a v6 database: the nonce table still exists, none of the v7 columns do
+    b.conn.execute_batch(BEFORE_V7).unwrap();
+    b.conn.execute_batch("CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL); INSERT INTO consumed_confirmations VALUES ('n', 'x');").unwrap();
+    b.conn.pragma_update(None, "user_version", 6).unwrap();
     drop(b);
     let b = board(d.path());
     let version: i64 = b.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 6);
-    assert_eq!(b.get_task(&t.id).unwrap().title, "T");
+    assert_eq!(version, 7);
+    let tables: i64 = b.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='consumed_confirmations'", [], |r| r.get(0)).unwrap();
+    assert_eq!(tables, 0, "the nonce table is gone");
+    // all data is still there; old rows read as seen (nothing floods the owner after an update)
+    assert_eq!(b.get_task(&mine.id).unwrap().title, "mine");
+    assert_eq!(b.get_task(&theirs.id).unwrap().title, "theirs");
+    assert_eq!(b.get_decision(&dec.id).unwrap().title, "Q");
     assert_eq!(b.get_run("r-aaaaaaaaa1").unwrap().status, RunStatus::Exited);
-    assert!(b.list_run_messages("r-aaaaaaaaa1").unwrap().is_empty());
-    assert!(b.list_advisory(None, None).unwrap().is_empty());
-    assert!(b.list_task_notes(&t.id).unwrap().is_empty());
+    assert!(b.get_task(&theirs.id).unwrap().unseen_from().is_none());
+    // who created a task is recovered from the event log
+    assert_eq!(b.get_task(&theirs.id).unwrap().created_by, "orchestrator@bridge");
+    assert_eq!(b.get_task(&mine.id).unwrap().created_by, "user@test");
+    let owned: i64 = b.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('project_looks','orchestrator_opens')", [], |r| r.get(0)).unwrap();
+    assert_eq!(owned, 2);
+}
+
+#[test]
+fn agent_changes_are_marked_until_the_owner_opens_them_and_show_in_needs_you() {
+    use agentboard_core::needsyou::needs_you;
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let orchestrator = agentboard_core::bridge::actor();
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    let mine = new_task(&b, &p.id, "mine");
+    assert!(mine.unseen_from().is_none(), "what the owner makes is never marked");
+    let theirs = b.create_task(&orchestrator, &NewTask { project_id: p.id.clone(), title: "theirs".into(), ..Default::default() }).unwrap();
+    assert_eq!(theirs.created_by, "orchestrator@bridge");
+    assert_eq!(theirs.unseen_from().as_deref(), Some("orchestrator"));
+    let dec = b.add_decision(&orchestrator, &p.id, None, "Which one?", "", None).unwrap();
+    assert_eq!(dec.unseen_from().as_deref(), Some("orchestrator"));
+    // a change by an agent to the owner's own task marks it too; the runner's bookkeeping does not
+    b.update_task(&orchestrator, &mine.id, &TaskUpdate { goal: Some("g".into()), ..Default::default() }, None).unwrap();
+    assert_eq!(b.get_task(&mine.id).unwrap().unseen_from().as_deref(), Some("orchestrator"));
+    // Needs you: one lowest-priority group, never a blocking item
+    let items = needs_you(&b, Some(&p.id)).unwrap();
+    let group = items.iter().find(|i| i.category == "agent_new").expect("group item");
+    assert_eq!(group.title, "new from agents: 2 tasks, 1 decisions");
+    assert_eq!(items.last().unwrap().category, "agent_new", "lowest priority: after everything else");
+    assert_eq!(items.iter().map(|i| i.priority).max(), Some(7));
+    // opening a task clears its marker; the rest stays
+    b.mark_task_seen(&theirs.id).unwrap();
+    assert!(b.get_task(&theirs.id).unwrap().unseen_from().is_none());
+    assert_eq!(needs_you(&b, Some(&p.id)).unwrap().iter().find(|i| i.category == "agent_new").unwrap().title, "new from agents: 1 tasks, 1 decisions");
+    // a later change by an agent marks it again
+    b.update_task(&orchestrator, &theirs.id, &TaskUpdate { goal: Some("again".into()), ..Default::default() }, None).unwrap();
+    assert!(b.get_task(&theirs.id).unwrap().unseen_from().is_some());
+    // "mark all seen" clears everything, and the group disappears
+    assert_eq!(b.mark_all_seen(Some(&p.id)).unwrap(), 3);
+    assert!(needs_you(&b, Some(&p.id)).unwrap().iter().all(|i| i.category != "agent_new"));
+    assert!(b.unseen_agent_items(None).unwrap().tasks.is_empty());
+}
+
+#[test]
+fn the_change_feed_lists_raw_events_since_the_last_look_by_project_actor_and_kind() {
+    use agentboard_core::visibility::{parse_since, render_changes};
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let orchestrator = agentboard_core::bridge::actor();
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    let other = b.create_project(&user(), "Other", "", "").unwrap();
+    let t = new_task(&b, &p.id, "before the look");
+    assert!(b.last_looked(&p.id).unwrap().is_none());
+    b.mark_looked(&p.id).unwrap();
+    assert!(b.changes_since_last_look(&p.id).unwrap().is_empty(), "nothing after the look yet");
+    // a scripted sequence of events after the look
+    let idea = b.create_task(&orchestrator, &NewTask { project_id: p.id.clone(), title: "an idea".into(), ..Default::default() }).unwrap();
+    b.update_task(&orchestrator, &idea.id, &TaskUpdate { goal: Some("g".into()), ..Default::default() }, None).unwrap();
+    b.add_decision(&orchestrator, &p.id, None, "Which one?", "", None).unwrap();
+    b.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    insert_run(&b, &t, "r-aaaaaaaaa1", "running").unwrap();
+    {
+        use agentboard_core::board::log_event;
+        log_event(&b.conn, "runner", Some(&p.id), Some(&t.id), Some("r-aaaaaaaaa1"), "run.created", "caged omp run", json!({})).unwrap();
+        log_event(&b.conn, "agent", Some(&p.id), Some(&t.id), Some("r-aaaaaaaaa1"), "report.received", "final: done", json!({"report_id": "b-x"})).unwrap();
+        log_event(&b.conn, "runner", Some(&p.id), Some(&t.id), Some("r-aaaaaaaaa1"), "run.ended", "exited", json!({})).unwrap();
+        log_event(&b.conn, "orchestrator@bridge", Some(&p.id), Some(&t.id), Some("r-aaaaaaaaa1"), "run.message_queued", "use the second sensor", json!({})).unwrap();
+        log_event(&b.conn, "runner", Some(&p.id), None, None, "cage.probe_ok", "noise", json!({})).unwrap();
+        log_event(&b.conn, "user@gui", Some(&other.id), None, None, "project.updated", "elsewhere", json!({})).unwrap();
+    }
+    let feed = b.changes_since_last_look(&p.id).unwrap();
+    let kinds: Vec<(String, String, String)> = feed.iter().map(|c| (c.actor.clone(), c.category.clone(), c.kind.clone())).collect();
+    let k = |a: &str, c: &str, k: &str| (a.to_string(), c.to_string(), k.to_string());
+    assert_eq!(kinds, vec![
+        k("orchestrator@bridge", "tasks", "task.created"),
+        k("orchestrator@bridge", "tasks", "task.updated"),
+        k("orchestrator@bridge", "decisions", "decision.opened"),
+        k("user@test", "tasks", "task.moved"),
+        k("runner", "runs", "run.created"),
+        k("agent", "reports", "report.received"),
+        k("runner", "runs", "run.ended"),
+        k("orchestrator@bridge", "messages", "run.message_queued"),
+    ], "the other project and bookkeeping noise are not in the feed; everything before the look is not either");
+    let text = render_changes(&b, &feed);
+    assert!(text.contains(&format!("== project {} P", p.id)) && !text.contains("Other"), "{text}");
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} missing in\n{text}"));
+    assert!(at("-- agent") < at("-- orchestrator@bridge") && at("-- orchestrator@bridge") < at("-- runner"), "grouped by actor: {text}");
+    assert!(text.contains("use the second sensor") && text.contains("final: done"), "the raw messages are there, not a summary: {text}");
+    // --since takes a time, a date or an age
+    assert_eq!(b.changes_since(Some(&p.id), &parse_since("1h").unwrap()).unwrap().len(), b.changes_after(Some(&p.id), 0).unwrap().len());
+    assert!(b.changes_since(Some(&p.id), &parse_since("2999-01-01").unwrap()).unwrap().is_empty());
+    assert!(parse_since("yesterday").is_err());
+    // looking again moves the marker
+    b.mark_looked(&p.id).unwrap();
+    assert!(b.changes_since_last_look(&p.id).unwrap().is_empty());
 }

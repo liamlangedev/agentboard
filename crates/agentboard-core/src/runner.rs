@@ -102,11 +102,11 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     banner(&run, &plan, &task, &board.cfg.run_dir(run_id));
 
     let who = run.harness.label();
-    // omp: the program that runs is the one that was confirmed (path, sha256, version).
+    // omp: the program that runs is the one that was previewed (path, sha256, version).
     if let Some(approved) = plan.agent.as_ref().and_then(|a| a.binary.as_ref()) {
         let (now_id, _) = crate::omp::identity(&board.cfg)?;
         if &now_id != approved {
-            return Err(AbError::Environment(format!("the omp program changed after the start was confirmed (confirmed {}, found {}); {who} was NOT started", approved.short(), now_id.short())));
+            return Err(AbError::Environment(format!("the omp program changed after the start was previewed (previewed {}, found {}); {who} was NOT started", approved.short(), now_id.short())));
         }
     }
     let (pi_argv, pi_env) = board.agent_command(&run, &plan)?;

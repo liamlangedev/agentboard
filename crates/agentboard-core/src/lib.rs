@@ -2,7 +2,7 @@
 //! GUI, the CLI and the tmux runner.
 
 pub mod advisory;
-pub mod authority;
+pub mod batchpreview;
 pub mod board;
 pub mod binding;
 pub mod boardstate;
@@ -34,8 +34,8 @@ pub mod sha256;
 pub mod terminal;
 pub mod tmux;
 pub mod util;
+pub mod visibility;
 
 pub use board::Board;
 pub use config::Config;
 pub use error::{AbError, AbResult};
-pub use authority::{ConfirmationPreview, HumanConfirmation};

@@ -1,5 +1,5 @@
 //! The real omp binary (the one installed for the user, whatever `[omp] binary` or ~/.local/bin/omp
-//! resolves to), started through AgentBoard's production path: confirmation on a PTY, per-run cage,
+//! resolves to), started through AgentBoard's production path: one `--actor user` command, per-run cage,
 //! per-run settings, AgentBoard's extension.
 //!
 //! NO MODEL IS CALLED and no real credential is used: the login is a fake token from a configured
@@ -13,7 +13,6 @@ use agentboard_core::cage::CagePlan;
 use agentboard_core::{omp, Board, Config};
 use common::*;
 use serde_json::Value;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -41,10 +40,7 @@ fn scratch(tag: &str, bin: &Path) -> Scratch {
 
 fn start_run(s: &Scratch, task: &str) -> String {
     let start = ["--json", "--actor", "user", "run", "start", task, "--harness", "omp", "--no-terminal"];
-    let (child, mut tty, prompt) = pty_command(s, &start, "y");
-    assert!(prompt.contains("Agent: omp omp/") && prompt.contains("Program: "), "{prompt}");
-    writeln!(tty, "y").unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = s.detached(&start);
     assert!(out.status.success(), "start failed: {}", String::from_utf8_lossy(&out.stderr));
     let runs = s.runs();
     assert_eq!(runs.len(), 1);
@@ -53,10 +49,8 @@ fn start_run(s: &Scratch, task: &str) -> String {
 
 fn stop_run(s: &Scratch, run: &str) {
     let stop = ["--json", "--actor", "user", "run", "stop", run];
-    let (child, mut tty, _) = pty_command(s, &stop, "y");
-    writeln!(tty, "y").unwrap();
-    assert!(child.wait_with_output().unwrap().status.success());
-    assert!(s.wait_status(run, &["exited", "failed", "interrupted"], 30), "the real omp did not end after the confirmed stop; status {}", s.run_status(run));
+    assert!(s.detached(&stop).status.success());
+    assert!(s.wait_status(run, &["exited", "failed", "interrupted"], 30), "the real omp did not end after the stop; status {}", s.run_status(run));
 }
 
 fn board_of(s: &Scratch) -> Board {

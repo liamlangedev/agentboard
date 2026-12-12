@@ -5,12 +5,13 @@
 //! board. Non-blocking proposals never appear here.
 //!
 //! Priority (lower = more urgent), oldest first inside a priority:
-//! 1. pending start requests, and Challenges the orchestrator asked for that wait for confirmation
+//! 1. pending start requests, and Challenges the orchestrator asked for that wait for the owner
 //! 2. a blocking worker question (shown with whether the run is still working, idle or ended)
 //! 3. open decisions
 //! 4. tasks in review with a final report
 //! 5. failed or `unknown` runs
 //! 6. messages to a worker whose delivery is unknown
+//! 7. what agents created or changed that you have not opened yet (one line per project, never blocks anything)
 
 use crate::board::Board;
 use crate::error::AbResult;
@@ -22,7 +23,7 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NeedsItem {
     pub priority: u8,
-    /// `start_request` | `challenge_request` | `question` | `decision` | `review` | `run_problem` | `message`
+    /// `start_request` | `challenge_request` | `question` | `decision` | `review` | `run_problem` | `message` | `agent_new`
     pub category: String,
     pub project_id: String,
     pub task_id: Option<String>,
@@ -46,6 +47,7 @@ impl NeedsItem {
             "review" => "Review",
             "run_problem" => "Run problem",
             "message" => "Message not confirmed",
+            "agent_new" => "New from agents",
             _ => "Needs you",
         }
     }
@@ -131,6 +133,14 @@ pub fn needs_you(board: &Board, project_id: Option<&str>) -> AbResult<Vec<NeedsI
         let rows = st.query_map(params![pid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?.collect::<Result<Vec<_>, _>>()?;
         for (id, run, sender, text, created, task) in rows {
             items.push(NeedsItem { priority: 6, category: "message".into(), project_id: pid.clone(), task_id: Some(task), ref_id: id, title: format!("Message from {sender} to run {run}: delivery unknown"), detail: text, run_state: None, since: created });
+        }
+        // 7. unseen work of agents
+        let unseen = board.unseen_agent_items(Some(pid))?;
+        if !unseen.tasks.is_empty() || !unseen.decisions.is_empty() {
+            let mut lines: Vec<String> = unseen.tasks.iter().map(|t| format!("{} {} (from {})", t.id, one_line(&t.title), t.unseen_from().unwrap_or_default())).collect();
+            lines.extend(unseen.decisions.iter().map(|d| format!("{} {} (from {})", d.id, one_line(&d.title), d.unseen_from().unwrap_or_default())));
+            let since = unseen.tasks.iter().filter_map(|t| t.agent_touched_at.clone()).chain(unseen.decisions.iter().filter_map(|d| d.agent_touched_at.clone())).min().unwrap_or_default();
+            items.push(NeedsItem { priority: 7, category: "agent_new".into(), project_id: pid.clone(), task_id: None, ref_id: pid.clone(), title: format!("new from agents: {} tasks, {} decisions", unseen.tasks.len(), unseen.decisions.len()), detail: lines.join("; "), run_state: None, since });
         }
     }
     items.sort_by(|a, b| (a.priority, &a.since, &a.ref_id).cmp(&(b.priority, &b.since, &b.ref_id)));

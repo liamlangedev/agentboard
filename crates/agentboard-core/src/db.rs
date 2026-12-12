@@ -167,7 +167,7 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX tasks_order ON tasks(project_id, position);
     "#,
-    // v3: consumed preview nonces make confirmation single-use across processes.
+    // v3: consumed preview nonces (dropped again in v7).
     r#"
     CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL);
     "#,
@@ -278,6 +278,32 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (report_id, idx)
     );
     CREATE UNIQUE INDEX proposal_decisions_task ON proposal_decisions(task_id) WHERE task_id IS NOT NULL;
+    "#,
+    // v7: the confirmation layer is gone (its nonce table is dropped). Visibility of what agents change:
+    // who created a task, who touched a task or decision last when that was not the owner, and when the
+    // owner last opened it; per project the moment the owner last looked at the board (the change feed) and
+    // the moment the orchestrator session was last opened (what a resumed session is told). Additive:
+    // existing rows keep all data and read as already seen.
+    r#"
+    DROP TABLE IF EXISTS consumed_confirmations;
+    ALTER TABLE tasks ADD COLUMN created_by TEXT NOT NULL DEFAULT 'user';
+    ALTER TABLE tasks ADD COLUMN agent_touched_by TEXT;
+    ALTER TABLE tasks ADD COLUMN agent_touched_at TEXT;
+    ALTER TABLE tasks ADD COLUMN seen_by_owner_at TEXT;
+    UPDATE tasks SET created_by = COALESCE((SELECT e.actor FROM events e WHERE e.kind = 'task.created' AND e.task_id = tasks.id ORDER BY e.id LIMIT 1), 'user');
+    ALTER TABLE decisions ADD COLUMN agent_touched_by TEXT;
+    ALTER TABLE decisions ADD COLUMN agent_touched_at TEXT;
+    ALTER TABLE decisions ADD COLUMN seen_by_owner_at TEXT;
+    CREATE TABLE project_looks (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id),
+        looked_at TEXT NOT NULL,
+        event_id INTEGER NOT NULL
+    );
+    CREATE TABLE orchestrator_opens (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id),
+        opened_at TEXT NOT NULL,
+        event_id INTEGER NOT NULL
+    );
     "#,
 ];
 

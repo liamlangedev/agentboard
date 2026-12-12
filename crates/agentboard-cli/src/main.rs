@@ -20,9 +20,10 @@ struct Cli {
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
     json: bool,
-    /// Audit label: user | hermes | agent | script. Default: `user` in an
-    /// interactive terminal, `script` otherwise. Sensitive actions require
-    /// human confirmation regardless of label. (Env: AGENTBOARD_ACTOR)
+    /// Who is acting: user | hermes | agent | script. Default: `user` in an
+    /// interactive terminal, `script` otherwise. Only `user` decides, starts, forces, registers paths and
+    /// approves completion; there is no prompt for it (the label is not protection against another
+    /// process of your own login, see docs/security.md). (Env: AGENTBOARD_ACTOR)
     #[arg(long, global = true, env = "AGENTBOARD_ACTOR")]
     actor: Option<String>,
     #[command(subcommand)]
@@ -56,6 +57,16 @@ enum Cmd {
     Proposal(ProposalCmd),
     /// What waits for you, most urgent first (one list, same as the GUI).
     NeedsYou { project: Option<String> },
+    /// What changed since you last looked (raw events by project, actor and kind). Without --since it uses
+    /// the time you last opened the project (`overview`, `task list`) and then moves that time forward.
+    Changes {
+        project: Option<String>,
+        /// An RFC 3339 time, a date (UTC) or an age like 30m, 2h, 3d.
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// Mark what agents created or changed as seen (all projects, or one).
+    Seen { project: Option<String> },
     /// Agent runs (Pi or omp in tmux).
     #[command(subcommand)]
     Run(RunCmd),
@@ -137,8 +148,8 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum OrchestratorCmd {
-    /// Open the orchestrator of a project: attach to the live session, or start it (needs your
-    /// confirmation) or continue it. Every open sends it the current board state.
+    /// Open the orchestrator of a project: attach to the live session, or start it or continue it. A first
+    /// open sends it the current board state, a resumed session only what changed since its last open.
     Open {
         project: String,
         #[arg(long)]
@@ -172,7 +183,7 @@ enum ChallengesCmd {
         #[arg(long)]
         pending: bool,
     },
-    /// Start a requested Challenge (needs your confirmation).
+    /// Start a requested Challenge.
     Approve {
         id: String,
         #[arg(long)]
@@ -213,7 +224,7 @@ enum ProjectCmd {
         #[arg(long)]
         version: Option<i64>,
     },
-    /// Register an existing git repository (read-only; never moved or modified).
+    /// Register an existing git repository (read-only; never moved or modified). Your command, not Hermes'.
     AddRepo {
         project: String,
         path: PathBuf,
@@ -424,14 +435,11 @@ enum RunCmd {
         #[command(flatten)]
         o: StartArgs,
     },
-    /// Start a run (needs your confirmation; Hermes creates a request instead).
+    /// Start a run (your action; other actors create a request instead).
     Start {
         task: String,
         #[command(flatten)]
         o: StartArgs,
-        /// Rejected: human confirmation on the controlling terminal is required.
-        #[arg(long)]
-        yes: bool,
         /// Do not open a terminal window.
         #[arg(long)]
         no_terminal: bool,
@@ -450,12 +458,10 @@ enum RunCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Start the run(s) of start request(s). Several requests are confirmed ONCE on one combined preview.
+    /// Start the run(s) of start request(s). Several requests start together (see `run preview` for each).
     Approve {
         #[arg(required = true)]
         request: Vec<String>,
-        #[arg(long)]
-        yes: bool,
         #[arg(long)]
         no_terminal: bool,
     },
@@ -511,7 +517,7 @@ struct StartArgs {
     /// Base branch or commit for the worktree.
     #[arg(long)]
     base: Option<String>,
-    /// Start WITHOUT cage (requires explicit human confirmation).
+    /// Start WITHOUT cage (full access as your user; shown in the preview and flagged forever).
     #[arg(long)]
     uncaged: bool,
     #[arg(long)]
@@ -550,7 +556,7 @@ enum ReviewCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Approve completion (interactive confirmation; no automatic merge).
+    /// Approve completion (no automatic merge).
     Approve {
         task: String,
         #[arg(long, default_value = "")]
@@ -648,6 +654,9 @@ fn real_main(cli: Cli) -> AbResult<()> {
             let _ = ctx.board.reconcile();
             let o = overview::project_overview(&ctx.board, &project, page, page_size)?;
             emit(&ctx, serde_json::to_value(&o)?, || overview::render_overview(&o));
+            if ctx.actor.is_user() {
+                ctx.board.mark_looked(&project)?;
+            }
             Ok(())
         }
         Cmd::Report(c) => report(&ctx, c),
@@ -656,6 +665,36 @@ fn real_main(cli: Cli) -> AbResult<()> {
             let _ = ctx.board.reconcile();
             let items = agentboard_core::needsyou::needs_you(&ctx.board, project.as_deref())?;
             emit(&ctx, json!({"items": items}), || render::needs_you(&items));
+            Ok(())
+        }
+        Cmd::Changes { project, since } => {
+            let b = &ctx.board;
+            let (changes, moved) = match (&project, &since) {
+                (_, Some(s)) => (b.changes_since(project.as_deref(), &agentboard_core::visibility::parse_since(s)?)?, false),
+                (Some(p), None) => (b.changes_since_last_look(p)?, true),
+                (None, None) => {
+                    // every project, each since its own last look
+                    let mut all = vec![];
+                    for p in b.list_projects()? {
+                        all.extend(b.changes_since_last_look(&p.id)?);
+                    }
+                    (all, true)
+                }
+            };
+            emit(&ctx, json!({"changes": changes}), || agentboard_core::visibility::render_changes(b, &changes));
+            // looking at the feed is looking: only the owner moves the marker, and only for "since you last looked"
+            if moved && ctx.actor.is_user() {
+                match &project {
+                    Some(p) => b.mark_looked(p)?,
+                    None => for p in b.list_projects()? { b.mark_looked(&p.id)?; },
+                }
+            }
+            Ok(())
+        }
+        Cmd::Seen { project } => {
+            ensure_user(&ctx, "marking as seen")?;
+            let n = ctx.board.mark_all_seen(project.as_deref())?;
+            emit(&ctx, json!({"marked": n}), || format!("marked {n} item(s) as seen\n"));
             Ok(())
         }
         Cmd::Run(c) => run(&ctx, c),
@@ -680,7 +719,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
         Cmd::Challenge { subject, claim, model, no_terminal } => {
             let b = &ctx.board;
             let c = b.create_challenge(&ctx.actor, None, &subject, &claim)?;
-            let a = start_challenge_interactive(&ctx, &c.id, model.as_deref(), true)?;
+            let a = start_challenge_now(&ctx, &c.id, model.as_deref())?;
             advisory_started(&ctx, &a, !no_terminal)
         }
         Cmd::Challenges(c) => challenges(&ctx, c),
@@ -734,6 +773,14 @@ fn real_main(cli: Cli) -> AbResult<()> {
     }
 }
 
+fn ensure_user(ctx: &Ctx, what: &str) -> AbResult<()> {
+    if ctx.actor.is_user() {
+        Ok(())
+    } else {
+        Err(AbError::ApprovalRequired(format!("{what} is the owner's action; {} may not do it", ctx.actor.label())))
+    }
+}
+
 impl Ctx {
     fn board_log(&self, project: &str, kind: &str, msg: &str) -> AbResult<()> {
         agentboard_core::board::log_event(&self.board.conn, &self.actor.label(), Some(project), None, None, kind, msg, json!({}))
@@ -764,14 +811,12 @@ fn project(ctx: &Ctx, c: ProjectCmd) -> AbResult<()> {
         }
         ProjectCmd::AddRepo { project, path, label, base } => {
             let path = abs(&path);
-            let confirmation = b.confirmation_preview("project.register_repo", &project, json!({"path": path, "label": label, "default_base": base}))?.confirm_tty()?;
-            let r = b.add_repository(&ctx.actor, &project, &path, &label, base.as_deref(), Some(confirmation))?;
+            let r = b.add_repository(&ctx.actor, &project, &path, &label, base.as_deref())?;
             emit(ctx, serde_json::to_value(&r)?, || format!("registered repository {} [{}] (not modified)\n", r.path, r.id));
         }
         ProjectCmd::AddFolder { project, path, label } => {
             let path = abs(&path);
-            let confirmation = b.confirmation_preview("project.register_folder", &project, json!({"path": path, "label": label}))?.confirm_tty()?;
-            let f = b.add_work_folder(&ctx.actor, &project, &path, &label, Some(confirmation))?;
+            let f = b.add_work_folder(&ctx.actor, &project, &path, &label)?;
             emit(ctx, serde_json::to_value(&f)?, || format!("registered folder {}\n", f.path));
         }
     }
@@ -782,10 +827,7 @@ fn decision(ctx: &Ctx, c: DecisionCmd) -> AbResult<()> {
     let b = &ctx.board;
     match c {
         DecisionCmd::Add { project, title, body, task, outcome } => {
-            let confirmation = if outcome.is_some() {
-                Some(b.confirmation_preview("decision.add", &project, json!({"task_id": task, "title": title, "body": body, "outcome": outcome}))?.confirm_tty()?)
-            } else { None };
-            let d = b.add_decision(&ctx.actor, &project, task.as_deref(), &title, &body, outcome.as_deref(), confirmation)?;
+            let d = b.add_decision(&ctx.actor, &project, task.as_deref(), &title, &body, outcome.as_deref())?;
             emit(ctx, serde_json::to_value(&d)?, || format!("{} decision {} [{}]\n", d.status, d.title, d.id));
         }
         DecisionCmd::List { project, open } => {
@@ -793,13 +835,14 @@ fn decision(ctx: &Ctx, c: DecisionCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&v)?, || render::decisions(&v));
         }
         DecisionCmd::Decide { id, outcome } => {
-            let confirmation = b.confirmation_preview("decision.decide", &id, json!({"outcome": outcome}))?.confirm_tty()?;
-            let d = b.decide(&ctx.actor, &id, &outcome, Some(confirmation))?;
+            let d = b.decide(&ctx.actor, &id, &outcome)?;
+            if ctx.actor.is_user() {
+                let _ = b.mark_decision_seen(&id);
+            }
             emit(ctx, serde_json::to_value(&d)?, || format!("decided {} [{}]\n", d.title, d.id));
         }
         DecisionCmd::Supersede { id, note } => {
-            let confirmation = b.confirmation_preview("decision.supersede", &id, json!({"note": note}))?.confirm_tty()?;
-            let d = b.supersede_decision(&ctx.actor, &id, &note, Some(confirmation))?;
+            let d = b.supersede_decision(&ctx.actor, &id, &note)?;
             emit(ctx, serde_json::to_value(&d)?, || format!("superseded {}\n", d.id));
         }
     }
@@ -832,9 +875,14 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
             let _ = b.reconcile();
             let st = opt_enum(&status, TaskStatus::parse)?;
             let all = b.list_tasks(&project, st)?;
+            // the chips are in this output; listing it is the owner looking at the board
+            let was_looked = ctx.actor.is_user();
             let total = all.len();
             let page: Vec<Task> = all.into_iter().skip(offset).take(limit.clamp(1, 200)).collect();
             emit(ctx, json!({"total": total, "offset": offset, "tasks": page}), || render::tasks(&page, total, offset));
+            if was_looked {
+                b.mark_looked(&project)?;
+            }
         }
         TaskCmd::Show { id } => {
             let _ = b.reconcile();
@@ -855,6 +903,10 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
                 messages.extend(b.list_run_messages(&r.id)?);
             }
             emit(ctx, json!({"task": t, "report_state": rs, "runs": runs, "reports": reports, "evidence_issues": issues, "integration": integration, "decisions": decisions, "notes": notes, "messages": messages}), || render::task_detail(&t, rs, &runs, &reports, &issues, integration.as_deref(), &decisions) + &render::messages(&messages) + &render::notes(&notes));
+            // the chip was in that output; opening the task as the owner clears it
+            if ctx.actor.is_user() {
+                b.mark_task_seen(&id)?;
+            }
         }
         TaskCmd::Update { id, title, task_type, f, repo, workdir, version } => {
             let t = b.update_task(&ctx.actor, &id, &TaskUpdate {
@@ -875,10 +927,7 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
         TaskCmd::Move { id, status, reason, force, version } => {
             let to = TaskStatus::parse(&status)?;
             let opts = MoveOpts { reason, force, expected_version: version };
-            let confirmation = if force {
-                Some(b.confirmation_preview("task.move", &id, json!({"to": to.as_str(), "reason": opts.reason, "force": opts.force, "expected_version": opts.expected_version}))?.confirm_tty()?)
-            } else { None };
-            let o = b.move_task(&ctx.actor, &id, to, &opts, confirmation)?;
+            let o = b.move_task(&ctx.actor, &id, to, &opts)?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} moved {} -> {}\n{}", o.task.id, o.from, o.task.status, o.warnings.iter().map(|w| format!("warning: {w}\n")).collect::<String>()));
         }
         TaskCmd::Order { id, to } => {
@@ -923,8 +972,7 @@ fn report(ctx: &Ctx, c: ReportCmd) -> AbResult<()> {
                 tests.push(TestEntry { command_or_description: desc.to_string(), result: TestResult::parse(res)?, evidence_reference: None });
             }
             let body = ReportBody { report_type: ReportType::parse(&report_type)?, summary, changes: change, open_items: open_item, decisions_needed: decision_needed, tests, risks: risk, architecture_impact, timestamp: None, schema_version: 1, proposals: vec![] };
-            let confirmation = b.confirmation_preview("report.submit", &task, json!({"body": body}))?.confirm_tty()?;
-            let r = b.submit_user_report(&ctx.actor, &task, &body, Some(confirmation))?;
+            let r = b.submit_user_report(&ctx.actor, &task, &body)?;
             emit(ctx, serde_json::to_value(&r)?, || format!("report {} stored for task {}\n", r.id, r.task_id));
         }
     }
@@ -958,12 +1006,9 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let p = b.start_preview(&task, &start_opts(&o))?;
             emit(ctx, serde_json::to_value(&p)?, || render::preview(&p));
         }
-        RunCmd::Start { task, o, yes, no_terminal } => {
-            if yes {
-                return Err(AbError::ApprovalRequired("--yes cannot replace human confirmation".into()));
-            }
+        RunCmd::Start { task, o, no_terminal } => {
             let opts = start_opts(&o);
-            if !ctx.actor.is_user() && std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").is_err() {
+            if !ctx.actor.is_user() {
                 let p = b.start_preview(&task, &opts)?;
                 if !ctx.json {
                     print!("{}", render::preview(&p));
@@ -975,8 +1020,7 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
                 emit(ctx, json!({"status": "approval_required", "request_id": req.id, "message": "start request created; the user must approve it in the GUI or with `agentboard run approve`"}), || format!("start request {} created; waiting for the user's approval (GUI or `agentboard run approve {}`)\n", req.id, req.id));
                 return Err(AbError::ApprovalRequired(format!("start request {} is pending", req.id)));
             }
-            let confirmation = b.confirmation_preview("run.start", &task, json!({"opts": opts, "request_id": null}))?.confirm_tty()?;
-            let r = b.start_run(&ctx.actor, &task, &opts, Some(confirmation), None)?;
+            let r = b.start_run(&ctx.actor, &task, &opts, None)?;
             started(ctx, &r, !no_terminal)?;
         }
         RunCmd::Request { task, o, note } => {
@@ -988,23 +1032,18 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let v = b.list_start_requests(project.as_deref(), !all)?;
             emit(ctx, serde_json::to_value(&v)?, || render::requests(&v));
         }
-        RunCmd::Approve { request, yes, no_terminal } => {
-            if yes {
-                return Err(AbError::ApprovalRequired("--yes cannot replace human confirmation".into()));
-            }
+        RunCmd::Approve { request, no_terminal } => {
             if request.len() > 1 {
                 return approve_many(ctx, &request, !no_terminal);
             }
             let request = request[0].clone();
             let req = b.get_start_request(&request)?;
             let opts: StartOpts = serde_json::from_value(req.options.clone()).map_err(|e| AbError::Invalid(format!("stored options: {e}")))?;
-            let confirmation = b.confirmation_preview("run.start", &req.task_id, json!({"opts": opts, "request_id": request}))?.confirm_tty()?;
-            let r = b.start_run(&ctx.actor, &req.task_id, &opts, Some(confirmation), Some(&request))?;
+            let r = b.start_run(&ctx.actor, &req.task_id, &opts, Some(&request))?;
             started(ctx, &r, !no_terminal)?;
         }
         RunCmd::Reject { request, note } => {
-            let confirmation = b.confirmation_preview("request.close", &request, json!({"status": "rejected", "run_id": null, "note": note}))?.confirm_tty()?;
-            b.close_start_request(&ctx.actor, &request, "rejected", None, &note, Some(confirmation))?;
+            b.close_start_request(&ctx.actor, &request, "rejected", None, &note)?;
             emit(ctx, json!({"request": request, "status": "rejected"}), || format!("rejected {request}\n"));
         }
         RunCmd::List { project, task, active } => {
@@ -1036,19 +1075,16 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             }
         }
         RunCmd::Stop { id } => {
-            let confirmation = b.confirmation_preview("run.stop", &id, json!({}))?.confirm_tty()?;
-            let m = b.stop_run(&ctx.actor, &id, Some(confirmation))?;
+            let m = b.stop_run(&ctx.actor, &id)?;
             emit(ctx, json!({"message": m}), || format!("{m}\n"));
         }
         RunCmd::Mark { id, status, reason, force } => {
             let status = RunStatus::parse(&status)?;
-            let confirmation = b.confirmation_preview("run.mark", &id, json!({"status": status.as_str(), "reason": reason, "force": force}))?.confirm_tty()?;
-            let r = b.mark_run(&ctx.actor, &id, status, &reason, force, Some(confirmation))?;
+            let r = b.mark_run(&ctx.actor, &id, status, &reason, force)?;
             emit(ctx, serde_json::to_value(&r)?, || format!("run {} marked {}\n", r.id, r.status));
         }
         RunCmd::Close { id } => {
-            let confirmation = b.confirmation_preview("run.close_session", &id, json!({}))?.confirm_tty()?;
-            b.close_session(&ctx.actor, &id, Some(confirmation))?;
+            b.close_session(&ctx.actor, &id)?;
             emit(ctx, json!({"closed": id}), || format!("closed tmux session of {id}\n"));
         }
         RunCmd::Reports { id } => {
@@ -1100,10 +1136,7 @@ fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
         }
         ReviewCmd::Request { task, reason, force } => {
             let opts = MoveOpts { reason, force, expected_version: None };
-            let confirmation = if force {
-                Some(b.confirmation_preview("task.move", &task, json!({"to": TaskStatus::Review.as_str(), "reason": opts.reason, "force": opts.force, "expected_version": opts.expected_version}))?.confirm_tty()?)
-            } else { None };
-            let o = b.move_task(&ctx.actor, &task, TaskStatus::Review, &opts, confirmation)?;
+            let o = b.move_task(&ctx.actor, &task, TaskStatus::Review, &opts)?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} is now in review (not done; needs your approval)\n{}", o.task.id, o.warnings.iter().map(|w| format!("gap: {w}\n")).collect::<String>()));
         }
         ReviewCmd::Approve { task, note, ack_open_issues, final_report } => {
@@ -1111,17 +1144,16 @@ fn review_cmd(ctx: &Ctx, c: ReviewCmd) -> AbResult<()> {
             let binding = b.review_binding(&t, final_report.as_deref())?;
             let stamp = binding.stamp();
             eprint!("{}", render::binding_lines(&binding));
-            let confirmation = b.confirmation_preview("task.approve_done", &task, json!({"note": note, "acknowledge_open_issues": ack_open_issues}))?.confirm_tty()?;
-            let o = b.approve_done_selected(&ctx.actor, &task, &note, ack_open_issues, final_report.as_deref(), Some(&stamp), Some(confirmation))?;
+            let o = b.approve_done_selected(&ctx.actor, &task, &note, ack_open_issues, final_report.as_deref(), Some(&stamp))?;
             emit(ctx, serde_json::to_value(&o)?, || format!("task {} approved as done by you\n{}", o.task.id, o.warnings.iter().map(|w| format!("note: {w}\n")).collect::<String>()));
         }
     }
     Ok(())
 }
 
-/// Several start requests, one combined preview, one confirmation.
+/// Several start requests, started together. The combined preview is printed first (stderr).
 fn approve_many(ctx: &Ctx, requests: &[String], open_terminal: bool) -> AbResult<()> {
-    use agentboard_core::runs::{batch_details, BatchItem};
+    use agentboard_core::runs::BatchItem;
     let b = &ctx.board;
     let mut items = vec![];
     for id in requests {
@@ -1129,8 +1161,12 @@ fn approve_many(ctx: &Ctx, requests: &[String], open_terminal: bool) -> AbResult
         let opts: StartOpts = serde_json::from_value(req.options.clone()).map_err(|e| AbError::Invalid(format!("stored options of {id}: {e}")))?;
         items.push(BatchItem { task_id: req.task_id, request_id: Some(id.clone()), opts });
     }
-    let confirmation = b.confirmation_preview("run.start_batch", "batch", batch_details(&items))?.confirm_tty()?;
-    let outcomes = b.start_runs_batch(&ctx.actor, &items, Some(confirmation))?;
+    if !ctx.json {
+        for l in b.batch_preview(&items)?.lines {
+            eprintln!("  {l}");
+        }
+    }
+    let outcomes = b.start_runs_batch(&ctx.actor, &items)?;
     let mut terminals = vec![];
     if open_terminal && std::env::var_os("DISPLAY").is_some() {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -1143,7 +1179,7 @@ fn approve_many(ctx: &Ctx, requests: &[String], open_terminal: bool) -> AbResult
         Err(e) => json!({"task": o.task_id, "request": o.request_id, "run": o.run_id, "status": "failed", "error": e}),
     }).collect();
     emit(ctx, json!({"runs": value, "terminals": terminals}), || {
-        let mut s = format!("{} runs confirmed together\n", outcomes.len());
+        let mut s = format!("{} runs started together\n", outcomes.len());
         for o in &outcomes {
             match &o.run {
                 Ok(r) => s.push_str(&format!("started run {} for task {} (attach: agentboard run terminal {})\n", r.id, o.task_id, r.id)),
@@ -1154,7 +1190,7 @@ fn approve_many(ctx: &Ctx, requests: &[String], open_terminal: bool) -> AbResult
     });
     let failed = outcomes.iter().filter(|o| o.run.is_err()).count();
     if failed > 0 {
-        return Err(AbError::Environment(format!("{failed} of {} confirmed runs could not be launched (marked failed; the others started)", outcomes.len())));
+        return Err(AbError::Environment(format!("{failed} of {} runs could not be launched (marked failed; the others started)", outcomes.len())));
     }
     Ok(())
 }
@@ -1174,11 +1210,7 @@ fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
     match c {
         OrchestratorCmd::Open { project, model, no_terminal } => {
             let _ = b.reconcile_advisory();
-            let confirmation = match b.live_orchestrator(&project)? {
-                Some(live) if agentboard_core::tmux::has_session(&b.cfg, &live.tmux_session) => None,
-                _ => Some(b.confirmation_preview("orchestrator.open", &project, json!({"model": model}))?.confirm_tty()?),
-            };
-            let o = b.open_orchestrator(&ctx.actor, &project, model.as_deref(), confirmation)?;
+            let o = b.open_orchestrator(&ctx.actor, &project, model.as_deref())?;
             if o.attached && !ctx.json {
                 println!("the orchestrator of this project is already open: attaching to it");
             }
@@ -1186,8 +1218,7 @@ fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
         }
         OrchestratorCmd::New { name, model, no_terminal } => {
             let p = b.create_project(&ctx.actor, &name, "", "")?;
-            let confirmation = b.confirmation_preview("orchestrator.open", &p.id, json!({"model": model}))?.confirm_tty()?;
-            let o = b.open_orchestrator(&ctx.actor, &p.id, model.as_deref(), Some(confirmation))?;
+            let o = b.open_orchestrator(&ctx.actor, &p.id, model.as_deref())?;
             advisory_started(ctx, &o.run, !no_terminal)
         }
         OrchestratorCmd::List { project } => {
@@ -1198,21 +1229,9 @@ fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
     }
 }
 
-/// Confirm and start a requested Challenge on the controlling terminal. A refusal rejects the request.
-fn start_challenge_interactive(ctx: &Ctx, id: &str, model: Option<&str>, reject_if_not_confirmed: bool) -> AbResult<AdvisoryRun> {
-    let b = &ctx.board;
-    let a = b.get_advisory(id)?;
-    let confirmation = b.confirmation_preview("challenge.start", &a.project_id, Board::challenge_start_details(&a, model)).and_then(|p| p.confirm_tty());
-    let confirmation = match confirmation {
-        Ok(c) => c,
-        Err(e) => {
-            if reject_if_not_confirmed {
-                let _ = b.reject_challenge(&ctx.actor, id, "not confirmed when it was created");
-            }
-            return Err(e);
-        }
-    };
-    b.start_challenge(&ctx.actor, id, model, Some(confirmation))
+/// Start a requested Challenge.
+fn start_challenge_now(ctx: &Ctx, id: &str, model: Option<&str>) -> AbResult<AdvisoryRun> {
+    ctx.board.start_challenge(&ctx.actor, id, model)
 }
 
 fn challenges(ctx: &Ctx, c: ChallengesCmd) -> AbResult<()> {
@@ -1224,7 +1243,7 @@ fn challenges(ctx: &Ctx, c: ChallengesCmd) -> AbResult<()> {
             emit(ctx, serde_json::to_value(&v)?, || render::advisory(&v));
         }
         ChallengesCmd::Approve { id, model, no_terminal } => {
-            let a = start_challenge_interactive(ctx, &id, model.as_deref(), false)?;
+            let a = start_challenge_now(ctx, &id, model.as_deref())?;
             return advisory_started(ctx, &a, !no_terminal);
         }
         ChallengesCmd::Reject { id, note } => {

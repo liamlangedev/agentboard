@@ -5,11 +5,10 @@
 //! transcript: no omp session log, no terminal capture, no event log. The session answers through the
 //! `challenge_answer` tool; the text is stored as a draft note on the task, labelled as agent output and
 //! never as a verdict. A Challenge is started on demand: by the owner (CLI, GUI) or as a request of the
-//! orchestrator that the owner confirms. Starting needs a human confirmation, like every session that
+//! orchestrator that waits for the owner. Starting is the owner's action, like every session that
 //! gets the owner's login.
 
 use crate::advisory::Subject;
-use crate::authority::HumanConfirmation;
 use crate::board::{log_event, Board};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
@@ -93,7 +92,7 @@ impl Board {
         self.get_advisory(&id)
     }
 
-    /// The owner declined (or did not confirm) a requested Challenge. Nothing was started.
+    /// The owner declined a requested Challenge. Nothing was started.
     pub fn reject_challenge(&self, actor: &Actor, id: &str, note: &str) -> AbResult<()> {
         let a = self.get_advisory(id)?;
         if a.kind != AdvisoryKind::Challenge {
@@ -108,12 +107,9 @@ impl Board {
         })
     }
 
-    /// Start a requested Challenge. `confirmation`: action `challenge.start`, target the project, details
-    /// `{"challenge_id", "claim", "model"}` (see [`Board::challenge_start_details`]).
-    pub fn start_challenge(&self, actor: &Actor, id: &str, model: Option<&str>, confirmation: Option<HumanConfirmation>) -> AbResult<AdvisoryRun> {
-        if confirmation.is_none() {
-            return Err(AbError::ApprovalRequired("needs human confirmation".into()));
-        }
+    /// Start a requested Challenge (the owner's action).
+    pub fn start_challenge(&self, actor: &Actor, id: &str, model: Option<&str>) -> AbResult<AdvisoryRun> {
+        crate::board::require_user(actor, "starting a Challenge")?;
         let a = self.get_advisory(id)?;
         if a.kind != AdvisoryKind::Challenge || a.status != AdvisoryStatus::Requested {
             return Err(conflict!("{id} is not a Challenge waiting to be started"));
@@ -124,7 +120,6 @@ impl Board {
             return Err(conflict!("cannot start the Challenge: {}", preview.blockers.join("; ")));
         }
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "challenge.start", &a.project_id, Self::challenge_start_details(&a, model))?;
             let n = c.execute(
                 "UPDATE advisory_runs SET status='starting', status_note='preparing', model=?, permissions=?, boot_id=?, created_by=? WHERE id=? AND status='requested'",
                 params![preview.model, serde_json::to_string(&preview.plan)?, procinfo::boot_id(), actor.label(), id],
@@ -137,11 +132,6 @@ impl Board {
         let adv = self.get_advisory(id)?;
         self.launch_advisory(actor, &adv, &preview)?;
         self.get_advisory(id)
-    }
-
-    /// The `details` of a `challenge.start` confirmation.
-    pub fn challenge_start_details(a: &AdvisoryRun, model: Option<&str>) -> Value {
-        json!({"challenge_id": a.id, "claim": a.claim, "model": model})
     }
 
     /// Write the evidence pack and the opening message into the session's input directory.

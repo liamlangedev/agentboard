@@ -73,6 +73,9 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             chip(ui, t.status.label(), task_color(t.status));
             chip(ui, t.task_type.as_str(), GRAY());
+            if let Some(from) = t.unseen_from() {
+                chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created by {}; shown until you have opened it", t.created_by));
+            }
             if let Some(r) = &active_run {
                 chip(ui, &format!("{} {}", r.harness.label(), run_label(r.status)), run_color(r.status));
                 if !r.caged { chip(ui, "UNCAGED", RED()); }
@@ -92,7 +95,7 @@ impl App {
                     }
                 }
                 (None, TaskStatus::Ready | TaskStatus::InProgress) => {
-                    if primary(ui, &it(I_PLAY, "Start Pi")).on_hover_text("Preview the start and permissions before confirming").clicked() {
+                    if primary(ui, &it(I_PLAY, "Start Pi")).on_hover_text("Preview the start and permissions, then start").clicked() {
                         self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
@@ -174,6 +177,9 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(it(I_GAVEL, "Decision needed")).family(bold_family()).color(AMBER()));
+                        if let Some(from) = d.unseen_from() {
+                            chip(ui, &format!("new from {from}"), BLUE());
+                        }
                         if ghost(ui, "Decide").clicked() {
                             self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });
                         }
@@ -463,7 +469,7 @@ impl App {
                                         let keep = primary(ui, "Keep as idea");
                                         #[cfg(test)]
                                         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("keep_proposal", rep.id.clone(), index)), keep.rect));
-                                        if keep.on_hover_text("Creates one backlog task from this proposal (asks you to confirm)").clicked() {
+                                        if keep.on_hover_text("Creates one backlog task from this proposal").clicked() {
                                             self.acts.push(Action::ProposalDecision { report_id: rep.id.clone(), index, keep: true });
                                         }
                                         let dismiss = ghost(ui, "Dismiss");

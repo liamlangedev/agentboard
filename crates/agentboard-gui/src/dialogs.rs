@@ -130,11 +130,10 @@ impl App {
             Dialog::SubmitReport { .. } => "Submit a report",
             Dialog::Orchestrator { .. } => "Open the orchestrator of this project",
             Dialog::NewOrchestratedProject { .. } => "New project with the orchestrator",
-            Dialog::StartBatch { .. } => "Start several runs with one confirmation",
+            Dialog::StartBatch { .. } => "Start several runs",
             Dialog::NewChallenge { .. } => "Challenge a claim",
             Dialog::ChallengePreview { .. } => "Start the Challenge session",
-            Dialog::Confirm { .. } => "Review and confirm",
-            Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => "Confirm action",
+            Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => "Action",
             Dialog::Diff { .. } => "Diff against base",
             Dialog::Help => "How AgentBoard works",
         };
@@ -188,7 +187,7 @@ impl App {
                         task_form(ui, f, &repos, false);
                         outcome = buttons(ui, "Save", !f.title.trim().is_empty());
                     }
-                    Dialog::StartRun { preview, opts, base, model, uncaged, uncaged_text, open_terminal, show_mounts, task_id, request } => {
+                    Dialog::StartRun { preview, opts, base, model, uncaged, open_terminal, show_mounts, task_id, request } => {
                         let mut refresh = false;
                         match preview {
                             Err(e) => {
@@ -199,7 +198,7 @@ impl App {
                                 let who = p.harness.label();
                                 ui.label(RichText::new(one_line(&p.task_title)).strong());
                                 if request.is_some() {
-                                    ui.colored_label(AMBER(), "This start was requested by another actor; nothing happens until you confirm.");
+                                    ui.colored_label(AMBER(), "This start was requested by another actor; it starts only when you press Start.");
                                 }
                                 // plain-language summary first; the technical list is one click away
                                 let where_ = match &p.branch {
@@ -208,7 +207,7 @@ impl App {
                                 };
                                 if p.caged {
                                     ui.label(format!("{who} will work in {where_}."));
-                                    ui.label("The cage exposes the mounts and permissions listed in the confirmation preview, including any credentials or extra folders.");
+                                    ui.label("The cage exposes the mounts and permissions listed below, including any credentials or extra folders.");
                                     ui.label("It cannot merge, push or mark the task done. You do that, after checking.");
                                 } else {
                                     ui.colored_label(RED(), format!("UNCAGED: {who} gets full access to everything your user can touch."));
@@ -283,14 +282,9 @@ impl App {
                                     if ui.checkbox(uncaged, "I want to start this run uncaged").changed() {
                                         refresh = true;
                                     }
-                                    if *uncaged {
-                                        ui.label("Type UNCAGED to confirm");
-                                        ui.text_edit_singleline(uncaged_text);
-                                    }
                                 });
-                                let ok = p.blockers.is_empty() && (!*uncaged || uncaged_text.trim() == "UNCAGED");
-                                let label = if *uncaged { "Start UNCAGED" } else { "Confirm and start" };
-                                outcome = buttons(ui, label, ok);
+                                let label = if *uncaged { "Start UNCAGED" } else { "Start" };
+                                outcome = buttons(ui, label, p.blockers.is_empty());
                             }
                         }
                         if refresh {
@@ -316,14 +310,14 @@ impl App {
                                 outcome = buttons(ui, "Open", false);
                             }
                             Ok(p) => {
-                                advisory_summary(ui, p, "The orchestrator is an omp session you talk to in a terminal window, one per project, resumable. It gets the current board state as its first message every time.");
+                                advisory_summary(ui, p, "The orchestrator is an omp session you talk to in a terminal window, one per project, resumable. A first open sends it the current board state, a resumed session only what changed since its last open.");
                                 ui.horizontal(|ui| {
                                     ui.label("Model (required unless set in the configuration)");
                                     if ui.text_edit_singleline(model).changed() {
                                         refresh = true;
                                     }
                                 });
-                                outcome = buttons(ui, if p.resume { "Confirm and continue" } else { "Confirm and open" }, p.blockers.is_empty());
+                                outcome = buttons(ui, if p.resume { "Continue" } else { "Open" }, p.blockers.is_empty());
                             }
                         }
                         if refresh {
@@ -343,24 +337,24 @@ impl App {
                             }
                             Ok(p) => {
                                 advisory_summary(ui, p, "A Challenge is a fresh session that sees only this claim and its evidence (never the author's transcript). It answers with the strongest counter-observation and the cheapest check; it decides nothing.");
-                                outcome = buttons(ui, "Confirm and start", p.blockers.is_empty());
+                                outcome = buttons(ui, "Start", p.blockers.is_empty());
                             }
                         }
                     }
                     Dialog::NewChallenge { claim, report_id, .. } => {
                         ui.label(if report_id.is_some() { "The claim of this report that you dispute (as precisely as you can):" } else { "The claim of this task that you dispute (as precisely as you can):" });
                         multiline(ui, "", claim, 5);
-                        ui.label(dim_text("Next you see what the Challenge session gets and confirm. It starts only then."));
+                        ui.label(dim_text("Next you see what the Challenge session gets. It starts when you press Start there."));
                         outcome = buttons(ui, "Continue", !claim.trim().is_empty());
                     }
                     Dialog::StartBatch { shown, open_terminals, requests } => {
-                        ui.label(format!("{} start requests, one combined preview. One confirmation starts all of them; each run gets its own cage and worktree.", requests.len()));
+                        ui.label(format!("{} start requests, one combined preview. One click starts all of them; each run gets its own cage and worktree.", requests.len()));
                         for line in shown.iter() {
                             let col = if line.starts_with("Overlap") || line.starts_with("Warning") { AMBER() } else { TEXT() };
                             ui.label(RichText::new(line.clone()).color(col));
                         }
                         ui.checkbox(open_terminals, "Open a terminal window for each run");
-                        outcome = buttons(ui, &format!("Confirm and start {} runs", requests.len()), true);
+                        outcome = buttons(ui, &format!("Start {} runs", requests.len()), true);
                     }
                     Dialog::Approve { note, ack, issues, integration, shown, .. } => {
                         ui.label("You are about to mark this task as DONE. This is your decision; it does not merge or push anything.");
@@ -437,14 +431,6 @@ impl App {
                         multiline(ui, "Open items, one per line", open_items, 3);
                         outcome = buttons(ui, "Submit report", !summary.trim().is_empty());
                     }
-                    Dialog::Confirm { preview, .. } => {
-                        for line in preview.summary() {
-                            ui.label(line);
-                        }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Nothing happens unless you confirm. If the board changes meanwhile, you are asked again.").weak());
-                        outcome = buttons(ui, "Confirm", true);
-                    }
                     Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => {}
                     Dialog::Diff { run_id } => {
                         match diffs.get(run_id) {
@@ -488,7 +474,7 @@ impl App {
                         h(ui, "What the labels on a card mean");
                         ui.label("Agent working = Pi or omp is busy right now.\nAgent idle = it answered and waits for your next message in its terminal.\nAgent exited = its program ended normally (this does not mean the task is finished).\nAgent interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = the agent sent its final report (a claim, not proof).\nended without report = the agent stopped before reporting: check manually.\ncaged = the agent runs isolated; red UNCAGED = no isolation at all.");
                         h(ui, "Orchestrator, messages, Challenge");
-                        ui.label("Each project has one orchestrator: an omp session you talk to in a terminal (button \"Orchestrator\" on the board). It continues where it stopped and gets the current board state every time it opens. It can create and order tasks, open decisions, ask for worker starts and message running workers; it cannot decide, start, approve or register folders, that stays with you. Several start requests can be ticked in the Agents view and confirmed once. A message to a worker is shown on its run: queued, delivered or delivery unknown. \"Challenge a claim\" starts a fresh read-only session that sees only one claim and its evidence; its answer is stored as a draft note, never as a verdict.");
+                        ui.label("Each project has one orchestrator: an omp session you talk to in a terminal (button \"Orchestrator\" on the board). It continues where it stopped and gets the current board state when it first opens and only what changed when it opens again. It creates ideas (it cannot mark a task ready), orders tasks, opens decisions, asks for worker starts and messages running workers; it cannot decide, start, approve or register folders, that stays with you. What agents created or changed shows \"new from ...\" until you open it. Several start requests can be ticked in the Agents view and started with one click. A message to a worker is shown on its run: queued, delivered or delivery unknown. \"Challenge a claim\" starts a fresh read-only session that sees only one claim and its evidence; its answer is stored as a draft note, never as a verdict.");
                         h(ui, "Same file / merge conflict");
                         ui.label("Each run works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
                         h(ui, "Closing the window");
@@ -514,17 +500,11 @@ impl App {
             Outcome::Keep => self.dialog = Some(d),
             Outcome::Cancel => {}
             Outcome::Commit => {
-                if let Dialog::Confirm { preview, action } = d {
-                    let confirmation = preview.confirm_gui();
-                    if !self.commit_dialog(*action.clone(), Some(confirmation))
-                        && !matches!(&*action, Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. }) {
-                        self.dialog = Some(*action);
-                    }
-                } else if matches!(d, Dialog::StartRun { .. } | Dialog::Approve { .. } | Dialog::Orchestrator { .. } | Dialog::ChallengePreview { .. } | Dialog::StartBatch { .. }) {
+                if matches!(d, Dialog::StartRun { .. } | Dialog::Approve { .. } | Dialog::Orchestrator { .. } | Dialog::ChallengePreview { .. } | Dialog::StartBatch { .. }) {
                     // Approve: the ack checkbox rule is enforced by commit_dialog.
-                    match self.confirm_shown_state(&d) {
-                        Ok(c) => {
-                            if !self.commit_dialog(d.clone(), c) {
+                    match self.check_shown_state(&d) {
+                        Ok(()) => {
+                            if !self.commit_dialog(d.clone()) {
                                 self.dialog = Some(d);
                             }
                         }
@@ -548,7 +528,15 @@ impl App {
                                 }
                                 Dialog::StartBatch { requests, shown, .. } => {
                                     if let Ok(p) = self.batch_preview(requests) {
-                                        *shown = p.summary();
+                                        *shown = p.lines;
+                                    }
+                                }
+                                Dialog::Approve { task_id, issues, integration, shown, stamp, final_id, .. } => {
+                                    if let Ok((i, n, s, st)) = self.approval_view(task_id, final_id.as_deref()) {
+                                        *issues = i;
+                                        *integration = n;
+                                        *shown = s;
+                                        *stamp = st;
                                     }
                                 }
                                 _ => {}
@@ -556,19 +544,8 @@ impl App {
                             self.dialog = Some(d);
                         }
                     }
-                } else {
-                    match self.stage_confirmation(d.clone()) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            if !self.commit_dialog(d.clone(), None) {
-                                self.dialog = Some(d);
-                            }
-                        }
-                        Err(e) => {
-                            self.fail(&e);
-                            self.dialog = Some(d);
-                        }
-                    }
+                } else if !self.commit_dialog(d.clone()) {
+                    self.dialog = Some(d);
                 }
             }
         }

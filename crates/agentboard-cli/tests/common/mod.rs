@@ -1,14 +1,11 @@
 //! Shared helpers of the end-to-end tests: a scratch board with its own data dir and tmux socket, the
-//! real `agentboard` binary, and a PTY standing in for the human who types the confirmation.
+//! real `agentboard` binary. Owner actions run as `--actor user`, without a terminal.
 #![allow(dead_code)]
 
 use serde_json::Value;
-use std::fs::File;
-use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 
 pub struct Scratch {
     pub dir: tempfile::TempDir,
@@ -67,12 +64,10 @@ impl Scratch {
         agentboard_core::Board::open(agentboard_core::Config::load_from(&self.path().join("config.toml")).unwrap()).unwrap()
     }
 
-    /// Registering a folder needs the owner; the test plays the owner's click on a scratch board.
+    /// Registering a folder is the owner's action; the test plays the owner on a scratch board.
     pub fn register_folder(&self, project: &str, path: &Path) {
         let b = self.board();
-        let path = path.to_str().unwrap();
-        let c = b.confirmation_preview("project.register_folder", project, serde_json::json!({"path": path, "label": ""})).unwrap().confirm_gui();
-        b.add_work_folder(&agentboard_core::model::Actor::user("test"), project, path, "", Some(c)).unwrap();
+        b.add_work_folder(&agentboard_core::model::Actor::user("test"), project, path.to_str().unwrap(), "").unwrap();
     }
 
     /// A ready task without repository that works in `work/`.
@@ -137,41 +132,6 @@ impl Drop for Scratch {
     }
 }
 
-/// Start `args` on a fresh PTY as its controlling terminal and wait for the confirmation prompt
-/// `Type <word> to confirm: `. Returns the child, the PTY master (to type the answer) and everything
-/// the human would have seen before the prompt.
-pub fn pty_command(s: &Scratch, args: &[&str], word: &str) -> (Child, File, String) {
-    let (mut master, mut slave) = (-1, -1);
-    assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
-    let mut master = unsafe { File::from_raw_fd(master) };
-    let slave = unsafe { File::from_raw_fd(slave) };
-    let fd = slave.as_raw_fd();
-    let mut cmd = s.command(args);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn().unwrap();
-    drop(slave);
-    let expected = format!("Type {word} to confirm: ");
-    let mut output = Vec::new();
-    while !output.ends_with(expected.as_bytes()) {
-        let mut poll = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        assert_eq!(unsafe { libc::poll(&mut poll, 1, 30_000) }, 1, "confirmation prompt missing: {}", String::from_utf8_lossy(&output));
-        let mut byte = [0];
-        master.read_exact(&mut byte).unwrap();
-        output.push(byte[0]);
-    }
-    let text = String::from_utf8_lossy(&output).to_string();
-    assert!(!text.contains('{'), "the prompt must be a short summary, not raw JSON: {text}");
-    (child, master, text)
-}
-
 pub fn make_executable(p: &Path, body: &str) {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).unwrap();
@@ -216,10 +176,5 @@ impl Scratch {
         all.extend_from_slice(args);
         let out = self.detached(&all);
         serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
-    }
-
-    pub fn answer(tty: &mut File, word: &str) {
-        use std::io::Write;
-        writeln!(tty, "{word}").unwrap();
     }
 }

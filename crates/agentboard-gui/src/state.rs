@@ -28,6 +28,8 @@ pub struct ProjectData {
     pub events: Vec<Event>,
     /// What waits for the owner in this project (derived from the database on every load).
     pub needs_you: Vec<agentboard_core::needsyou::NeedsItem>,
+    /// The change feed: events after the moment the owner last looked at this project (empty when never).
+    pub changes: Vec<agentboard_core::visibility::Change>,
 }
 
 pub struct TaskData {
@@ -63,7 +65,7 @@ pub fn load_summaries(b: &Board) -> AbResult<Vec<ProjectSummary>> {
     Ok(v)
 }
 
-pub fn load_project(b: &Board, id: &str) -> AbResult<ProjectData> {
+pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<ProjectData> {
     Ok(ProjectData {
         project: b.get_project(id)?,
         repos: b.list_repositories(id)?,
@@ -74,6 +76,7 @@ pub fn load_project(b: &Board, id: &str) -> AbResult<ProjectData> {
         requests: b.list_start_requests(Some(id), true)?,
         events: b.list_events(Some(id), None, None, 14, 0)?,
         needs_you: agentboard_core::needsyou::needs_you(b, Some(id))?,
+        changes: match feed_after { Some(e) => b.changes_after(Some(id), e)?, None => vec![] },
     })
 }
 

@@ -10,7 +10,8 @@
 //! supersedes, starts a run, approves, marks done, forces a transition, registers a path, starts uncaged,
 //! widens a mount, or touches another project. Unknown operations and unknown arguments are refused
 //! (not ignored), so a crafted request cannot smuggle `force`, `uncaged`, `outcome` or a project id in.
-//! This module never creates a `HumanConfirmation`; the core would refuse the privileged actions anyway.
+//! The core refuses the privileged actions for this actor as well. What the orchestrator creates are ideas
+//! (status `backlog`): it cannot mark a task ready, and `task_update` cannot change a status.
 
 use crate::board::{log_event, Board, MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
 use crate::error::{AbError, AbResult};
@@ -195,8 +196,6 @@ struct TaskCreate {
     repository_id: Option<String>,
     workdir: Option<String>,
     depends_on: Option<Vec<String>>,
-    /// Create it as `ready` (needs a description or goal and acceptance criteria) instead of an idea.
-    ready: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -410,7 +409,7 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
                 acceptance_criteria: a.acceptance_criteria.unwrap_or_default(),
                 required_evidence: a.required_evidence.unwrap_or_default(),
                 interface_contract: a.interface_contract.unwrap_or_default(),
-                status: Some(if a.ready == Some(true) { TaskStatus::Ready } else { TaskStatus::Backlog }),
+                status: Some(TaskStatus::Backlog),
                 repository_id: a.repository_id.filter(|r| !r.is_empty()),
                 workdir,
                 dependencies: deps,
@@ -463,10 +462,10 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
             let a: TaskMove = parse(args)?;
             own_task(b, project, &a.task_id)?;
             let to = TaskStatus::parse(&a.to)?;
-            if !matches!(to, TaskStatus::Backlog | TaskStatus::Ready) {
-                return Err(refused(format!("the orchestrator moves tasks between backlog and ready only; {to} is reached through runs and the owner")));
+            if to != TaskStatus::Backlog {
+                return Err(refused(format!("the orchestrator can only move a task back to backlog (idea); {to} is reached through the owner and runs")));
             }
-            let o = b.move_task(&who, &a.task_id, to, &MoveOpts { reason: a.reason, force: false, expected_version: a.version }, None)?;
+            let o = b.move_task(&who, &a.task_id, to, &MoveOpts { reason: a.reason, force: false, expected_version: a.version })?;
             Ok(serde_json::to_value(o)?)
         }
         "decision_open" => {
@@ -474,8 +473,8 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
             if let Some(t) = &a.task_id {
                 own_task(b, project, t)?;
             }
-            // no outcome and no confirmation: it can only be opened, never decided
-            Ok(serde_json::to_value(b.add_decision(&who, project, a.task_id.as_deref(), &a.title, a.body.as_deref().unwrap_or(""), None, None)?)?)
+            // no outcome: it can only be opened, never decided
+            Ok(serde_json::to_value(b.add_decision(&who, project, a.task_id.as_deref(), &a.title, a.body.as_deref().unwrap_or(""), None)?)?)
         }
         "run_request" => {
             let a: RunRequest = parse(args)?;
@@ -494,7 +493,7 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
                 return Err(conflict!("the owner could not start this task now: {}", pv.blockers.join("; ")));
             }
             let req = b.create_start_request(&who, &a.task_id, serde_json::to_value(&opts)?, a.note.as_deref().unwrap_or(""))?;
-            Ok(json!({"request": req, "warnings": pv.warnings, "note": "waiting for the owner's confirmation in the board (Agents view or `agentboard run approve`)"}))
+            Ok(json!({"request": req, "warnings": pv.warnings, "note": "waiting for the owner, who starts it from the board (Agents view or `agentboard run approve`)"}))
         }
         "run_request_cancel" => {
             let a: RequestId = parse(args)?;
@@ -503,7 +502,7 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
             if r.requested_by != who.label() {
                 return Err(refused("only start requests made by the orchestrator can be withdrawn by it"));
             }
-            b.close_start_request(&who, &a.request_id, "cancelled", None, "withdrawn by the orchestrator", None)?;
+            b.close_start_request(&who, &a.request_id, "cancelled", None, "withdrawn by the orchestrator")?;
             Ok(json!({"cancelled": a.request_id}))
         }
         "run_message" => {

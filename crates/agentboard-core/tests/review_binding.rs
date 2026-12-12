@@ -20,9 +20,6 @@ fn user() -> Actor {
 fn hermes() -> Actor {
     Actor { kind: "hermes".into(), via: "cli".into() }
 }
-fn confirm(b: &Board, action: &str, target: &str, details: Value) -> Option<agentboard_core::HumanConfirmation> {
-    Some(b.confirmation_preview(action, target, details).unwrap().confirm_gui())
-}
 fn git(dir: &Path, args: &[&str]) {
     let o = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
@@ -241,7 +238,7 @@ fn a_final_of_an_old_run_does_not_satisfy_review_of_a_later_run() {
     assert_eq!(cards[0].report_state, agentboard_core::overview::ReportState::Missing);
     // moving to review without a final needs the override as before
     b.conn.execute("UPDATE tasks SET status='in_progress' WHERE id=?", [&t.id]).unwrap();
-    assert!(matches!(b.move_task(&user(), &t.id, TaskStatus::Review, &Default::default(), None), Err(AbError::Conflict(_))));
+    assert!(matches!(b.move_task(&user(), &t.id, TaskStatus::Review, &Default::default()), Err(AbError::Conflict(_))));
     // run B delivers its own final with a failing test
     let fb = agent_report(&b, &run_b, "1.json", final_v1(json!([{"command_or_description": "cargo test", "result": "failed"}])));
     assert_eq!(b.default_final(&t.id).unwrap().unwrap().id, fb);
@@ -271,11 +268,11 @@ fn a_user_final_after_the_latest_run_counts_a_user_final_before_it_does_not() {
     let p = b.create_project(&user(), "P", "", "").unwrap();
     let t = new_task(&b, &p.id, "T");
     let body = ReportBody { report_type: ReportType::Final, summary: "by hand".into(), changes: vec![], open_items: vec![], decisions_needed: vec![], tests: vec![], risks: vec![], architecture_impact: "none".into(), timestamp: None, schema_version: 1, proposals: vec![] };
-    let early = b.submit_user_report(&user(), &t.id, &body, confirm(&b, "report.submit", &t.id, json!({"body": body}))).unwrap();
+    let early = b.submit_user_report(&user(), &t.id, &body).unwrap();
     assert_eq!(b.default_final(&t.id).unwrap().unwrap().id, early.id);
     insert_run(&b, &t, "r-aaaaaaaaaa", "exited", &repo, "2999-01-01T00:00:00.000Z");
     assert!(b.default_final(&t.id).unwrap().is_none(), "a user final from before the run is history");
-    let late = b.submit_user_report(&user(), &t.id, &body, confirm(&b, "report.submit", &t.id, json!({"body": body}))).unwrap();
+    let late = b.submit_user_report(&user(), &t.id, &body).unwrap();
     // received_at is "now" which is before the year 2999 created_at of the run
     assert!(late.received_at.as_str() < "2999");
     b.conn.execute("UPDATE runs SET created_at='2000-01-01T00:00:00.000Z' WHERE id='r-aaaaaaaaaa'", []).unwrap();
@@ -295,10 +292,9 @@ fn approval_says_review_is_stale_when_the_work_a_final_or_a_decision_changes() {
     set_status(&b, &run.id, "exited");
     b.seal_run_candidate(&run.id, "run_end");
     to_review(&b, &t);
-    let details = json!({"note": "ok", "acknowledge_open_issues": true});
     let stamp = |b: &Board| b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap().stamp();
     let approve = |expected: &agentboard_core::binding::ReviewStamp| {
-        b.approve_done_selected(&user(), &t.id, "ok", true, None, Some(expected), confirm(&b, "task.approve_done", &t.id, details.clone()))
+        b.approve_done_selected(&user(), &t.id, "ok", true, None, Some(expected))
     };
 
     let bind = b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap();
@@ -320,10 +316,10 @@ fn approval_says_review_is_stale_when_the_work_a_final_or_a_decision_changes() {
     std::fs::write(repo.join("work.txt"), "w").unwrap();
     // 3. a decision added after
     let seen = stamp(&b);
-    b.add_decision(&hermes(), &p.id, Some(&t.id), "Late question", "", None, None).unwrap();
+    b.add_decision(&hermes(), &p.id, Some(&t.id), "Late question", "", None).unwrap();
     assert!(matches!(approve(&seen), Err(AbError::Conflict(m)) if m.contains("review is stale")));
     let dec = b.list_decisions(&p.id, Some(DecisionStatus::Open)).unwrap().remove(0);
-    b.decide(&user(), &dec.id, "answered", confirm(&b, "decision.decide", &dec.id, json!({"outcome": "answered"}))).unwrap();
+    b.decide(&user(), &dec.id, "answered").unwrap();
     // 4. a new final after
     let seen = stamp(&b);
     agent_report(&b, &run, "2.json", final_v1(passed()));
@@ -356,8 +352,7 @@ fn legacy_history_without_a_candidate_is_unbound_but_can_still_be_approved() {
     assert!(info.binding.candidate.is_some());
     assert!(b.sealed_candidate(&run.id).unwrap().is_none());
     assert_eq!(b.list_candidates(&run.id).unwrap().len(), 1, "opening the review stored a candidate");
-    let preview = b.confirmation_preview("task.approve_done", &t.id, json!({"note": "", "acknowledge_open_issues": false})).unwrap();
-    let out = b.approve_done(&user(), &t.id, "", false, Some(preview.confirm_gui())).unwrap();
+    let out = b.approve_done(&user(), &t.id, "", false).unwrap();
     assert!(out.warnings.iter().any(|w| w.starts_with("UNBOUND approval")));
     let ev = b.list_events(None, Some(&t.id), None, 100, 0).unwrap().into_iter().find(|e| e.kind == "task.approved_done").unwrap();
     assert!(ev.message.contains("UNBOUND"), "{}", ev.message);
@@ -378,13 +373,12 @@ fn approving_a_selected_older_final_is_checked_against_that_selection() {
     to_review(&b, &t);
     let task = b.get_task(&t.id).unwrap();
     let default_stamp = b.review_binding(&task, None).unwrap().stamp();
-    let details = json!({"note": "", "acknowledge_open_issues": true});
     // what the owner saw for the default selection is not what approving the other final would mean
-    let r = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(&default_stamp), confirm(&b, "task.approve_done", &t.id, details.clone()));
+    let r = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(&default_stamp));
     assert!(matches!(r, Err(AbError::Conflict(m)) if m.contains("review is stale")));
     let stamp_a = b.review_binding(&task, Some(&fa)).unwrap().stamp();
     assert_eq!(stamp_a.final_id.as_deref(), Some(fa.as_str()));
-    let out = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(&stamp_a), confirm(&b, "task.approve_done", &t.id, details)).unwrap();
+    let out = b.approve_done_selected(&user(), &t.id, "", true, Some(&fa), Some(&stamp_a)).unwrap();
     assert!(out.warnings.iter().any(|w| w.contains("is not the default")));
 }
 
@@ -555,7 +549,7 @@ fn needs_you_has_a_fixed_priority_order_and_leaves_out_proposals() {
     let t4b = new_task(&b, &p.id, "review no final");
     to_review(&b, &t4b);
     // 3: an open decision
-    b.add_decision(&hermes(), &p.id, None, "Which database?", "context", None, None).unwrap();
+    b.add_decision(&hermes(), &p.id, None, "Which database?", "context", None).unwrap();
     // 2: a question; and a proposal-only progress report which must never show
     let t2 = new_task(&b, &p.id, "question");
     let r2 = insert_run(&b, &t2, "r-2222222222", "running", &repo, "2026-01-01T00:00:00.000Z");
@@ -569,14 +563,14 @@ fn needs_you_has_a_fixed_priority_order_and_leaves_out_proposals() {
 
     let items = needs_you(&b, None).unwrap();
     let cats: Vec<(u8, &str)> = items.iter().map(|i| (i.priority, i.category.as_str())).collect();
-    assert_eq!(cats, [(1, "start_request"), (2, "question"), (3, "decision"), (4, "review"), (5, "run_problem"), (6, "message")], "{cats:?}");
+    assert_eq!(cats, [(1, "start_request"), (2, "question"), (3, "decision"), (4, "review"), (5, "run_problem"), (6, "message"), (7, "agent_new")], "{cats:?}");
     assert!(items.iter().all(|i| !i.title.contains("proposal only")), "non-blocking proposals never appear");
     assert_eq!(items[1].run_state.as_deref(), Some("working"));
     assert_eq!(items[1].detail, "A or B?");
     assert_eq!(items[3].ref_id, t4.id);
     // per project
     assert_eq!(needs_you(&b, Some(&q.id)).unwrap().len(), 1);
-    assert_eq!(needs_you(&b, Some(&p.id)).unwrap().len(), 5);
+    assert_eq!(needs_you(&b, Some(&p.id)).unwrap().len(), 6, "five waiting items and the group of what Hermes created");
     // the same board, asked again, from a new handle (a restarted GUI): same items, same order
     let again = needs_you(&board(d.path()), None).unwrap();
     assert_eq!(again, items);
@@ -612,6 +606,7 @@ fn migration_v6_keeps_old_reports_and_their_order_and_reads_them_as_unbound() {
         ).unwrap();
     }
     b.conn.execute_batch("DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body;").unwrap();
+    b.conn.execute_batch("ALTER TABLE tasks DROP COLUMN created_by; ALTER TABLE tasks DROP COLUMN agent_touched_by; ALTER TABLE tasks DROP COLUMN agent_touched_at; ALTER TABLE tasks DROP COLUMN seen_by_owner_at; ALTER TABLE decisions DROP COLUMN agent_touched_by; ALTER TABLE decisions DROP COLUMN agent_touched_at; ALTER TABLE decisions DROP COLUMN seen_by_owner_at; DROP TABLE project_looks; DROP TABLE orchestrator_opens;").unwrap();
     b.conn.pragma_update(None, "user_version", 5).unwrap();
     drop(b);
     let b = board(d.path());
@@ -627,6 +622,5 @@ fn migration_v6_keeps_old_reports_and_their_order_and_reads_them_as_unbound() {
     let bind = b.review_binding(&b.get_task(&t.id).unwrap(), None).unwrap();
     assert!(!bind.bound);
     assert!(bind.issues.is_empty(), "{:?}", bind.issues);
-    let preview = b.confirmation_preview("task.approve_done", &t.id, json!({"note": "", "acknowledge_open_issues": false})).unwrap();
-    b.approve_done(&user(), &t.id, "", false, Some(preview.confirm_gui())).unwrap();
+    b.approve_done(&user(), &t.id, "", false).unwrap();
 }

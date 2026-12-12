@@ -3,13 +3,12 @@
 //!
 //! Rules enforced here (and therefore for GUI and CLI alike):
 //! - one possibly-live run per task (DB unique index + checks);
-//! - every run needs explicit human confirmation of its preview;
+//! - only the user starts runs (the preview is shown to the owner first by the GUI and CLI);
 //! - cage is fail-closed: if required and anything about it fails, the agent (Pi or omp) is not started;
-//! - uncaged starts need explicit confirmation and are flagged forever;
+//! - uncaged starts are an explicit option and are flagged forever;
 //! - no automatic restarts, no automatic cleanup of worktrees/branches.
 
-use crate::authority::HumanConfirmation;
-use crate::board::{log_event, row_run, Board};
+use crate::board::{log_event, require_user, row_run, Board};
 use crate::cage::{self, CagePlan, GitMounts, PlanInput};
 use crate::config::Config;
 use crate::omp::{self, AgentPlan, BinaryIdentity};
@@ -30,7 +29,7 @@ pub struct StartOpts {
     /// Branch/commit the worktree starts from. Default: the repository's default
     /// base, else its currently checked-out branch.
     pub base_ref: Option<String>,
-    /// Start WITHOUT cage (human + explicit confirmation only).
+    /// Start WITHOUT cage (owner only, by explicit option).
     pub uncaged: bool,
     pub extra_ro: Vec<PathBuf>,
     pub extra_rw: Vec<PathBuf>,
@@ -58,7 +57,7 @@ pub struct StartPreview {
     pub workdir: String,
     pub plan: CagePlan,
     pub model: Option<String>,
-    /// Things the user should read before confirming (never blocking).
+    /// Things the user should read before starting (never blocking).
     pub warnings: Vec<String>,
     /// Reasons the start is impossible right now.
     pub blockers: Vec<String>,
@@ -83,11 +82,6 @@ pub struct BatchOutcome {
     pub run_id: String,
     /// The run (starting) or why it could not be launched (the run row is then `failed`).
     pub run: Result<Run, String>,
-}
-
-/// The `details` a combined-start confirmation is bound to.
-pub fn batch_details(items: &[BatchItem]) -> serde_json::Value {
-    json!({"items": items})
 }
 
 /// Replace the placeholder run id of a preview by the real one.
@@ -196,7 +190,7 @@ impl Board {
             }),
         };
         let who = harness.label();
-        // omp: the exact program, the model and the login it needs are part of what is confirmed.
+        // omp: the exact program, the model and the login it needs are part of what the preview shows.
         let mut binary: Option<BinaryIdentity> = None;
         let mut agent: Option<AgentPlan> = None;
         let mut model_shown: Option<String> = opts.model.clone().or(self.cfg.pi.model.clone());
@@ -340,7 +334,7 @@ impl Board {
         warnings.extend(plan.warnings.iter().cloned());
         if harness == Harness::Omp {
             for d in dotenv_files(self, &task, &workdir, base_commit.as_deref()) {
-                warnings.push(format!("the workspace contains {d}: omp loads project .env files into its environment (it could redirect provider endpoints); check it before you confirm"));
+                warnings.push(format!("the workspace contains {d}: omp loads project .env files into its environment (it could redirect provider endpoints); check it before you start"));
             }
         }
         if caged {
@@ -392,10 +386,8 @@ impl Board {
     }
 
     /// Start a run. See module docs for the rules.
-    pub fn start_run(&self, actor: &Actor, task_id: &str, opts: &StartOpts, confirmation: Option<HumanConfirmation>, request_id: Option<&str>) -> AbResult<Run> {
-        if confirmation.is_none() {
-            return Err(AbError::ApprovalRequired("needs human confirmation".into()));
-        }
+    pub fn start_run(&self, actor: &Actor, task_id: &str, opts: &StartOpts, request_id: Option<&str>) -> AbResult<Run> {
+        require_start_actor(actor)?;
         let preview = self.start_preview(task_id, opts)?;
         if !preview.blockers.is_empty() {
             return Err(conflict!("cannot start: {}", preview.blockers.join("; ")));
@@ -407,19 +399,16 @@ impl Board {
         let was_ready = task.status == TaskStatus::Ready;
         // ---- reserve the run + move the task, atomically
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "run.start", task_id, json!({"opts": opts, "request_id": request_id}))?;
             self.reserve_run(c, actor, &task, &preview, request_id, &run_id, &tmux_name)
         })?;
         self.launch_run(actor, &task, &run_id, &tmux_name, &preview, opts, was_ready)
     }
 
-    /// Start several runs after ONE confirmation of the combined preview. All runs are reserved in one
-    /// transaction (all or none; two concurrent confirmations cannot both win), then each is launched on
+    /// Start several runs after the owner looked at the combined preview. All runs are reserved in one
+    /// transaction (all or none; two concurrent starts cannot both win), then each is launched on
     /// its own: a failure to launch marks only that run failed.
-    pub fn start_runs_batch(&self, actor: &Actor, items: &[BatchItem], confirmation: Option<HumanConfirmation>) -> AbResult<Vec<BatchOutcome>> {
-        if confirmation.is_none() {
-            return Err(AbError::ApprovalRequired("needs human confirmation".into()));
-        }
+    pub fn start_runs_batch(&self, actor: &Actor, items: &[BatchItem]) -> AbResult<Vec<BatchOutcome>> {
+        require_start_actor(actor)?;
         let mut seen = std::collections::HashSet::new();
         for it in items {
             if !seen.insert(it.task_id.clone()) {
@@ -428,6 +417,9 @@ impl Board {
         }
         if items.is_empty() {
             return Err(invalid!("no start request selected"));
+        }
+        if let Some(it) = items.iter().find(|i| i.opts.uncaged) {
+            return Err(invalid!("task {} asks for an UNCAGED run; an uncaged run is started on its own, never in a combined start", it.task_id));
         }
         let mut prepared = vec![];
         for it in items {
@@ -442,7 +434,6 @@ impl Board {
             prepared.push((task, with_run_id(preview, &run_id), run_id, tmux_name, was_ready));
         }
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "run.start_batch", "batch", batch_details(items))?;
             for (it, (task, preview, run_id, tmux_name, _)) in items.iter().zip(&prepared) {
                 self.reserve_run(c, actor, task, preview, it.request_id.as_deref(), run_id, tmux_name)?;
             }
@@ -910,7 +901,8 @@ impl Board {
 
     /// Mark a run as interrupted / unknown by hand. For an apparently live run
     /// this requires `force` and a reason.
-    pub fn mark_run(&self, actor: &Actor, run_id: &str, status: RunStatus, reason: &str, force: bool, confirmation: Option<HumanConfirmation>) -> AbResult<Run> {
+    pub fn mark_run(&self, actor: &Actor, run_id: &str, status: RunStatus, reason: &str, force: bool) -> AbResult<Run> {
+        require_user(actor, "marking a run")?;
         if !matches!(status, RunStatus::Interrupted | RunStatus::Unknown) {
             return Err(invalid!("a run can be marked 'interrupted' or 'unknown' by hand"));
         }
@@ -926,7 +918,6 @@ impl Board {
             return Err(conflict!("the runner process of {run_id} is verifiably alive; stop it with `run stop` or pass --force to mark it interrupted anyway"));
         }
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "run.mark", run_id, json!({"status": status.as_str(), "reason": reason, "force": force}))?;
             c.execute(
                 "UPDATE runs SET status=?, status_note=?, ended_at=CASE WHEN ?='interrupted' THEN COALESCE(ended_at, ?) ELSE ended_at END WHERE id=?",
                 params![status.as_str(), format!("marked by user: {reason}"), status.as_str(), now(), run_id],
@@ -941,12 +932,12 @@ impl Board {
 
     /// Ask the runner to stop the agent (SIGTERM to the runner, which forwards it). The
     /// signal is only sent after verifying the process identity.
-    pub fn stop_run(&self, actor: &Actor, run_id: &str, confirmation: Option<HumanConfirmation>) -> AbResult<String> {
+    pub fn stop_run(&self, actor: &Actor, run_id: &str) -> AbResult<String> {
+        require_user(actor, "stopping a run")?;
         let run = self.get_run(run_id)?;
         if !run.status.is_active() {
             return Err(conflict!("run {run_id} is {}; nothing to stop", run.status));
         }
-        with_tx(&self.conn, |c| self.consume_confirmation(c, confirmation, "run.stop", run_id, json!({})))?;
         match procinfo::liveness(run.boot_id.as_deref(), run.runner_pid, run.runner_starttime) {
             Liveness::Alive => {
                 let pid = run.runner_pid.unwrap() as i32;
@@ -969,12 +960,12 @@ impl Board {
     }
 
     /// Kill the (dead-pane) tmux session of an ended run. Explicit user action.
-    pub fn close_session(&self, _actor: &Actor, run_id: &str, confirmation: Option<HumanConfirmation>) -> AbResult<()> {
+    pub fn close_session(&self, actor: &Actor, run_id: &str) -> AbResult<()> {
+        require_user(actor, "closing a session")?;
         let run = self.get_run(run_id)?;
         if run.status.is_active() {
             return Err(conflict!("run {run_id} is {}; stop it first", run.status));
         }
-        with_tx(&self.conn, |c| self.consume_confirmation(c, confirmation, "run.close_session", run_id, json!({})))?;
         if tmux::has_session(&self.cfg, &run.tmux_session) {
             tmux::kill_session(&self.cfg, &run.tmux_session)?;
         }
@@ -1020,4 +1011,9 @@ impl Board {
         };
         cage::inspect(&self.cfg, &args, &plan, common.as_deref(), extra_hidden)
     }
+}
+
+/// Starting a run is the owner's action (the actor `user`).
+fn require_start_actor(actor: &Actor) -> AbResult<()> {
+    require_user(actor, "starting a run")
 }

@@ -470,6 +470,9 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             let (txt, col) = match d.status { DecisionStatus::Open => ("open", AMBER()), DecisionStatus::Decided => ("decided", GREEN()), DecisionStatus::Superseded => ("superseded", MUTED()) };
                             chip(ui, txt, col);
+                            if let Some(from) = d.unseen_from() {
+                                chip(ui, &format!("new from {from}"), BLUE());
+                            }
                             ui.label(RichText::new(clip(&one_line(&d.title), 70)).color(CREAM()));
                             if d.status == DecisionStatus::Open && ghost(ui, "Decide").clicked() {
                                 self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });
@@ -539,10 +542,29 @@ impl App {
                 });
     }
 
+    /// "Since you last looked": the raw events after the moment the owner last opened this project, grouped by
+    /// actor and kind. Facts only; nothing here asks for anything.
+    fn board_feed(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+        if pd.changes.is_empty() {
+            return;
+        }
+        let text = agentboard_core::visibility::render_changes(&self.board, &pd.changes);
+        egui::CollapsingHeader::new(RichText::new(format!("Since you last looked: {} changes", pd.changes.len())).color(MUTED()))
+            .id_salt("feed")
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for line in text.lines() {
+                        ui.add(egui::Label::new(RichText::new(sanitize_display(line)).small().monospace()).selectable(true));
+                    }
+                });
+            });
+    }
+
     fn board_attention(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
         if let Some(e) = &self.load_error {
             banner(ui, RED(), |ui| ui.label(format!("Could not read: {e}")));
         }
+        self.board_feed(ui, pd);
         let n_items = pd.needs_you.len() + self.overlaps.len();
         if n_items == 0 {
             return;
@@ -553,7 +575,7 @@ impl App {
             let mut toggle = false;
             banner(ui, col, |ui| {
                 ui.label(RichText::new(it(I_WARN, "Needs you")).color(col).strong());
-                for cat in ["start_request", "challenge_request", "question", "decision", "review", "run_problem", "message"] {
+                for cat in ["start_request", "challenge_request", "question", "decision", "review", "run_problem", "message", "agent_new"] {
                     let n = pd.needs_you.iter().filter(|i| i.category == cat).count();
                     if n > 0 {
                         if let Some(first) = pd.needs_you.iter().find(|i| i.category == cat) {
@@ -596,6 +618,11 @@ impl App {
                         "challenge_request" => {
                             if ghost(ui, "Open Agents").clicked() {
                                 self.acts.push(Action::Go(View::Agents));
+                            }
+                        }
+                        "agent_new" => {
+                            if ghost(ui, "Mark all seen").clicked() {
+                                self.acts.push(Action::MarkAllSeen(item.project_id.clone()));
                             }
                         }
                         "decision" => {
@@ -725,6 +752,9 @@ impl App {
                 if !c.blocked_dependencies.is_empty() {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
+                if let Some(from) = t.unseen_from() {
+                    chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created or changed by {from} since you last opened it; opening the task clears this"));
+                }
                 if c.open_decisions > 0 {
                     // same chip as "waits for"; the open question(s) show on hover
                     let tip = if c.decision_titles.is_empty() { "open decision".to_string() } else { c.decision_titles.join("\n") };
@@ -790,7 +820,7 @@ impl App {
                     self.acts.push(Action::Hermes(agentboard_core::hermes::HermesMode::Task(t.id.clone())));
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Start")).on_hover_text("Preview the start and permissions before confirming").clicked() {
+                    if link_btn(ui, &it(I_PLAY, "Start")).on_hover_text("Preview the start and permissions, then start").clicked() {
                         self.acts.push(Action::QuickStart(t.id.clone()));
                     }
                 }
@@ -851,7 +881,7 @@ impl App {
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             if reqs.len() > 1 {
                 ui.horizontal(|ui| {
-                    ui.label(dim("Tick several start requests to confirm them together (one combined preview, one confirmation)."));
+                    ui.label(dim("Tick several start requests to start them together (one combined preview, one click)."));
                     if !self.batch_sel.is_empty() {
                         let b = primary(ui, &format!("Review & start {} together", self.batch_sel.len()));
                         #[cfg(test)]
@@ -1122,7 +1152,7 @@ impl App {
                     row(ui, "Cage required", self.cfg.cage.required, true);
                     row(ui, "Network inside the cage", self.cfg.cage.network, false);
                 });
-                ui.label(dim("Every run start requires your confirmation."));
+                ui.label(dim("Only you start runs: you see the preview first, then one click."));
             });
             ui.add_space(4.0);
             if let Some(checks) = &self.doctor {

@@ -2,7 +2,6 @@
 //! audit/event log. GUI, CLI and runner all go through this type, so the rules
 //! live in exactly one place.
 
-use crate::authority::HumanConfirmation;
 use crate::config::Config;
 use crate::db::{self, with_tx};
 use crate::error::{AbError, AbResult};
@@ -19,11 +18,22 @@ pub struct Board {
     pub cfg: Config,
 }
 
-/// What allows a path to be registered: a human confirmation, or the host having just created the
-/// folder itself (the one registration the orchestrator can trigger, see `create_project_folder`).
+/// Who may register a path: the user, or the host having just created the folder itself (the one
+/// registration the orchestrator can trigger, see `create_project_folder`).
 enum RegistrationGate {
-    Human(Option<HumanConfirmation>),
+    User,
     HostCreatedFolder,
+}
+
+/// Privileged actions (decide, start, force, approve done, register a path) belong to the actor `user`.
+/// The actor is an audit label supplied by the caller: it keeps Hermes, the orchestrator and agents
+/// honest, it is not protection against another process of the same OS user (see docs/security.md).
+pub(crate) fn require_user(actor: &Actor, what: &str) -> AbResult<()> {
+    if actor.is_user() {
+        Ok(())
+    } else {
+        Err(AbError::ApprovalRequired(format!("{what} is the owner's action; {} may not do it", actor.label())))
+    }
 }
 
 pub const MAX_TITLE: usize = 200;
@@ -148,6 +158,10 @@ fn row_task(r: &Row) -> rusqlite::Result<Task> {
         version: r.get("version")?,
         dependencies: vec![],
         position: r.get("position")?,
+        created_by: r.get("created_by")?,
+        agent_touched_by: r.get("agent_touched_by")?,
+        agent_touched_at: r.get("agent_touched_at")?,
+        seen_by_owner_at: r.get("seen_by_owner_at")?,
     })
 }
 
@@ -169,6 +183,9 @@ fn row_decision(r: &Row) -> rusqlite::Result<Decision> {
         created_at: r.get("created_at")?,
         decided_at: r.get("decided_at")?,
         decided_by: r.get("decided_by")?,
+        agent_touched_by: r.get("agent_touched_by")?,
+        agent_touched_at: r.get("agent_touched_at")?,
+        seen_by_owner_at: r.get("seen_by_owner_at")?,
     })
 }
 
@@ -268,10 +285,24 @@ pub fn log_event(
     message: &str,
     data: serde_json::Value,
 ) -> AbResult<()> {
+    let ts = now();
     conn.execute(
         "INSERT INTO events (ts, actor, project_id, task_id, run_id, kind, message, data) VALUES (?,?,?,?,?,?,?,?)",
-        params![now(), actor, project_id, task_id, run_id, kind, message, data.to_string()],
+        params![ts, actor, project_id, task_id, run_id, kind, message, data.to_string()],
     )?;
+    // Whatever an agent (anything but the owner and the host's runner) creates or changes on a task or a
+    // decision is marked, so the board shows it as new until the owner opens it.
+    let actor_kind = actor.split('@').next().unwrap_or(actor);
+    if !matches!(actor_kind, "user" | "runner") {
+        if let (Some(t), true) = (task_id, kind.starts_with("task.")) {
+            conn.execute("UPDATE tasks SET agent_touched_by=?, agent_touched_at=? WHERE id=?", params![actor_kind, ts, t])?;
+        }
+        if kind.starts_with("decision.") {
+            if let Some(d) = data.get("decision_id").and_then(|v| v.as_str()) {
+                conn.execute("UPDATE decisions SET agent_touched_by=?, agent_touched_at=? WHERE id=?", params![actor_kind, ts, d])?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -391,14 +422,16 @@ impl Board {
     /// Register an existing git repository. The repository is only read; it is
     /// not moved, initialized or modified.
     ///
-    /// Registering widens what agents can read (and, for runs, write), so it needs a human confirmation.
-    pub fn add_repository(&self, actor: &Actor, project_id: &str, path: &str, label: &str, default_base: Option<&str>, confirmation: Option<HumanConfirmation>) -> AbResult<Repository> {
-        self.add_repository_gated(actor, project_id, path, label, default_base, RegistrationGate::Human(confirmation))
+    /// Registering widens what agents can read (and, for runs, write), so only the user does it.
+    pub fn add_repository(&self, actor: &Actor, project_id: &str, path: &str, label: &str, default_base: Option<&str>) -> AbResult<Repository> {
+        self.add_repository_gated(actor, project_id, path, label, default_base, RegistrationGate::User)
     }
 
     fn add_repository_gated(&self, actor: &Actor, project_id: &str, path: &str, label: &str, default_base: Option<&str>, gate: RegistrationGate) -> AbResult<Repository> {
+        if matches!(gate, RegistrationGate::User) {
+            require_user(actor, "registering a repository")?;
+        }
         self.get_project(project_id)?;
-        let label_arg = label;
         let dir = canonical_dir(path)?;
         let top = git::toplevel(&dir)?;
         if !git::has_commits(&top) {
@@ -418,9 +451,6 @@ impl Board {
             label.trim().to_string()
         };
         with_tx(&self.conn, |c| {
-            if let RegistrationGate::Human(confirmation) = gate {
-                self.consume_confirmation(c, confirmation, "project.register_repo", project_id, json!({"path": path, "label": label_arg, "default_base": default_base}))?;
-            }
             let exists: Option<String> = c
                 .query_row("SELECT id FROM repositories WHERE project_id=? AND path=?", params![project_id, top_s], |r| r.get(0))
                 .optional()?;
@@ -451,8 +481,8 @@ impl Board {
     }
 
     /// Create a NEW project folder below `[paths] projects_dir`, `git init` it with an empty first commit
-    /// and register it as a repository of the project. The only registration that needs no human
-    /// confirmation, because it cannot widen access: the folder did not exist a moment ago and lies in
+    /// and register it as a repository of the project. The only registration that is not
+    /// restricted to the user, because it cannot widen access: the folder did not exist a moment ago and lies in
     /// the directory the owner configured for new projects. Existing paths are refused.
     pub fn create_project_folder(&self, actor: &Actor, project_id: &str, name: &str, label: &str) -> AbResult<Repository> {
         self.get_project(project_id)?;
@@ -477,12 +507,12 @@ impl Board {
         Ok(r)
     }
 
-    pub fn add_work_folder(&self, actor: &Actor, project_id: &str, path: &str, label: &str, confirmation: Option<HumanConfirmation>) -> AbResult<WorkFolder> {
+    pub fn add_work_folder(&self, actor: &Actor, project_id: &str, path: &str, label: &str) -> AbResult<WorkFolder> {
+        require_user(actor, "registering a folder")?;
         self.get_project(project_id)?;
         let dir = canonical_dir(path)?;
         let s = dir.display().to_string();
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "project.register_folder", project_id, json!({"path": path, "label": label}))?;
             c.execute(
                 "INSERT INTO work_folders (project_id,path,label,created_at) VALUES (?,?,?,?)",
                 params![project_id, s, label, now()],
@@ -519,8 +549,10 @@ impl Board {
         title: &str,
         body: &str,
         outcome: Option<&str>,
-        confirmation: Option<HumanConfirmation>,
     ) -> AbResult<Decision> {
+        if outcome.is_some() {
+            require_user(actor, "deciding")?;
+        }
         self.get_project(project_id)?;
         if let Some(t) = task_id {
             let task = self.get_task(t)?;
@@ -540,9 +572,6 @@ impl Board {
             None => ("open", None, None),
         };
         with_tx(&self.conn, |c| {
-            if outcome.is_some() {
-                self.consume_confirmation(c, confirmation, "decision.add", project_id, json!({"task_id": task_id, "title": title, "body": body, "outcome": outcome}))?;
-            }
             c.execute(
                 "INSERT INTO decisions (id,project_id,task_id,title,body,status,outcome,created_by,created_at,decided_at,decided_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 params![id, project_id, task_id, title.trim(), body, status, outcome.unwrap_or(""), actor.label(), ts, decided_at, decided_by],
@@ -560,15 +589,15 @@ impl Board {
             .ok_or_else(|| AbError::NotFound(format!("decision {id}")))
     }
 
-    /// Record the outcome of an open decision with human confirmation.
-    pub fn decide(&self, actor: &Actor, id: &str, outcome: &str, confirmation: Option<HumanConfirmation>) -> AbResult<Decision> {
+    /// Record the outcome of an open decision. Decisions are the user's.
+    pub fn decide(&self, actor: &Actor, id: &str, outcome: &str) -> AbResult<Decision> {
+        require_user(actor, "deciding")?;
         let d = self.get_decision(id)?;
         if outcome.trim().is_empty() {
             return Err(invalid!("outcome must not be empty"));
         }
         check_text("outcome", outcome, MAX_TEXT)?;
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "decision.decide", id, json!({"outcome": outcome}))?;
             c.execute(
                 "UPDATE decisions SET status='decided', outcome=?, decided_at=?, decided_by=? WHERE id=?",
                 params![outcome, now(), actor.label(), id],
@@ -578,10 +607,10 @@ impl Board {
         self.get_decision(id)
     }
 
-    pub fn supersede_decision(&self, actor: &Actor, id: &str, note: &str, confirmation: Option<HumanConfirmation>) -> AbResult<Decision> {
+    pub fn supersede_decision(&self, actor: &Actor, id: &str, note: &str) -> AbResult<Decision> {
+        require_user(actor, "superseding a decision")?;
         let d = self.get_decision(id)?;
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "decision.supersede", id, json!({"note": note}))?;
             c.execute("UPDATE decisions SET status='superseded' WHERE id=?", [id])?;
             log_event(c, &actor.label(), Some(&d.project_id), d.task_id.as_deref(), None, "decision.superseded", &d.title, json!({"decision_id": id, "note": note}))
         })?;
@@ -632,6 +661,9 @@ impl Board {
             check_text(f, s, MAX_TEXT)?;
         }
         let status = t.status.unwrap_or(TaskStatus::Backlog);
+        if status == TaskStatus::Ready && actor.kind == "orchestrator" {
+            return Err(AbError::ApprovalRequired("the orchestrator creates ideas (backlog); marking a task ready is the owner's action".into()));
+        }
         if !matches!(status, TaskStatus::Backlog | TaskStatus::Ready) {
             return Err(invalid!("new tasks start in backlog (idea) or ready"));
         }
@@ -651,9 +683,9 @@ impl Board {
         let ts = now();
         with_tx(&self.conn, |c| {
             c.execute(
-                "INSERT INTO tasks (id,project_id,title,type,description,goal,inputs,constraints,acceptance_criteria,required_evidence,interface_contract,status,repository_id,workdir,created_at,updated_at,status_changed_at,position)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM tasks WHERE project_id=?))",
-                params![id, t.project_id, title, task_type.as_str(), t.description, t.goal, t.inputs, t.constraints, t.acceptance_criteria, t.required_evidence, t.interface_contract, status.as_str(), t.repository_id, workdir, ts, ts, ts, t.project_id],
+                "INSERT INTO tasks (id,project_id,title,type,description,goal,inputs,constraints,acceptance_criteria,required_evidence,interface_contract,status,repository_id,workdir,created_at,updated_at,status_changed_at,created_by,position)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM tasks WHERE project_id=?))",
+                params![id, t.project_id, title, task_type.as_str(), t.description, t.goal, t.inputs, t.constraints, t.acceptance_criteria, t.required_evidence, t.interface_contract, status.as_str(), t.repository_id, workdir, ts, ts, ts, actor.label(), t.project_id],
             )?;
             for dep in &t.dependencies {
                 Self::insert_dep(c, &id, dep, &t.project_id)?;
@@ -868,7 +900,7 @@ impl Board {
     /// Generic status transition (all callers: GUI buttons, CLI `task move`,
     /// run start, review request). Enforces the transition table; `done` only via
     /// `approve_done`.
-    pub fn move_task(&self, actor: &Actor, id: &str, to: TaskStatus, opts: &MoveOpts, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
+    pub fn move_task(&self, actor: &Actor, id: &str, to: TaskStatus, opts: &MoveOpts) -> AbResult<MoveOutcome> {
         let t = self.get_task(id)?;
         let from = t.status;
         if let Some(v) = opts.expected_version {
@@ -885,6 +917,12 @@ impl Board {
             ));
         }
         let reason = opts.reason.clone().unwrap_or_default();
+        if to == TaskStatus::Ready && actor.kind == "orchestrator" {
+            return Err(AbError::ApprovalRequired("marking a task ready is the owner's action; the orchestrator creates and edits ideas".into()));
+        }
+        if opts.force && !actor.is_user() {
+            return Err(AbError::ApprovalRequired(format!("overrides (--force) are the owner's decision; {} cannot force anything", actor.label())));
+        }
         let mut warnings = vec![];
         if to == TaskStatus::Ready {
             let missing = missing_for_ready(&t.description, &t.goal, &t.acceptance_criteria);
@@ -907,6 +945,9 @@ impl Board {
                 return Err(conflict!(
                     "transition {from} -> {to} is not a standard transition; it needs an explicit user override with a reason (--force --reason ...)"
                 ));
+            }
+            if !actor.is_user() {
+                return Err(AbError::ApprovalRequired(format!("non-standard transitions are the owner's decision; {} cannot force them", actor.label())));
             }
             if reason.trim().is_empty() {
                 return Err(invalid!("a forced transition needs a documented reason"));
@@ -943,9 +984,6 @@ impl Board {
         let blocked_reason = if to == TaskStatus::Blocked { reason.clone() } else { String::new() };
         let ts = now();
         with_tx(&self.conn, |c| {
-            if opts.force {
-                self.consume_confirmation(c, confirmation, "task.move", id, json!({"to": to.as_str(), "reason": opts.reason, "force": opts.force, "expected_version": opts.expected_version}))?;
-            }
             let n = c.execute(
                 "UPDATE tasks SET status=?, blocked_reason=?, status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND version=? AND status=?",
                 params![to.as_str(), blocked_reason, ts, ts, id, t.version, from.as_str()],
@@ -974,15 +1012,18 @@ impl Board {
 
     /// Explicit user approval: review -> done. Open evidence issues must be
     /// acknowledged explicitly; the acknowledgement is recorded in the history.
-    pub fn approve_done(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
-        self.approve_done_selected(actor, id, note, acknowledge_open_issues, None, None, confirmation)
+    pub fn approve_done(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool) -> AbResult<MoveOutcome> {
+        self.approve_done_selected(actor, id, note, acknowledge_open_issues, None, None)
     }
 
     /// Approval for a selected final report (`None` = the default selection). When `expected` is given
     /// (what the owner looked at), it must still equal the live review: a changed candidate, a new final or
     /// changed issues give "review is stale, look again". The record of the approval carries the binding.
     #[allow(clippy::too_many_arguments)]
-    pub fn approve_done_selected(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, final_id: Option<&str>, expected: Option<&crate::binding::ReviewStamp>, confirmation: Option<HumanConfirmation>) -> AbResult<MoveOutcome> {
+    pub fn approve_done_selected(&self, actor: &Actor, id: &str, note: &str, acknowledge_open_issues: bool, final_id: Option<&str>, expected: Option<&crate::binding::ReviewStamp>) -> AbResult<MoveOutcome> {
+        if !actor.is_user() {
+            return Err(AbError::ApprovalRequired(format!("only the user can approve completion; {} may request a review instead", actor.label())));
+        }
         let t = self.get_task(id)?;
         if t.status != TaskStatus::Review {
             return Err(conflict!("task {id} is {}, not in review. Request a review first.", t.status));
@@ -1010,7 +1051,6 @@ impl Board {
             None => String::new(),
         };
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "task.approve_done", id, json!({"note": note, "acknowledge_open_issues": acknowledge_open_issues}))?;
             let n = c.execute(
                 "UPDATE tasks SET status='done', blocked_reason='', status_changed_at=?, updated_at=?, version=version+1 WHERE id=? AND version=? AND status='review'",
                 params![ts, ts, id, t.version],
@@ -1078,15 +1118,14 @@ impl Board {
     }
 
     /// Store a report written by the user (e.g. for tasks done without an agent).
-    pub fn submit_user_report(&self, actor: &Actor, task_id: &str, body: &ReportBody, confirmation: Option<HumanConfirmation>) -> AbResult<Report> {
+    pub fn submit_user_report(&self, actor: &Actor, task_id: &str, body: &ReportBody) -> AbResult<Report> {
+        require_user(actor, "writing a report as the owner")?;
         let t = self.get_task(task_id)?;
         crate::reports::validate_body(body)?;
         let id = new_id(IdKind::Report);
-        let details = json!({"body": body});
         let mut body = body.clone();
         body.timestamp.get_or_insert_with(now);
         with_tx(&self.conn, |c| {
-            self.consume_confirmation(c, confirmation, "report.submit", task_id, details)?;
             c.execute(
                 "INSERT INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body) VALUES (?,NULL,?,'user',NULL,?,1,NULL,?,?)",
                 params![id, task_id, now(), body.report_type.as_str(), serde_json::to_string(&body)?],
@@ -1178,9 +1217,12 @@ impl Board {
         Ok(v)
     }
 
-    pub fn close_start_request(&self, actor: &Actor, id: &str, status: &str, run_id: Option<&str>, note: &str, confirmation: Option<HumanConfirmation>) -> AbResult<()> {
+    pub fn close_start_request(&self, actor: &Actor, id: &str, status: &str, run_id: Option<&str>, note: &str) -> AbResult<()> {
         if !matches!(status, "approved" | "rejected" | "cancelled") {
             return Err(invalid!("invalid request status {status}"));
+        }
+        if status != "cancelled" && !actor.is_user() {
+            return Err(AbError::ApprovalRequired("only the user approves or rejects start requests".into()));
         }
         if status == "approved" {
             return Err(invalid!("start requests are approved only by starting the run atomically"));
@@ -1191,9 +1233,6 @@ impl Board {
         let r = self.get_start_request(id)?;
         let t = self.get_task(&r.task_id)?;
         with_tx(&self.conn, |c| {
-            if status == "rejected" {
-                self.consume_confirmation(c, confirmation, "request.close", id, json!({"status": status, "run_id": run_id, "note": note}))?;
-            }
             let n = c.execute(
                 "UPDATE start_requests SET status=?, decided_at=?, decided_by=?, run_id=?, note=CASE WHEN ?='' THEN note ELSE ? END WHERE id=? AND status='pending'",
                 params![status, now(), actor.label(), run_id, note, note, id],

@@ -231,6 +231,29 @@ pub struct Decision {
     pub created_at: String,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
+    /// Actor kind that created or changed it last when that was not the owner (see `unseen_from`).
+    #[serde(default)]
+    pub agent_touched_by: Option<String>,
+    #[serde(default)]
+    pub agent_touched_at: Option<String>,
+    #[serde(default)]
+    pub seen_by_owner_at: Option<String>,
+}
+
+impl Decision {
+    /// `Some(actor kind)` while an agent's change has not been opened by the owner.
+    pub fn unseen_from(&self) -> Option<String> {
+        unseen_from(&self.agent_touched_by, &self.agent_touched_at, &self.seen_by_owner_at)
+    }
+}
+
+/// An agent (not the owner, not the host's runner) changed this and the owner has not opened it since.
+fn unseen_from(by: &Option<String>, touched: &Option<String>, seen: &Option<String>) -> Option<String> {
+    let at = touched.as_deref()?;
+    match seen {
+        Some(s) if s.as_str() >= at => None,
+        _ => by.clone().or_else(|| Some("agent".into())),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -261,6 +284,23 @@ pub struct Task {
     /// Queue order within the project (lower = earlier). Lanes show their tasks in this order.
     #[serde(default)]
     pub position: i64,
+    /// Actor label that created the task ("user@gui", "orchestrator@bridge", ...).
+    #[serde(default)]
+    pub created_by: String,
+    /// Actor kind that created or changed the task last when that was not the owner (see `unseen_from`).
+    #[serde(default)]
+    pub agent_touched_by: Option<String>,
+    #[serde(default)]
+    pub agent_touched_at: Option<String>,
+    #[serde(default)]
+    pub seen_by_owner_at: Option<String>,
+}
+
+impl Task {
+    /// `Some(actor kind)` while an agent's change has not been opened by the owner.
+    pub fn unseen_from(&self) -> Option<String> {
+        unseen_from(&self.agent_touched_by, &self.agent_touched_at, &self.seen_by_owner_at)
+    }
 }
 
 /// Where to put a task in its lane's queue.

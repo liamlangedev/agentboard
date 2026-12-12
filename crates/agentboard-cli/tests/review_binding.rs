@@ -1,8 +1,8 @@
-//! CLI of step 4: Needs you, proposals (keep/dismiss need the human on the terminal), review bound to a
-//! selected final. Stand-ins only: runs are rows written through the library, the "human" is a PTY.
+//! CLI of step 4: Needs you, proposals (keep/dismiss are owner commands), review bound to a
+//! selected final. Stand-ins only: runs are rows written through the library, the owner is `--actor user`.
 
 mod common;
-use common::{pty_command, Scratch};
+use common::Scratch;
 use serde_json::{json, Value};
 
 struct Fx {
@@ -110,12 +110,10 @@ fn review_show_is_bound_and_approval_of_unbound_history_is_marked() {
     assert!(!bad.status.success());
     // approval from the terminal works for old history and says so
     let args = ["--json", "--actor", "user", "review", "approve", &f.task, "--final", &f.final_report];
-    let (child, mut tty, _prompt) = pty_command(&f.s, &args, &f.task);
-    Scratch::answer(&mut tty, &f.task);
-    let out = child.wait_with_output().unwrap();
+    let out = f.s.detached(&args);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("UNBOUND") && err.contains(&f.final_report), "the binding is shown before the confirmation: {err}");
+    assert!(err.contains("UNBOUND") && err.contains(&f.final_report), "the binding is shown before the approval runs: {err}");
     let hist = f.s.json(&["task", "history", &f.task]);
     assert!(hist.to_string().contains("UNBOUND"));
     // the raw text of a report

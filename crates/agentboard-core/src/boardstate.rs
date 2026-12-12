@@ -78,24 +78,42 @@ impl Board {
             s.push_str("none yet\n\n");
         }
         for t in &tasks {
+            self.render_task_block(t, &mut s)?;
+        }
+
+        let challenges = self.list_advisory(Some(project_id), Some(AdvisoryKind::Challenge))?;
+        if !challenges.is_empty() {
+            s.push_str("## Challenges\n");
+            for c in &challenges {
+                s.push_str(&format!("- {} [{}] on {}: {}\n", c.id, c.status, c.report_id.clone().or(c.task_id.clone()).unwrap_or_default(), c.claim.trim()));
+            }
+            s.push('\n');
+        }
+        Ok(s)
+    }
+}
+
+impl Board {
+    /// One task with all its text, its runs and messages, its latest report and notes.
+    pub(crate) fn render_task_block(&self, t: &Task, s: &mut String) -> AbResult<()> {
             s.push_str(&format!("### {} [{}] {}\n", t.id, t.status, t.title));
-            field(&mut s, "type", t.task_type.as_str());
-            field(&mut s, "version", &t.version.to_string());
+            field(s, "type", t.task_type.as_str());
+            field(s, "version", &t.version.to_string());
             if !t.dependencies.is_empty() {
                 let deps: Vec<String> = t.dependencies.iter().map(|d| match self.get_task(d) { Ok(x) => format!("{d} ({})", x.status), Err(_) => d.clone() }).collect();
-                field(&mut s, "depends on", &deps.join(", "));
+                field(s, "depends on", &deps.join(", "));
             }
-            field(&mut s, "repository", t.repository_id.as_deref().unwrap_or(""));
-            field(&mut s, "work folder", t.workdir.as_deref().unwrap_or(""));
-            field(&mut s, "blocked because", &t.blocked_reason);
+            field(s, "repository", t.repository_id.as_deref().unwrap_or(""));
+            field(s, "work folder", t.workdir.as_deref().unwrap_or(""));
+            field(s, "blocked because", &t.blocked_reason);
             s.push('\n');
-            block(&mut s, "Description", &t.description);
-            block(&mut s, "Goal", &t.goal);
-            block(&mut s, "Inputs", &t.inputs);
-            block(&mut s, "Constraints", &t.constraints);
-            block(&mut s, "Acceptance criteria", &t.acceptance_criteria);
-            block(&mut s, "Evidence expected", &t.required_evidence);
-            block(&mut s, "Interface contract", &t.interface_contract);
+            block(s, "Description", &t.description);
+            block(s, "Goal", &t.goal);
+            block(s, "Inputs", &t.inputs);
+            block(s, "Constraints", &t.constraints);
+            block(s, "Acceptance criteria", &t.acceptance_criteria);
+            block(s, "Evidence expected", &t.required_evidence);
+            block(s, "Interface contract", &t.interface_contract);
             for r in self.list_runs_for_task(&t.id)? {
                 s.push_str(&format!("- run {} {} ({}, {}, model {}, activity {}, last event {}){}\n", r.id, r.status, r.harness.label(), if r.caged { "caged" } else { "UNCAGED" }, r.model.clone().unwrap_or_else(|| "-".into()), r.activity, r.last_event_at.clone().unwrap_or_else(|| "none".into()), if r.status_note.is_empty() { String::new() } else { format!(": {}", r.status_note) }));
                 for m in self.list_run_messages(&r.id)? {
@@ -129,16 +147,6 @@ impl Board {
                 s.push_str(&format!("\n{}\n{}\n", n.label, n.body.trim()));
             }
             s.push('\n');
-        }
-
-        let challenges = self.list_advisory(Some(project_id), Some(AdvisoryKind::Challenge))?;
-        if !challenges.is_empty() {
-            s.push_str("## Challenges\n");
-            for c in &challenges {
-                s.push_str(&format!("- {} [{}] on {}: {}\n", c.id, c.status, c.report_id.clone().or(c.task_id.clone()).unwrap_or_default(), c.claim.trim()));
-            }
-            s.push('\n');
-        }
-        Ok(s)
+        Ok(())
     }
 }
