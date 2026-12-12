@@ -549,7 +549,7 @@ impl App {
             return;
         }
         let text = agentboard_core::visibility::render_changes(&self.board, &pd.changes);
-        egui::CollapsingHeader::new(RichText::new(format!("Since you last looked: {} changes", pd.changes.len())).color(MUTED()))
+        let header = egui::CollapsingHeader::new(RichText::new(format!("Since you last looked: {} changes", pd.changes.len())).color(MUTED()))
             .id_salt("feed")
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
@@ -558,6 +558,9 @@ impl App {
                     }
                 });
             });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("feed_header"), header.header_response.rect));
+        let _ = header;
     }
 
     fn board_attention(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
@@ -621,7 +624,10 @@ impl App {
                             }
                         }
                         "agent_new" => {
-                            if ghost(ui, "Mark all seen").clicked() {
+                            let r = ghost(ui, "Mark all seen");
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("mark_all_seen", item.project_id.clone())), r.rect));
+                            if r.clicked() {
                                 self.acts.push(Action::MarkAllSeen(item.project_id.clone()));
                             }
                         }
@@ -753,7 +759,10 @@ impl App {
                     chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
                 }
                 if let Some(from) = t.unseen_from() {
-                    chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created or changed by {from} since you last opened it; opening the task clears this"));
+                    let r = chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created or changed by {from} since you last opened it; opening the task clears this"));
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("new_chip", t.id.clone())), r.rect));
+                    let _ = r;
                 }
                 if c.open_decisions > 0 {
                     // same chip as "waits for"; the open question(s) show on hover

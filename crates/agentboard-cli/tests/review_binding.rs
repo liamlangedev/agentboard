@@ -51,8 +51,10 @@ fn needs_you_is_the_same_list_as_the_library_and_survives_a_restart() {
     let f = fixture("ny");
     let v = f.s.json(&["needs-you"]);
     let items = v["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1, "{v}");
+    // the fixture's task was created with `--actor script`: an agent's work, listed last and never blocking
+    assert_eq!(items.len(), 2, "{v}");
     assert_eq!((items[0]["category"].as_str(), items[0]["priority"].as_u64()), (Some("review"), Some(4)));
+    assert_eq!((items[1]["category"].as_str(), items[1]["priority"].as_u64()), (Some("agent_new"), Some(7)));
     // proposals never show up
     assert!(!v.to_string().contains("Try caching"));
     // same items from the library, in the same order, with the same line
@@ -64,7 +66,7 @@ fn needs_you_is_the_same_list_as_the_library_and_survives_a_restart() {
     f.s.create(&["decision", "add", &f.project, "Which way?"]);
     let v = f.s.json(&["needs-you", &f.project]);
     let order: Vec<&str> = v["items"].as_array().unwrap().iter().map(|i| i["category"].as_str().unwrap()).collect();
-    assert_eq!(order, ["decision", "review"]);
+    assert_eq!(order, ["decision", "review", "agent_new"]);
 }
 
 #[test]

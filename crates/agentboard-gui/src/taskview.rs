@@ -74,7 +74,10 @@ impl App {
             chip(ui, t.status.label(), task_color(t.status));
             chip(ui, t.task_type.as_str(), GRAY());
             if let Some(from) = t.unseen_from() {
-                chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created by {}; shown until you have opened it", t.created_by));
+                let r = chip(ui, &format!("new from {from}"), BLUE()).on_hover_text(format!("created by {}; shown until you have opened it", t.created_by));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("task_new_chip", t.id.clone())), r.rect));
+                let _ = r;
             }
             if let Some(r) = &active_run {
                 chip(ui, &format!("{} {}", r.harness.label(), run_label(r.status)), run_color(r.status));

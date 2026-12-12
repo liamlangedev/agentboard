@@ -1,6 +1,7 @@
 //! Headless GUI tests: the real app is rendered on an egui context without a window,
 //! and the dialogs' primary button is clicked with simulated pointer events. This
-//! exercises the same code path as a mouse click (dialog -> confirm -> core).
+//! exercises the same code path as a mouse click (dialog -> button -> core). There is no confirmation
+//! step after the click: the dialogs themselves are what the owner reads.
 use crate::app::*;
 use agentboard_core::board::{MoveOpts, NewTask};
 use agentboard_core::model::*;
@@ -116,13 +117,6 @@ impl Gui {
         self.settle();
     }
 
-    fn confirm_lines(&self) -> Vec<String> {
-        match &self.app.dialog {
-            Some(Dialog::Confirm { preview, .. }) => preview.summary(),
-            _ => panic!("expected the confirmation dialog, toast: {:?}", self.app.toast.as_ref().map(|t| t.text.clone())),
-        }
-    }
-
     fn error(&self) -> Option<String> {
         self.app.toast.as_ref().filter(|t| t.error).map(|t| t.text.clone())
     }
@@ -133,44 +127,23 @@ impl Gui {
 }
 
 #[test]
-fn deciding_takes_a_second_click_and_escape_cancels() {
+fn deciding_is_one_click_on_the_dialog_and_escape_cancels() {
     let mut g = Gui::new();
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
-    let d = g.other.add_decision(&planner(), &p.id, None, "Which sensor?", "", None, None).unwrap();
+    let d = g.other.add_decision(&planner(), &p.id, None, "Which sensor?", "", None).unwrap();
     let dialog = Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: "IMU".into() };
 
     g.app.dialog = Some(dialog.clone());
-    g.click_ok();
-    let lines = g.confirm_lines();
-    assert!(lines.iter().any(|l| l.contains("Which sensor?")) && lines.iter().any(|l| l.contains("IMU")), "{lines:?}");
-    assert!(lines.len() <= 6, "confirmation should be short: {lines:?}");
-    assert_eq!(g.other.get_decision(&d.id).unwrap().status, DecisionStatus::Open, "first click must not decide");
-
     g.escape();
     assert!(g.app.dialog.is_none());
     assert_eq!(g.other.get_decision(&d.id).unwrap().status, DecisionStatus::Open, "cancel must not decide");
 
     g.app.dialog = Some(dialog);
     g.click_ok();
-    g.click_ok();
     assert_eq!(g.error(), None);
+    assert!(g.app.dialog.is_none(), "no second prompt");
     let after = g.other.get_decision(&d.id).unwrap();
-    assert_eq!((after.status, after.outcome.as_str()), (DecisionStatus::Decided, "IMU"));
-}
-
-#[test]
-fn a_changed_board_refuses_the_confirmation() {
-    let mut g = Gui::new();
-    let p = g.other.create_project(&user(), "P", "", "").unwrap();
-    let d = g.other.add_decision(&planner(), &p.id, None, "Which sensor?", "", None, None).unwrap();
-    g.app.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: "IMU".into() });
-    g.click_ok();
-    g.confirm_lines();
-    let c = g.other.confirmation_preview("decision.supersede", &d.id, serde_json::json!({"note": "obsolete"})).unwrap().confirm_gui();
-    g.other.supersede_decision(&user(), &d.id, "obsolete", Some(c)).unwrap();
-    g.click_ok();
-    assert!(g.error().is_some(), "a stale confirmation must show an error");
-    assert_eq!(g.other.get_decision(&d.id).unwrap().status, DecisionStatus::Superseded);
+    assert_eq!((after.status, after.outcome.as_str(), after.decided_by.as_deref()), (DecisionStatus::Decided, "IMU", Some("user@gui")));
 }
 
 #[test]
@@ -179,27 +152,27 @@ fn approving_done_is_one_click_on_the_dialog_that_shows_the_issues() {
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let t = g.task(&p.id, "Tune the filter");
     for s in [TaskStatus::Ready, TaskStatus::InProgress] {
-        g.other.move_task(&user(), &t.id, s, &MoveOpts::default(), None).unwrap();
+        g.other.move_task(&user(), &t.id, s, &MoveOpts::default()).unwrap();
     }
     let opts = MoveOpts { force: true, reason: Some("no agent run".into()), expected_version: None };
-    let c = g.other.confirmation_preview("task.move", &t.id, serde_json::json!({"to": "review", "reason": opts.reason, "force": true, "expected_version": null})).unwrap().confirm_gui();
-    g.other.move_task(&user(), &t.id, TaskStatus::Review, &opts, Some(c)).unwrap();
+    g.other.move_task(&user(), &t.id, TaskStatus::Review, &opts).unwrap();
     let issues = g.other.evidence_issues(&g.other.get_task(&t.id).unwrap()).unwrap();
     assert!(!issues.is_empty(), "a task without a final report must have evidence issues");
 
     let (_, _, shown, stamp) = g.app.approval_view(&t.id, None).unwrap();
     assert!(shown.iter().any(|l| l.starts_with("UNBOUND")), "{shown:?}");
-    // Not acknowledging the issues: the click does nothing and consumes nothing.
+    // Not acknowledging the issues: the button stays disabled.
     g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: false, issues: issues.clone(), integration: None, final_id: None, shown: shown.clone(), stamp: stamp.clone() });
     let (_, enabled) = g.ok_button().unwrap();
     assert!(!enabled, "completion must stay disabled until the issues are acknowledged");
     assert_eq!(g.other.get_task(&t.id).unwrap().status, TaskStatus::Review);
 
-    // A dialog showing outdated issues is refused, then the user must look again.
+    // A dialog showing outdated issues is refused (`review is stale, look again`), then the owner looks again.
     g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: true, issues: vec!["something else".into()], integration: None, final_id: None, shown: shown.clone(), stamp: agentboard_core::binding::ReviewStamp { issues: vec!["something else".into()], ..stamp.clone() } });
     g.click_ok();
-    assert!(g.error().is_some());
+    assert!(g.error().unwrap_or_default().contains("Review is stale, look again"), "{:?}", g.error());
     assert_eq!(g.other.get_task(&t.id).unwrap().status, TaskStatus::Review);
+    assert!(matches!(g.app.dialog, Some(Dialog::Approve { .. })), "the dialog stays open, refreshed");
 
     g.app.dialog = Some(Dialog::Approve { task_id: t.id.clone(), note: String::new(), ack: true, issues, integration: None, final_id: None, shown, stamp });
     g.click_ok();
@@ -209,33 +182,26 @@ fn approving_done_is_one_click_on_the_dialog_that_shows_the_issues() {
 }
 
 #[test]
-fn stopping_a_run_asks_once_and_survives_agent_activity() {
+fn stopping_a_run_is_one_click_without_a_dialog() {
     let mut g = Gui::new();
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let t = g.task(&p.id, "T");
     g.other.conn.execute(&format!("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at) VALUES ('r-aaaaaaaaa1','{}','{}','unknown',1,'ab-x','/tmp','test','2026-01-01T00:00:00.000Z')", t.id, p.id), []).unwrap();
     g.app.apply(Action::StopRun("r-aaaaaaaaa1".into()));
-    let lines = g.confirm_lines();
-    assert!(lines.iter().any(|l| l.contains("Stop run") && l.contains("r-aaaaaaaaa1")), "{lines:?}");
-    // The agent keeps reporting while the dialog is open.
-    g.other.conn.execute("UPDATE runs SET activity='working', activity_at='2026-01-01T00:00:09.000Z', last_event_at='2026-01-01T00:00:09.000Z', events_offset=99 WHERE id='r-aaaaaaaaa1'", []).unwrap();
-    g.click_ok();
-    // The run is a fixture without a real process, so core refuses to signal it. What
-    // matters here: the confirmation itself was accepted, not rejected as stale.
+    assert!(g.app.dialog.is_none(), "no confirmation dialog");
+    // The run is a fixture without a real process, so core refuses to signal it: the action did run.
     let e = g.error().unwrap_or_default();
-    assert!(e.is_empty() || e.contains("cannot verify the runner process"), "{e}");
-    assert!(!e.contains("stale") && !e.contains("confirmation"), "{e}");
-    assert!(g.app.dialog.is_none());
+    assert!(e.contains("cannot verify the runner process"), "{e}");
 }
 
 #[test]
-fn the_start_button_confirms_exactly_what_the_dialog_shows() {
+fn the_start_button_starts_exactly_what_the_dialog_shows() {
     let mut g = Gui::new();
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let t = g.task(&p.id, "T");
-    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
     g.app.apply(Action::QuickStart(t.id.clone()));
-    assert!(matches!(g.app.dialog, Some(Dialog::StartRun { .. })), "quick start must open the start dialog, not start");
+    assert!(matches!(g.app.dialog, Some(Dialog::StartRun { .. })), "quick start must open the start preview, not start");
     assert!(g.other.list_runs_for_task(&t.id).unwrap().is_empty(), "opening the dialog must not start anything");
 
     // The board changes while the dialog is open (a new unfinished dependency shows up in
@@ -249,7 +215,7 @@ fn the_start_button_confirms_exactly_what_the_dialog_shows() {
     assert!(g.other.list_runs_for_task(&t.id).unwrap().is_empty(), "an outdated dialog must not start anything");
     assert!(matches!(g.app.dialog, Some(Dialog::StartRun { .. })), "the dialog stays open, refreshed");
 
-    // Now the dialog shows the current state: the same click is the confirmation.
+    // Now the dialog shows the current state: the same one click starts it.
     g.click_ok();
     let runs = g.other.list_runs_for_task(&t.id).unwrap();
     assert_eq!(runs.len(), 1, "{:?}", runs.iter().map(|r| &r.status).collect::<Vec<_>>());
@@ -257,7 +223,7 @@ fn the_start_button_confirms_exactly_what_the_dialog_shows() {
     assert_eq!(runs[0].status, RunStatus::Failed);
     assert!(runs[0].status_note.contains("fail-closed") || runs[0].status_note.contains("start failed"), "{}", runs[0].status_note);
     let e = g.error().unwrap_or_default();
-    assert!(!e.contains("needs human confirmation"), "the click must supply the confirmation: {e}");
+    assert!(!e.contains("approval required"), "the click is the owner's start, nothing else is asked: {e}");
 }
 
 /// A stand-in that answers like omp for the checks of a start (`--version`, `--help`, `config list`,
@@ -280,7 +246,7 @@ fn write_standin_omp(path: &std::path::Path) {
 }
 
 #[test]
-fn the_start_dialog_offers_the_agent_and_the_confirmation_shows_the_harness_and_the_program() {
+fn the_start_dialog_offers_the_agent_and_shows_the_harness_and_the_program() {
     let mut g = Gui::with_config(|cfg, dir| {
         write_standin_omp(&dir.join("bin/omp"));
         cfg.omp.binary = Some(dir.join("bin/omp"));
@@ -290,7 +256,7 @@ fn the_start_dialog_offers_the_agent_and_the_confirmation_shows_the_harness_and_
     });
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let t = g.task(&p.id, "T");
-    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
 
     g.app.apply(Action::QuickStart(t.id.clone()));
     let shown = |g: &Gui| match &g.app.dialog {
@@ -313,25 +279,17 @@ fn the_start_dialog_offers_the_agent_and_the_confirmation_shows_the_harness_and_
     assert!(pv.blockers.is_empty(), "{:?}", pv.blockers);
     assert_eq!(pv.model.as_deref(), Some("stand/model"));
 
-    // The confirmation of that start (what the terminal prompt and the GUI show) carries the same facts.
-    let opts = StartOpts { harness: Some(Harness::Omp), ..Default::default() };
-    let lines = g.other.confirmation_preview("run.start", &t.id, serde_json::json!({"opts": opts, "request_id": null})).unwrap().summary();
-    let sha = &binary.sha256[..16];
-    assert!(lines.iter().any(|l| l.starts_with("Agent: omp omp/19.4.11") && l.contains(sha)), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("Program: ") && l.contains("bin/omp")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("Login: standin token")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("Devices: ")), "{lines:?}");
-    // ... and a Pi start is told apart from it
-    let pi_lines = g.other.confirmation_preview("run.start", &t.id, serde_json::json!({"opts": StartOpts::default(), "request_id": null})).unwrap().summary();
-    assert!(pi_lines.iter().any(|l| l == "Agent: pi"), "{pi_lines:?}");
+    // The dialog's preview carries the login and the devices too
+    assert_eq!(pv.plan.agent.as_ref().and_then(|a| a.credential_provider.as_deref()), Some("standin"));
+    assert!(!pv.plan.devices.is_empty());
 
     // Switching back is possible, and the choice is explicit then
     g.click_harness("pi");
     assert_eq!(shown(&g).1, Some(Harness::Pi));
     g.click_harness("omp");
 
-    // The click on the primary button confirms exactly this omp start: a run row with harness omp exists
-    // (it fails closed afterwards because this test has no tmux), and it was not refused for lack of a human.
+    // The click on the primary button starts exactly this omp start: a run row with harness omp exists
+    // (it fails closed afterwards because this test has no tmux).
     g.click_ok();
     let runs = g.other.list_runs_for_task(&t.id).unwrap();
     assert_eq!(runs.len(), 1, "{:?}", runs.iter().map(|r| &r.status).collect::<Vec<_>>());
@@ -339,7 +297,7 @@ fn the_start_dialog_offers_the_agent_and_the_confirmation_shows_the_harness_and_
     assert_eq!(runs[0].status, RunStatus::Failed);
     assert!(runs[0].status_note.contains("tmux"), "the start went through to the tmux step: {}", runs[0].status_note);
     let e = g.error().unwrap_or_default();
-    assert!(!e.contains("needs human confirmation") && !e.contains("stale"), "{e}");
+    assert!(!e.contains("approval required") && !e.contains("stale"), "{e}");
     assert!(!g.other.cfg.run_dir(&runs[0].id).join("credentials/token").exists(), "a failed start leaves no login token");
 }
 
@@ -353,13 +311,12 @@ fn standin_gui(cfg: &mut Config, dir: &std::path::Path) {
 }
 
 #[test]
-fn the_orchestrator_button_shows_what_it_may_touch_and_one_click_confirms_exactly_that() {
+fn the_orchestrator_button_shows_what_it_may_touch_and_one_click_opens_exactly_that() {
     let mut g = Gui::with_config(standin_gui);
     let p = g.other.create_project(&user(), "Nora", "", "").unwrap();
     let work = g._dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let c = g.other.confirmation_preview("project.register_folder", &p.id, serde_json::json!({"path": work.to_str().unwrap(), "label": ""})).unwrap().confirm_gui();
-    g.other.add_work_folder(&user(), &p.id, work.to_str().unwrap(), "", Some(c)).unwrap();
+    g.other.add_work_folder(&user(), &p.id, work.to_str().unwrap(), "").unwrap();
     g.app.open_project(&p.id);
     g.settle();
 
@@ -374,30 +331,27 @@ fn the_orchestrator_button_shows_what_it_may_touch_and_one_click_confirms_exactl
     // the board changes while the dialog is open (a folder is registered): the click is refused as outdated
     let more = g._dir.path().join("more");
     std::fs::create_dir_all(&more).unwrap();
-    let c = g.other.confirmation_preview("project.register_folder", &p.id, serde_json::json!({"path": more.to_str().unwrap(), "label": ""})).unwrap().confirm_gui();
-    g.other.add_work_folder(&user(), &p.id, more.to_str().unwrap(), "", Some(c)).unwrap();
+    g.other.add_work_folder(&user(), &p.id, more.to_str().unwrap(), "").unwrap();
     g.click_ok();
     let e = g.error().unwrap_or_default();
     assert!(e.contains("changed since it was shown"), "{e}");
     assert!(g.other.list_advisory(None, None).unwrap().is_empty());
     assert!(matches!(g.app.dialog, Some(Dialog::Orchestrator { .. })), "the dialog stays open, refreshed");
 
-    // now it shows the current state, and the same click is the confirmation
+    // now it shows the current state, and the same single click opens it
     g.click_ok();
     let sessions = g.other.list_advisory(Some(&p.id), Some(AdvisoryKind::Orchestrator)).unwrap();
     assert_eq!(sessions.len(), 1, "{:?}", sessions.iter().map(|s| &s.status).collect::<Vec<_>>());
-    // there is no tmux in this test: the start fails closed after the confirmation was accepted
+    // there is no tmux in this test: the start fails closed
     assert_eq!(sessions[0].status, AdvisoryStatus::Failed);
     assert!(sessions[0].status_note.contains("tmux"), "{}", sessions[0].status_note);
     let e = g.error().unwrap_or_default();
-    assert!(!e.contains("needs human confirmation") && !e.contains("stale"), "{e}");
+    assert!(!e.contains("approval required") && !e.contains("stale"), "{e}");
     assert!(!g.other.orchestrator_dir(&p.id).join("credentials/token").exists(), "a failed start leaves no login token");
-    let used: i64 = g.other.conn.query_row("SELECT COUNT(*) FROM consumed_confirmations", [], |r| r.get(0)).unwrap();
-    assert!(used >= 3, "the two registrations and the start each consumed one confirmation: {used}");
 }
 
 #[test]
-fn a_new_project_with_the_orchestrator_creates_only_the_name_and_then_asks_for_the_confirmation() {
+fn a_new_project_with_the_orchestrator_creates_only_the_name_and_then_shows_the_start_preview() {
     let mut g = Gui::with_config(standin_gui);
     g.click_stored(egui::Id::new("new_orchestrated_project"));
     let Some(Dialog::NewOrchestratedProject { name }) = &mut g.app.dialog else { panic!("expected the dialog") };
@@ -406,18 +360,18 @@ fn a_new_project_with_the_orchestrator_creates_only_the_name_and_then_asks_for_t
     let projects = g.other.list_projects().unwrap();
     assert_eq!(projects.len(), 1);
     assert_eq!((projects[0].name.as_str(), projects[0].goal.as_str(), projects[0].architecture.as_str()), ("Silent speech glasses", "", ""));
-    assert!(matches!(g.app.dialog, Some(Dialog::Orchestrator { preview: Ok(_), .. })), "its orchestrator still waits for the owner's confirmation");
+    assert!(matches!(g.app.dialog, Some(Dialog::Orchestrator { preview: Ok(_), .. })), "its orchestrator still waits for the owner's Open click");
     assert!(g.other.list_advisory(None, None).unwrap().is_empty());
 }
 
 #[test]
-fn ticking_several_start_requests_gives_one_combined_dialog_and_one_click_reserves_all_runs() {
+fn ticking_several_start_requests_gives_one_combined_dialog_and_one_click_starts_all_runs() {
     let mut g = Gui::with_config(standin_gui);
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
     let mut requests = vec![];
     for n in 1..=3 {
         let t = g.task(&p.id, &format!("T{n}"));
-        g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+        g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
         let opts = StartOpts { harness: Some(Harness::Omp), ..Default::default() };
         requests.push(g.other.create_start_request(&planner(), &t.id, serde_json::to_value(&opts).unwrap(), "").unwrap());
     }
@@ -432,7 +386,7 @@ fn ticking_several_start_requests_gives_one_combined_dialog_and_one_click_reserv
         Some(Dialog::StartBatch { shown, .. }) => shown.clone(),
         _ => panic!("expected the combined dialog, toast {:?}", g.error()),
     };
-    assert!(lines.iter().any(|l| l.starts_with("Start runs: 3 runs with ONE confirmation")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Start runs: 3 runs")), "{lines:?}");
     for n in 1..=3 {
         assert!(lines.iter().any(|l| l.starts_with(&format!("Run {n}: T"))), "{lines:?}");
     }
@@ -447,13 +401,10 @@ fn ticking_several_start_requests_gives_one_combined_dialog_and_one_click_reserv
     assert!(g.other.list_runs(None, false).unwrap().is_empty());
     assert!(matches!(g.app.dialog, Some(Dialog::StartBatch { .. })));
 
-    // the refreshed dialog is confirmed by the same single click
-    let before: i64 = g.other.conn.query_row("SELECT COUNT(*) FROM consumed_confirmations", [], |r| r.get(0)).unwrap();
+    // the refreshed dialog is started by the same single click
     g.click_ok();
     let runs = g.other.list_runs(None, false).unwrap();
     assert_eq!(runs.len(), 3, "one run per ticked request");
-    let after: i64 = g.other.conn.query_row("SELECT COUNT(*) FROM consumed_confirmations", [], |r| r.get(0)).unwrap();
-    assert_eq!(after - before, 1, "one confirmation for all three");
     // no tmux here: every launch fails closed, each one on its own, and the requests count as approved
     assert!(runs.iter().all(|r| r.status == RunStatus::Failed && r.status_note.contains("tmux") && r.harness == Harness::Omp), "{:?}", runs.iter().map(|r| (&r.status, &r.status_note)).collect::<Vec<_>>());
     assert!(g.other.list_start_requests(None, true).unwrap().is_empty());
@@ -571,12 +522,12 @@ fn needs_you_in_the_gui_is_the_core_list_in_the_same_order_and_survives_a_restar
     let review = g.task(&p.id, "In review");
     g.run_with_reports(&review, "r-aaaaaaaaa1", "2026-01-01T00:00:00.000Z", &[final_json("passed")]);
     g.other.conn.execute("UPDATE tasks SET status='review' WHERE id=?", [&review.id]).unwrap();
-    g.other.add_decision(&planner(), &p.id, None, "Which database?", "", None, None).unwrap();
+    g.other.add_decision(&planner(), &p.id, None, "Which database?", "", None).unwrap();
     let ready = g.task(&p.id, "Wants to start");
-    g.other.move_task(&user(), &ready.id, TaskStatus::Ready, &MoveOpts::default(), None).unwrap();
+    g.other.move_task(&user(), &ready.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
     g.other.create_start_request(&planner(), &ready.id, serde_json::json!({}), "").unwrap();
     let expected = agentboard_core::needsyou::needs_you(&g.other, Some(&p.id)).unwrap();
-    assert_eq!(expected.iter().map(|i| i.priority).collect::<Vec<_>>(), [1, 3, 4]);
+    assert_eq!(expected.iter().map(|i| i.priority).collect::<Vec<_>>(), [1, 3, 4, 7], "the decision Hermes opened is also a lowest-priority group of what agents created");
 
     g.app.open_project(&p.id);
     g.app.attention_open = true;
@@ -592,4 +543,89 @@ fn needs_you_in_the_gui_is_the_core_list_in_the_same_order_and_survives_a_restar
     let mut again = again;
     again.open_project(&p.id);
     assert_eq!(again.pd.as_ref().unwrap().needs_you, expected);
+}
+
+// ------------------------------------------- step 4b: what agents changed stays visible
+
+fn orchestrator() -> Actor {
+    agentboard_core::bridge::actor()
+}
+
+#[test]
+fn an_agent_created_task_shows_the_chip_on_its_card_until_the_owner_opens_it() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let mine = g.task(&p.id, "Mine");
+    let theirs = g.other.create_task(&orchestrator(), &NewTask { project_id: p.id.clone(), title: "Theirs".into(), ..Default::default() }).unwrap();
+    g.app.open_project(&p.id);
+    g.settle();
+    let chip = |g: &Gui, id: &str| g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("new_chip", id.to_string()))));
+    assert!(chip(&g, &theirs.id).is_some(), "the card of an agent's task says where it came from");
+    assert!(chip(&g, &mine.id).is_none(), "the owner's own tasks carry no chip");
+    // opening the task (the task view shows the chip once, then it is cleared)
+    g.ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(("task_new_chip", theirs.id.clone()))));
+    g.app.open_task(&theirs.id);
+    g.settle();
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("task_new_chip", theirs.id.clone())))).is_some(), "the task view shows it on the first look");
+    assert!(g.other.get_task(&theirs.id).unwrap().unseen_from().is_none(), "opening it is what clears the marker");
+    g.app.apply(Action::Go(View::Board));
+    g.app.refresh();
+    g.ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(("new_chip", theirs.id.clone()))));
+    g.settle();
+    assert!(chip(&g, &theirs.id).is_none(), "gone from the card after it was opened");
+    // a later change by an agent brings it back
+    g.other.update_task(&orchestrator(), &theirs.id, &agentboard_core::board::TaskUpdate { goal: Some("g".into()), ..Default::default() }, None).unwrap();
+    g.app.refresh();
+    g.settle();
+    assert!(chip(&g, &theirs.id).is_some());
+}
+
+#[test]
+fn unseen_agent_work_is_a_lowest_priority_group_in_needs_you_and_mark_all_seen_clears_it() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    for n in 1..=2 {
+        g.other.create_task(&orchestrator(), &NewTask { project_id: p.id.clone(), title: format!("Idea {n}"), ..Default::default() }).unwrap();
+    }
+    g.other.add_decision(&orchestrator(), &p.id, None, "Which one?", "", None).unwrap();
+    g.app.open_project(&p.id);
+    g.app.attention_open = true;
+    g.settle();
+    let items = g.app.pd.as_ref().unwrap().needs_you.clone();
+    let group = items.iter().find(|i| i.category == "agent_new").expect("the group is listed");
+    assert_eq!(group.title, "new from agents: 2 tasks, 1 decisions");
+    assert_eq!(items.last().unwrap().category, "agent_new", "after everything that waits for the owner");
+    // it never blocks anything: the same group is the only item and nothing else is refused meanwhile
+    let t = g.task(&p.id, "Owner task");
+    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    g.click_stored(egui::Id::new(("mark_all_seen", p.id.clone())));
+    assert!(g.other.unseen_agent_items(Some(&p.id)).unwrap().tasks.is_empty());
+    assert!(g.app.pd.as_ref().unwrap().needs_you.iter().all(|i| i.category != "agent_new"));
+}
+
+#[test]
+fn the_board_shows_what_happened_since_the_owner_last_looked_and_looking_moves_the_marker() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    // first look: nothing to compare with
+    g.app.open_project(&p.id);
+    g.settle();
+    assert!(g.app.pd.as_ref().unwrap().changes.is_empty());
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("feed_header"))).is_none());
+    // the owner leaves; an agent works
+    g.app.apply(Action::Go(View::Projects));
+    g.settle();
+    let idea = g.other.create_task(&orchestrator(), &NewTask { project_id: p.id.clone(), title: "While you were away".into(), ..Default::default() }).unwrap();
+    g.other.add_decision(&orchestrator(), &p.id, Some(&idea.id), "Which one?", "", None).unwrap();
+    // coming back: the raw events since the last look are on the board
+    g.app.open_project(&p.id);
+    g.settle();
+    let kinds: Vec<String> = g.app.pd.as_ref().unwrap().changes.iter().map(|c| c.kind.clone()).collect();
+    assert_eq!(kinds, ["task.created", "decision.opened"]);
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("feed_header"))).is_some(), "the panel is drawn");
+    // and the marker moved: the next visit starts from here
+    g.app.apply(Action::Go(View::Projects));
+    g.app.open_project(&p.id);
+    g.settle();
+    assert!(g.app.pd.as_ref().unwrap().changes.is_empty());
 }
