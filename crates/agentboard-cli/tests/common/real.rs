@@ -16,12 +16,17 @@ pub fn real_omp() -> Option<PathBuf> {
 
 /// A scratch board that uses the real omp with a fake login and no network.
 pub fn scratch(tag: &str, bin: &Path) -> Scratch {
+    scratch_autostart(tag, bin, false)
+}
+
+/// Like [`scratch`], with the configured autostart message switched on or off.
+pub fn scratch_autostart(tag: &str, bin: &Path, autostart: bool) -> Scratch {
     let s = Scratch::new(tag, "");
     let d = s.path();
     std::fs::write(
         d.join("config.toml"),
         format!(
-            "{}[omp]\nbinary = \"{}\"\nmodel = \"openai-codex/gpt-6-luna\"\ncredential_command = [\"/bin/sh\", \"-c\", \"echo {FAKE_TOKEN}\"]\nautostart = false\n[cage]\nnetwork = false\n",
+            "{}[omp]\nbinary = \"{}\"\nmodel = \"openai-codex/gpt-6-luna\"\ncredential_command = [\"/bin/sh\", \"-c\", \"echo {FAKE_TOKEN}\"]\nautostart = {autostart}\n[cage]\nnetwork = false\n",
             std::fs::read_to_string(d.join("config.toml")).unwrap(),
             bin.display()
         ),
