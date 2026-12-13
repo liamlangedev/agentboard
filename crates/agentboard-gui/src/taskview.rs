@@ -411,9 +411,25 @@ impl App {
                 }
             }
             self.permissions_ui(ui, r);
+            // chats of this run: the history of going back into it
+            let chats = self.board.list_chats(&agentboard_core::chat::ChatSource::Run(r.id.clone())).unwrap_or_default();
+            for c in &chats {
+                ui.label(dim(format!(
+                    "chat reopened {} ({}){}{}",
+                    &c.created_at[..19.min(c.created_at.len())],
+                    c.status.as_str().replace('_', " "),
+                    c.ended_at.as_ref().map(|e| format!(", ended {}", &e[..19.min(e.len())])).unwrap_or_default(),
+                    if c.workspace_mode == "none" { ", without a workspace" } else { "" }
+                )));
+            }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Open / reconnect terminal").clicked() {
-                    self.acts.push(Action::OpenTerminal(r.id.clone()));
+                if r.status.is_active() {
+                    if ui.button("Open / reconnect terminal").clicked() {
+                        self.acts.push(Action::OpenTerminal(r.id.clone()));
+                    }
+                } else {
+                    let ended_buttons = |app: &mut Self, ui: &mut egui::Ui| app.ended_run_buttons(ui, r);
+                    ended_buttons(self, ui);
                 }
                 self.run_controls(ui, r);
             });

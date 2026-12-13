@@ -4,6 +4,8 @@ use agentboard_core::board::{MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
 use agentboard_core::model::*;
 use agentboard_core::review::{Overlap, ReviewInfo};
 use agentboard_core::advisory::AdvisoryPreview;
+use agentboard_core::chat::ChatSource;
+use agentboard_core::transcript::Transcript;
 use agentboard_core::runs::{StartOpts, StartPreview};
 use agentboard_core::terminal::OpenOutcome;
 use agentboard_core::{AbError, AbResult, Board, Config};
@@ -40,6 +42,13 @@ pub struct TaskForm {
     pub repo: Option<String>,
     pub workdir: String,
     pub ready: bool,
+}
+
+/// Whose session log a transcript view shows.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TranscriptTarget {
+    Run(String),
+    Advisory(String),
 }
 
 #[derive(Clone)]
@@ -84,6 +93,10 @@ pub enum Dialog {
     ChallengePreview { id: String, preview: Result<AdvisoryPreview, String> },
     EditProject { id: String, version: i64, name: String, desc: String, goal: String, arch: String },
     Diff { run_id: String },
+    /// Opening the conversation of an ended run (or Challenge) again: what the chat gets, before it starts.
+    OpenChat { source: ChatSource, preview: Result<AdvisoryPreview, String>, model: String },
+    /// Read-only view of an omp session log (no model, no cage). `full`: long tool output unclipped.
+    Transcript { target: TranscriptTarget, title: String, full: bool, data: Transcript },
     Help,
 }
 
@@ -167,6 +180,11 @@ pub enum Action {
     RejectChallenge(String),
     StopRun(String),
     CloseSession(String),
+    /// Continue the conversation of an ended run or Challenge (or attach to its live chat).
+    OpenChat(ChatSource),
+    ShowTranscript(TranscriptTarget),
+    /// Remove the left-over tmux window of an ended advisory session.
+    CloseAdvisory(String),
     PrepareStart { task_id: String, request: Option<String> },
     /// Open the default start preview.
     QuickStart(String),
@@ -579,6 +597,13 @@ impl App {
                 }
             }
             Action::OpenTerminal(run) => {
+                // a finished run has no tmux session any more: say what to use instead of failing
+                if let Ok(r) = self.board.get_run(&run) {
+                    if !r.status.is_active() && !agentboard_core::tmux::has_session(&self.cfg, &r.tmux_session) {
+                        self.ok("Run ended; use Open chat or Transcript.");
+                        return;
+                    }
+                }
                 let r = self.board.open_run_terminal(&run);
                 if let Some(o) = self.result(r) {
                     self.ok(match o {
@@ -591,14 +616,56 @@ impl App {
                 let _ = self.board.reconcile_advisory();
                 match self.board.live_orchestrator(&project) {
                     Ok(Some(live)) if agentboard_core::tmux::has_session(&self.cfg, &live.tmux_session) => {
-                        self.ok(if focus.is_some() { "The orchestrator of this project is already open: attaching to it. It was not told about this task; name it in the terminal." } else { "The orchestrator of this project is already open: attaching to it." });
-                        self.apply(Action::OpenAdvisoryTerminal(live.id));
+                        // the session is running: tell it about the task (a message it gets at its next turn, or at once
+                        // when it is busy), then attach
+                        let o = self.board.open_orchestrator(&self.actor(), &project, None, focus.as_deref());
+                        match o {
+                            Ok(o) => {
+                                self.ok(match &o.message {
+                                    Some(m) => format!("The orchestrator was already open: attaching, and it was told about this task (message {}, {}). It reads it with your next message, or at once if it is busy.", m.id, m.state),
+                                    None => "The orchestrator of this project is already open: attaching to it.".to_string(),
+                                });
+                                self.refresh();
+                                self.apply(Action::OpenAdvisoryTerminal(live.id));
+                            }
+                            Err(e) => self.fail(&e),
+                        }
                     }
                     Ok(_) => {
                         let preview = self.board.advisory_preview(AdvisoryKind::Orchestrator, &project, None, None, None).map(|mut p| { p.focus_task = focus.clone(); p }).map_err(|e| e.to_string());
                         self.dialog = Some(Dialog::Orchestrator { project, focus, preview, model: String::new() });
                     }
                     Err(e) => self.fail(&e),
+                }
+            }
+            Action::OpenChat(source) => {
+                let _ = self.board.reconcile_advisory();
+                match self.board.live_chat(&source) {
+                    Ok(Some(live)) if agentboard_core::tmux::has_session(&self.cfg, &live.tmux_session) => {
+                        self.ok("A chat of this is already open: attaching to it.");
+                        self.apply(Action::OpenAdvisoryTerminal(live.id));
+                    }
+                    Ok(_) => {
+                        let preview = self.board.chat_preview(&source, None).map_err(|e| e.to_string());
+                        self.dialog = Some(Dialog::OpenChat { source, preview, model: String::new() });
+                    }
+                    Err(e) => self.fail(&e),
+                }
+            }
+            Action::ShowTranscript(target) => {
+                let (title, data) = match &target {
+                    TranscriptTarget::Run(id) => (format!("Transcript of run {id}"), self.board.run_transcript(id, false)),
+                    TranscriptTarget::Advisory(id) => (format!("Transcript of session {id}"), self.board.advisory_transcript(id, false)),
+                };
+                if let Some(data) = self.result(data) {
+                    self.dialog = Some(Dialog::Transcript { target, title, full: false, data });
+                }
+            }
+            Action::CloseAdvisory(id) => {
+                let r = self.board.close_advisory(&self.actor(), &id);
+                if let Some(removed) = self.result(r) {
+                    self.ok(if removed { "Closed the left-over window of this session." } else { "That session had no window left." });
+                    self.refresh();
                 }
             }
             Action::OpenAdvisoryTerminal(id) => {
@@ -1031,7 +1098,18 @@ impl App {
                     return true;
                 }
             }
-            Dialog::Diff { .. } | Dialog::Help => return true,
+            Dialog::OpenChat { source, model, .. } => {
+                let model_opt = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                let r = self.board.open_chat(&actor, &source, model_opt.as_deref());
+                if let Some(o) = self.result(r) {
+                    self.ok(if o.attached { "Attached to the open chat." } else { "Chat opened: the old session continues; nothing was sent to the agent, it waits for you." });
+                    self.refresh();
+                    std::thread::sleep(Duration::from_millis(300));
+                    self.apply(Action::OpenAdvisoryTerminal(o.run.id));
+                    return true;
+                }
+            }
+            Dialog::Transcript { .. } | Dialog::Diff { .. } | Dialog::Help => return true,
         }
         false
     }

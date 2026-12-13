@@ -23,6 +23,9 @@ fn usage_and_run_show_display_windows_tokens_and_an_estimate_only_from_configure
     let omp = s.path().join("bin/omp");
     std::fs::create_dir_all(omp.parent().unwrap()).unwrap();
     let fixture = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../agentboard-core/tests/fixtures/usage/omp_usage_ok.json")).unwrap();
+    // the saved answer has fixed reset times; "resets in ..." needs them in the future whenever the test runs
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let fixture = fixture.replace("1797087244000", &(now_ms + 3 * 3600 * 1000).to_string()).replace("1797660000000", &(now_ms + 6 * 86400 * 1000).to_string());
     std::fs::write(s.path().join("answer.json"), fixture).unwrap();
     make_executable(&omp, &format!("#!/bin/sh\n[ \"$1 $2\" = \"usage --json\" ] || exit 9\ncat '{}/answer.json'\n", s.path().display()));
     s.use_omp(&omp, "");

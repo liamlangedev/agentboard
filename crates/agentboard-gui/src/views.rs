@@ -987,9 +987,11 @@ impl App {
                     }
                 });
             }
-            let sessions: Vec<&AdvisoryRun> = adv.iter().filter(|a| !matches!(a.status, AdvisoryStatus::Requested | AdvisoryStatus::Rejected) && (a.status.is_active() || self.show_done)).collect();
+            // ended sessions whose tmux window is still there (a leftover): always shown, with Close
+            let leftover: Vec<String> = if adv.iter().any(|a| !a.status.is_active() && !matches!(a.status, AdvisoryStatus::Requested | AdvisoryStatus::Rejected)) { agentboard_core::tmux::list_sessions(&self.cfg) } else { vec![] };
+            let sessions: Vec<&AdvisoryRun> = adv.iter().filter(|a| !matches!(a.status, AdvisoryStatus::Requested | AdvisoryStatus::Rejected) && (a.status.is_active() || self.show_done || leftover.contains(&a.tmux_session))).collect();
             if !sessions.is_empty() {
-                caption(ui, &format!("Orchestrator and Challenge sessions  ({})", sessions.len()));
+                caption(ui, &format!("Orchestrator, Challenge and chat sessions  ({})", sessions.len()));
                 for a in sessions.iter().rev() {
                     let proj = self.board.get_project(&a.project_id).map(|p| p.name).unwrap_or_default();
                     card_frame().show(ui, |ui| {
@@ -1004,7 +1006,29 @@ impl App {
                             if a.status.is_active() && primary(ui, &it(I_TERM, "Terminal")).clicked() {
                                 self.acts.push(Action::OpenAdvisoryTerminal(a.id.clone()));
                             }
+                            if !a.status.is_active() {
+                                if a.kind == AdvisoryKind::Challenge {
+                                    self.chat_button(ui, agentboard_core::chat::ChatSource::Challenge(a.id.clone()));
+                                }
+                                let tr = link_btn(ui, "Transcript").on_hover_text("The conversation of this session, read from disk (no model, no cage)");
+                                #[cfg(test)]
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("adv_transcript", a.id.clone())), tr.rect));
+                                if tr.clicked() {
+                                    self.acts.push(Action::ShowTranscript(TranscriptTarget::Advisory(a.id.clone())));
+                                }
+                                if leftover.contains(&a.tmux_session) {
+                                    let cl = link_btn(ui, &it(I_CROSS, "Close")).on_hover_text("This ended session left a tmux window behind: remove it (the conversation stays on disk)");
+                                    #[cfg(test)]
+                                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("adv_close", a.id.clone())), cl.rect));
+                                    if cl.clicked() {
+                                        self.acts.push(Action::CloseAdvisory(a.id.clone()));
+                                    }
+                                }
+                            }
                         });
+                        if a.kind == AdvisoryKind::Chat {
+                            ui.label(dim(format!("continues {}  |  workspace: {}", a.source_run_id.clone().or(a.source_advisory_id.clone()).unwrap_or_default(), if a.workspace.is_empty() { "none".to_string() } else { a.workspace.clone() })));
+                        }
                         if !a.claim.is_empty() {
                             ui.label(dim(format!("claim: {}", clip(&one_line(&a.claim), 140))));
                         }
@@ -1109,8 +1133,8 @@ impl App {
                         if primary(ui, &it(I_TERM, "Terminal")).on_hover_text("Focus the open window or open a new one attached to the run").clicked() {
                             self.acts.push(Action::OpenTerminal(r.id.clone()));
                         }
-                    } else if ghost(ui, &it(I_TERM, "Terminal")).clicked() {
-                        self.acts.push(Action::OpenTerminal(r.id.clone()));
+                    } else {
+                        self.ended_run_buttons(ui, r);
                     }
                     if ghost(ui, "Task").clicked() {
                         self.acts.push(Action::OpenTask(r.task_id.clone()));
@@ -1122,8 +1146,12 @@ impl App {
             });
             if narrow {
                 ui.horizontal_wrapped(|ui| {
-                    if primary(ui, &it(I_TERM, "Terminal")).clicked() {
-                        self.acts.push(Action::OpenTerminal(r.id.clone()));
+                    if r.status.is_active() {
+                        if primary(ui, &it(I_TERM, "Terminal")).clicked() {
+                            self.acts.push(Action::OpenTerminal(r.id.clone()));
+                        }
+                    } else {
+                        self.ended_run_buttons(ui, r);
                     }
                     if ghost(ui, "Task").clicked() {
                         self.acts.push(Action::OpenTask(r.task_id.clone()));
@@ -1135,6 +1163,42 @@ impl App {
         });
         accent_bar(ui, resp.response.rect, run_color(r.status));
         ui.add_space(3.0);
+    }
+
+    /// "Open chat" (or a disabled one with its reason) for an ended run or Challenge.
+    pub fn chat_button(&mut self, ui: &mut egui::Ui, source: agentboard_core::chat::ChatSource) {
+        use agentboard_core::chat::ChatAvailability;
+        let key = source.id().to_string();
+        let av = self.board.chat_availability(&source);
+        match av {
+            Ok(ChatAvailability::Open) | Ok(ChatAvailability::Live(_)) => {
+                let live = matches!(av, Ok(ChatAvailability::Live(_)));
+                let b = link_btn(ui, &it(I_BOLT, if live { "Chat (open)" } else { "Open chat" })).on_hover_text("Continue the old conversation in a new cage. Nothing is sent when it opens; it waits for you");
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("open_chat", key.clone())), b.rect));
+                if b.clicked() {
+                    self.acts.push(Action::OpenChat(source));
+                }
+            }
+            Ok(ChatAvailability::Disabled(why)) => {
+                let b = ui.add_enabled(false, egui::Button::new(RichText::new(it(I_BOLT, "Open chat")).size(12.5)).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small()).on_disabled_hover_text(why.clone());
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("open_chat_disabled", key.clone())), b.rect));
+                let _ = b;
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Buttons of an ended run: Open chat and Transcript.
+    pub fn ended_run_buttons(&mut self, ui: &mut egui::Ui, r: &Run) {
+        self.chat_button(ui, agentboard_core::chat::ChatSource::Run(r.id.clone()));
+        let tr = link_btn(ui, &it(I_FILE, "Transcript")).on_hover_text("The conversation of this run, read from disk (no model, no cage)");
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("run_transcript", r.id.clone())), tr.rect));
+        if tr.clicked() {
+            self.acts.push(Action::ShowTranscript(TranscriptTarget::Run(r.id.clone())));
+        }
     }
 
     pub fn run_controls(&mut self, ui: &mut egui::Ui, r: &Run) {

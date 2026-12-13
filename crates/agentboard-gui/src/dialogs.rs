@@ -92,12 +92,14 @@ fn advisory_summary(ui: &mut egui::Ui, p: &agentboard_core::advisory::AdvisoryPr
     ui.label(RichText::new(format!("Project {}", one_line(&p.project_name))).strong());
     ui.label(intro);
     ui.horizontal_wrapped(|ui| {
+        // a chip never wraps inside itself (the last one of a full row used to be squeezed into a column of single letters)
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         chip(ui, "isolated (cage)", GREEN());
         chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
         chip(ui, &omp_label(p.binary.as_ref()), GRAY());
         chip(ui, &format!("model: {}", p.model.clone().unwrap_or_else(|| "none".into())), GRAY());
         chip(ui, "no database, no hardware", GRAY());
-        if p.resume { chip(ui, "continues its session", BLUE()); }
+        if p.resume && p.kind != AdvisoryKind::Chat { chip(ui, "continues its session", BLUE()); }
     });
     ui.label(p.access.clone());
     for w in &p.warnings {
@@ -144,8 +146,11 @@ impl App {
             Dialog::ChallengePreview { .. } => "Start the Challenge session",
             Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => "Action",
             Dialog::Diff { .. } => "Diff against base",
+            Dialog::OpenChat { .. } => "Open the chat of this session again",
+            Dialog::Transcript { title, .. } => title.as_str(),
             Dialog::Help => "How AgentBoard works",
         };
+        let is_transcript = matches!(d, Dialog::Transcript { .. });
         let repos: Vec<Repository> = self.pd.as_ref().map(|p| p.repos.clone()).unwrap_or_default();
         let mut outcome = Outcome::Keep;
         let mut open = true;
@@ -155,7 +160,7 @@ impl App {
             .resizable(true)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(560.0_f32.min(ctx.screen_rect().width() - 16.0))
+            .default_width(if is_transcript { 900.0_f32 } else { 560.0_f32 }.min(ctx.screen_rect().width() - 16.0))
             .max_height(ctx.screen_rect().height() - 16.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([true, true]).show(ui, |ui| match &mut d {
@@ -430,6 +435,85 @@ impl App {
                         outcome = buttons(ui, "Submit report", !summary.trim().is_empty());
                     }
                     Dialog::StopRun { .. } | Dialog::CloseSession { .. } | Dialog::RejectRequest { .. } => {}
+                    Dialog::OpenChat { source, preview, model } => {
+                        let mut refresh = false;
+                        match preview {
+                            Err(e) => {
+                                ui.colored_label(RED(), format!("Cannot prepare the chat: {e}"));
+                                outcome = buttons(ui, "Open chat", false);
+                            }
+                            Ok(p) => {
+                                ui.label(RichText::new(format!("Workspace: {}", p.workspace)).strong());
+                                advisory_summary(ui, p, "Opening the chat starts omp again on the old session of this run in a new cage, with the same settings and login as every session. Nothing is sent to the agent when it opens: it waits for you. It does not change the task or the run, and nothing it does is reported to the board.");
+                                ui.horizontal(|ui| {
+                                    ui.label("Model (default: the one of the old run)");
+                                    if ui.text_edit_singleline(model).changed() {
+                                        refresh = true;
+                                    }
+                                });
+                                outcome = buttons(ui, "Open chat", p.blockers.is_empty());
+                            }
+                        }
+                        if refresh {
+                            let m = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
+                            *preview = self.board.chat_preview(source, m.as_deref()).map_err(|e| e.to_string());
+                        }
+                    }
+                    Dialog::Transcript { target, full, data, .. } => {
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(full, "Show long tool output in full").changed() {
+                                let r = match target {
+                                    TranscriptTarget::Run(id) => self.board.run_transcript(id, *full),
+                                    TranscriptTarget::Advisory(id) => self.board.advisory_transcript(id, *full),
+                                };
+                                if let Ok(t) = r {
+                                    *data = t;
+                                }
+                            }
+                            ui.label(dim_text(&format!("{} message(s) from {} session file(s); read from disk, no model and no cage", data.items.len(), data.files.len())));
+                        });
+                        if let Some(why) = &data.unreadable {
+                            ui.colored_label(AMBER(), why.clone());
+                        }
+                        let mut last_file = 0;
+                        for (i, it) in data.items.iter().enumerate() {
+                            if it.file != last_file {
+                                last_file = it.file;
+                                ui.add_space(4.0);
+                                ui.label(dim_text(&format!("session file {}: {}", it.file, data.files.get(it.file - 1).cloned().unwrap_or_default())));
+                            }
+                            let (who, col) = match it.kind.as_str() {
+                                "user" => ("you".to_string(), CREAM()),
+                                "assistant" => ("agent".to_string(), GREEN()),
+                                "thinking" => ("agent (thinking)".to_string(), MUTED()),
+                                "tool call" => (format!("tool call {}", it.tool.clone().unwrap_or_default()), BLUE()),
+                                "tool result" => (format!("tool result {}", it.tool.clone().unwrap_or_default()), GRAY()),
+                                "note" => (String::new(), MUTED()),
+                                other => (other.to_string(), GRAY()),
+                            };
+                            if it.kind == "note" {
+                                ui.label(RichText::new(format!("-- {}", it.text)).small().color(MUTED()));
+                                continue;
+                            }
+                            ui.add_space(3.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(who).strong().color(col));
+                                ui.label(dim_text(it.ts.as_deref().unwrap_or("")));
+                                if it.clipped {
+                                    ui.colored_label(AMBER(), format!("clipped ({} characters in all)", it.full_chars));
+                                }
+                            });
+                            ui.add(egui::Label::new(RichText::new(agentboard_core::util::sanitize_display(&it.text)).monospace().small().color(egui::Color32::from_gray(210))).selectable(true));
+                            let _ = i;
+                        }
+                        if data.unreadable_lines > 0 {
+                            ui.colored_label(AMBER(), format!("{} line(s) of the log could not be read", data.unreadable_lines));
+                        }
+                        ui.add_space(6.0);
+                        if ui.button("Close (Esc)").clicked() {
+                            outcome = Outcome::Cancel;
+                        }
+                    }
                     Dialog::Diff { run_id } => {
                         match diffs.get(run_id) {
                             None => {
@@ -476,7 +560,7 @@ impl App {
                         h(ui, "Same file / merge conflict");
                         ui.label("Each run works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
                         h(ui, "Closing the window");
-                        ui.label("Closing the terminal window of an idle agent (waiting for your message) ends it. An agent that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
+                        ui.label("Closing the terminal window of an idle agent (waiting for your message) ends it, and nothing stays behind: an ended session leaves no tmux window. To go back into the conversation of a finished run, use Open chat on the run (omp continues the old session in a new cage, nothing is sent when it opens), or Transcript to read it without any model. \"Discuss with orchestrator\" on an already open orchestrator sends it a message (shown as queued, delivered or delivery unknown). An agent that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
                         h(ui, "Keyboard");
                         for (k, v) in [("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"), ("Arrows + Enter", "select / open a card"), ("Esc", "close dialog / back")] {
                             ui.horizontal(|ui| {

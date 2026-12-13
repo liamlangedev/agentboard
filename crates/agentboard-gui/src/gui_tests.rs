@@ -69,35 +69,65 @@ impl Gui {
         }
     }
 
-    /// Position and enabled state of the open dialog's primary button, as drawn now.
+    /// Draw frames until `get` (a rect the view stores every frame) is the same in several frames in a row: a
+    /// dialog that grows between frames (a preview that loads, a window that resizes to its content and is
+    /// anchored at the centre) moves its buttons while it settles, and a click aimed at an early frame lands beside
+    /// the button. Not a hit-area problem of the real app (a person clicks after the window has settled).
+    fn stable<T: PartialEq + Copy>(&mut self, get: impl Fn(&egui::Context) -> Option<T>, clear: impl Fn(&egui::Context)) -> Option<T> {
+        let mut last: Option<T> = None;
+        let mut same = 0;
+        for _ in 0..60 {
+            clear(&self.ctx);
+            self.frame(vec![]);
+            let now = get(&self.ctx);
+            if now.is_some() && now == last {
+                same += 1;
+                if same >= 3 {
+                    return now;
+                }
+            } else {
+                same = 0;
+            }
+            last = now;
+        }
+        None
+    }
+
+    /// Position and enabled state of the open dialog's primary button, as drawn once the layout is stable.
     fn ok_button(&mut self) -> Option<(egui::Rect, bool)> {
         let id = egui::Id::new("dialog_ok");
-        self.ctx.data_mut(|d| d.remove::<(egui::Rect, bool)>(id));
+        self.stable(|c| c.data(|d| d.get_temp::<(egui::Rect, bool)>(id)), |c| c.data_mut(|d| d.remove::<(egui::Rect, bool)>(id)))
+    }
+
+    /// A press and release at `target`, re-aimed if the widget moved while the pointer arrived.
+    fn click_at(&mut self, mut target: impl FnMut(&mut Gui) -> egui::Rect) {
+        let mut pos = target(self).center();
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for _ in 0..5 {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.settle();
+            let now = target(self).center();
+            if now == pos {
+                break;
+            }
+            pos = now;
+        }
+        self.frame(vec![button(pos, true)]);
+        self.frame(vec![button(pos, false)]);
         self.settle();
-        self.ctx.data(|d| d.get_temp::<(egui::Rect, bool)>(id))
     }
 
     fn click_ok(&mut self) {
-        let (rect, enabled) = self.ok_button().expect("no dialog with a primary button is open");
+        let (_, enabled) = self.ok_button().expect("no dialog with a primary button is open");
         assert!(enabled, "the primary button is disabled");
-        let pos = rect.center();
-        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        self.frame(vec![egui::Event::PointerMoved(pos)]);
-        self.frame(vec![button(true)]);
-        self.frame(vec![button(false)]);
-        self.settle();
+        self.click_at(|g| g.ok_button().expect("the primary button disappeared").0);
     }
 
-    /// Click the widget whose rectangle the view stored under `id` this frame (test hook, see views.rs).
+    /// Click the widget whose rectangle the view stored under `id` once its layout is stable (test hook, see views.rs).
     fn click_stored(&mut self, id: egui::Id) {
-        self.settle();
-        let rect = self.ctx.data(|d| d.get_temp::<egui::Rect>(id)).unwrap_or_else(|| panic!("nothing is drawn under {id:?}"));
-        let pos = rect.center();
-        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        self.frame(vec![egui::Event::PointerMoved(pos)]);
-        self.frame(vec![button(true)]);
-        self.frame(vec![button(false)]);
-        self.settle();
+        let found = self.stable(|c| c.data(|d| d.get_temp::<egui::Rect>(id)), |c| c.data_mut(|d| d.remove::<egui::Rect>(id)));
+        assert!(found.is_some(), "nothing is drawn under {id:?}");
+        self.click_at(|g| g.stable(|c| c.data(|d| d.get_temp::<egui::Rect>(id)), |c| c.data_mut(|d| d.remove::<egui::Rect>(id))).unwrap_or_else(|| panic!("{id:?} disappeared")));
     }
 
     fn escape(&mut self) {
@@ -728,11 +758,13 @@ fn wait_usage_header(g: &mut Gui, want: &str) -> String {
 
 #[test]
 fn the_agents_header_shows_the_provider_windows_with_their_age_and_unknown_with_the_reason() {
-    let ok = include_str!("../../agentboard-core/tests/fixtures/usage/omp_usage_ok.json");
+    // the saved answer has fixed reset times; "resets in ..." needs them in the future whenever the test runs
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let ok = include_str!("../../agentboard-core/tests/fixtures/usage/omp_usage_ok.json").replace("1797087244000", &(now_ms + 3 * 3600 * 1000).to_string()).replace("1797660000000", &(now_ms + 6 * 86400 * 1000).to_string());
     let mut g = Gui::with_config(|cfg, dir| {
         let bin = dir.join("bin/omp");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(dir.join("answer.json"), ok).unwrap();
+        std::fs::write(dir.join("answer.json"), &ok).unwrap();
         std::fs::write(&bin, format!("#!/bin/sh\ncat '{}/answer.json'\n", dir.display())).unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         cfg.omp.binary = Some(bin);
@@ -833,4 +865,155 @@ fn discuss_with_orchestrator_names_the_task_in_the_dialog() {
         }
         _ => panic!("the orchestrator dialog should be open"),
     }
+}
+
+const CHAT_LOG: &str = concat!(
+    "{\"type\":\"message\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"use the second sensor\"}]}}\n",
+    "{\"type\":\"message\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"agreed, second sensor it is\"}]}}\n",
+);
+
+fn gui_with_ended_runs() -> (Gui, String, String, String) {
+    let mut g = Gui::with_config(|cfg, dir| {
+        write_standin_omp(&dir.join("bin/omp"));
+        cfg.omp.binary = Some(dir.join("bin/omp"));
+        cfg.omp.model = Some("stand/model".into());
+        cfg.omp.credential_provider = Some("none".into());
+    });
+    let work = g._dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Tune the filter");
+    for (id, harness) in [("r-aaaaaaaaa1", "omp"), ("r-aaaaaaaaa2", "pi")] {
+        g.other.conn.execute(&format!("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,model,created_by,created_at,ended_at,harness) VALUES ('{id}','{}','{}','exited',1,'ab-{id}','{}','stand/model','test','2026-01-01T00:00:00.000Z','2026-01-01T01:00:00.000Z','{harness}')", t.id, p.id, work.display()), []).unwrap();
+        let sess = g.other.cfg.run_dir(id).join("sessions");
+        std::fs::create_dir_all(&sess).unwrap();
+        std::fs::write(sess.join("j.jsonl"), CHAT_LOG).unwrap();
+    }
+    (g, p.id, t.id, work.display().to_string())
+}
+
+#[test]
+fn an_ended_run_has_open_chat_and_transcript_and_a_dead_terminal_says_what_to_use_instead() {
+    let (mut g, _p, t, work) = gui_with_ended_runs();
+    g.app.open_task(&t);
+    g.settle();
+    // the Terminal of a finished run is no red error: it says what to use
+    g.app.apply(Action::OpenTerminal("r-aaaaaaaaa1".into()));
+    assert_eq!(g.error(), None, "no red tmux error for a finished run");
+    assert_eq!(g.app.toast.as_ref().map(|t| t.text.as_str()), Some("Run ended; use Open chat or Transcript."));
+
+    // Open chat: the dialog says what the chat gets; one click opens it (here tmux does not exist, so the start fails closed)
+    g.click_stored(egui::Id::new(("open_chat", "r-aaaaaaaaa1".to_string())));
+    match &g.app.dialog {
+        Some(Dialog::OpenChat { preview: Ok(p), .. }) => {
+            assert!(p.workspace.contains(&work) && p.workspace.contains("(writable)"), "{}", p.workspace);
+            assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+            assert!(p.access.contains("nothing is sent to the agent when it opens"));
+        }
+        _ => panic!("the chat dialog should be open: {:?}", g.error()),
+    }
+    assert!(g.other.list_chats(&agentboard_core::chat::ChatSource::Run("r-aaaaaaaaa1".into())).unwrap().is_empty(), "opening the dialog starts nothing");
+    g.click_ok();
+    let chats = g.other.list_chats(&agentboard_core::chat::ChatSource::Run("r-aaaaaaaaa1".into())).unwrap();
+    assert_eq!(chats.len(), 1, "the click opened exactly one chat; toast {:?}; dialog open: {}", g.app.toast.as_ref().map(|t| t.text.clone()), g.app.dialog.is_some());
+    assert_eq!(chats[0].status, AdvisoryStatus::Failed, "no tmux in this test: fail closed");
+    assert!(g.error().unwrap_or_default().contains("tmux"), "{:?}", g.error());
+    assert_eq!(g.other.get_run("r-aaaaaaaaa1").unwrap().status, RunStatus::Exited, "the run is unchanged");
+    assert_eq!(g.other.list_runs(None, false).unwrap().len(), 2, "no new run");
+
+    // Transcript: the log read from disk, in a scrollable dialog
+    g.app.dialog = None;
+    g.settle();
+    g.click_stored(egui::Id::new(("run_transcript", "r-aaaaaaaaa1".to_string())));
+    match &g.app.dialog {
+        Some(Dialog::Transcript { data, .. }) => {
+            let texts: Vec<&str> = data.items.iter().map(|i| i.text.as_str()).collect();
+            assert!(texts.contains(&"use the second sensor") && texts.contains(&"agreed, second sensor it is"), "{texts:?}");
+        }
+        _ => panic!("the transcript should be open"),
+    }
+    g.escape();
+    assert!(g.app.dialog.is_none());
+    // the history of the run lists the reopened chat
+    g.app.open_task(&t);
+    g.settle();
+    assert!(g.app.td.as_ref().unwrap().events.iter().any(|e| e.kind == "chat.opened"));
+
+    // a Pi-era run: Open chat is disabled (with the reason on hover), its JSONL journal is still readable
+    let disabled = g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("open_chat_disabled", "r-aaaaaaaaa2".to_string()))));
+    assert!(disabled.is_some(), "Open chat of a Pi-era run is drawn disabled");
+    let why = match g.other.chat_availability(&agentboard_core::chat::ChatSource::Run("r-aaaaaaaaa2".into())).unwrap() {
+        agentboard_core::chat::ChatAvailability::Disabled(w) => w,
+        other => panic!("{other:?}"),
+    };
+    assert!(why.contains("only omp sessions can be continued"), "{why}");
+    g.click_stored(egui::Id::new(("run_transcript", "r-aaaaaaaaa2".to_string())));
+    assert!(matches!(&g.app.dialog, Some(Dialog::Transcript { data, .. }) if data.items.len() >= 2));
+}
+
+fn real_tmux_gui(extra: impl Fn(&mut Config, &std::path::Path) + 'static) -> Gui {
+    Gui::with_config(move |cfg, dir| {
+        cfg.tmux.binary = "tmux".into();
+        cfg.tmux.socket = format!("ab-guichat-{}-{}", std::process::id(), dir.file_name().unwrap().to_string_lossy());
+        cfg.terminal.command = vec!["/bin/true".into()];
+        cfg.terminal.focus_existing_with_bspc = false;
+        extra(cfg, dir);
+    })
+}
+
+struct KillTmux(String);
+impl Drop for KillTmux {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux").args(["-L", &self.0, "kill-server"]).output();
+    }
+}
+
+#[test]
+fn close_removes_the_left_over_window_of_an_ended_advisory_session_and_transcript_reads_it() {
+    let mut g = real_tmux_gui(|_, _| {});
+    let _kill = KillTmux(g.app.cfg.tmux.socket.clone());
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    g.other.conn.execute(&format!("INSERT INTO advisory_runs (id,project_id,kind,status,tmux_session,dir,created_by,created_at,ended_at) VALUES ('o-aaaaaaaaa1','{}','orchestrator','exited','ab-o-aaaaaaaaa1','{}','test','2026-01-01T00:00:00.000Z','2026-01-01T01:00:00.000Z')", p.id, g._dir.path().join("orch").display()), []).unwrap();
+    let sess = g._dir.path().join("orch/sessions");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::write(sess.join("j.jsonl"), CHAT_LOG).unwrap();
+    let sock = g.app.cfg.tmux.socket.clone();
+    let has = |name: &str| std::process::Command::new("tmux").args(["-L", &sock, "has-session", "-t", &format!("={name}")]).output().unwrap().status.success();
+    assert!(std::process::Command::new("tmux").args(["-L", &sock, "new-session", "-d", "-s", "ab-o-aaaaaaaaa1", "sleep", "600"]).output().unwrap().status.success());
+    g.app.view = View::Agents;
+    g.settle();
+    // an ended session without a window shows no Close; this one left a window behind
+    g.click_stored(egui::Id::new(("adv_close", "o-aaaaaaaaa1".to_string())));
+    assert_eq!(g.error(), None);
+    assert!(!has("ab-o-aaaaaaaaa1"), "Close removed the tmux window");
+    assert!(g.app.toast.as_ref().is_some_and(|t| t.text.contains("Closed the left-over window")));
+    g.settle();
+    let again = g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("adv_close", "o-aaaaaaaaa1".to_string()))));
+    g.ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::new(("adv_close", "o-aaaaaaaaa1".to_string()))));
+    g.settle();
+    let again2 = g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("adv_close", "o-aaaaaaaaa1".to_string()))));
+    let _ = again;
+    assert!(again2.is_none(), "no Close button once nothing is left");
+    // the conversation of the ended session can be read
+    g.app.show_done = true;
+    g.settle();
+    g.click_stored(egui::Id::new(("adv_transcript", "o-aaaaaaaaa1".to_string())));
+    assert!(matches!(&g.app.dialog, Some(Dialog::Transcript { data, .. }) if data.items.len() == 2));
+}
+
+#[test]
+fn discuss_with_orchestrator_on_an_open_session_tells_it_instead_of_only_attaching() {
+    let mut g = real_tmux_gui(|_, _| {});
+    let _kill = KillTmux(g.app.cfg.tmux.socket.clone());
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Idea to discuss");
+    g.other.conn.execute(&format!("INSERT INTO advisory_runs (id,project_id,kind,status,tmux_session,dir,created_by,created_at,boot_id) VALUES ('o-aaaaaaaaa1','{}','orchestrator','waiting_for_user','ab-o-aaaaaaaaa1','{}','test','2026-01-01T00:00:00.000Z',NULL)", p.id, g._dir.path().join("orch").display()), []).unwrap();
+    let sock = g.app.cfg.tmux.socket.clone();
+    assert!(std::process::Command::new("tmux").args(["-L", &sock, "new-session", "-d", "-s", "ab-o-aaaaaaaaa1", "sleep", "600"]).output().unwrap().status.success());
+    g.app.apply(Action::OpenOrchestrator(p.id.clone(), Some(t.id.clone())));
+    assert!(g.app.dialog.is_none(), "a live session needs no start dialog");
+    let msgs = g.other.list_orchestrator_messages(&p.id).unwrap();
+    assert_eq!(msgs.len(), 1, "the live session was told: {:?}", g.error());
+    assert!(msgs[0].text.contains(&t.id) && msgs[0].sender == "user", "{:?}", msgs[0]);
+    assert!(g.other.list_events(Some(&p.id), None, None, 20, 0).unwrap().iter().any(|e| e.kind == "orchestrator.message_queued"));
 }

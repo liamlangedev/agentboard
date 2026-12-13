@@ -63,6 +63,21 @@ fn wait_until(secs: u64, mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// Everything omp has written to the session logs below `dir` so far.
+fn session_text(dir: &Path) -> String {
+    let mut out = String::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.push_str(&session_text(&p));
+        } else if p.extension().is_some_and(|x| x == "jsonl") {
+            out.push_str(&std::fs::read_to_string(&p).unwrap_or_default());
+        }
+    }
+    out
+}
+
 /// Open the orchestrator as the owner does (one command, no terminal); returns the session id.
 fn open_orchestrator(s: &Scratch, project: &str) -> String {
     let args = ["--json", "--actor", "user", "orchestrator", "open", project, "--no-terminal"];
@@ -181,6 +196,12 @@ fn scripted_orchestrator_turn(s: &Scratch, id: &str, mode: &str, task: &str, soc
     let ok = wait_until(90, || count(&events_of(&dir), "agent_settled") > before);
     let probe = std::fs::read_to_string(dir.join("scratch/probe.jsonl")).unwrap_or_default();
     assert!(ok, "the scripted turn never settled\nevents: {}\nprobe: {probe}", events_of(&dir));
+    // omp writes its session log behind the turn: `agent_settled` does not mean the journal holds the whole turn.
+    // The window is closed only once the turn's last message is on disk (closing it kills omp together with its
+    // cage, so whatever is still queued is lost, and the next `--continue` would read a shortened history).
+    let last = format!("{mode} session done");
+    let flushed = wait_until(30, || session_text(&dir.join("sessions")).contains(&last));
+    assert!(flushed, "the session log never received the last message of the turn ({last:?}); events: {}", events_of(&dir));
     let _ = Command::new("tmux").args(["-L", socket, "kill-session", "-t", "turn"]).output();
     std::thread::sleep(std::time::Duration::from_millis(500));
 }
@@ -476,7 +497,8 @@ fn open_chat_on_a_finished_worker_run_continues_its_real_omp_session_and_starts_
         }
     }
     assert!(wait_until(60, || std::fs::read_to_string(s.run_dir(&run).join("artifacts/probe.jsonl")).map(|t| !t.is_empty()).unwrap_or(false)));
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // the session log is written behind the turn: close the window only when the answer is on disk
+    assert!(wait_until(30, || session_text(&s.run_dir(&run).join("sessions")).contains("worker answers")), "the worker's answer never reached the session log");
     let _ = Command::new("tmux").args(["-L", &socket, "kill-session", "-t", "turn"]).output();
     drop(kill_turn);
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -649,3 +671,4 @@ fn a_message_to_a_live_real_omp_orchestrator_is_delivered_for_the_next_turn_when
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert_eq!(count(&events_of(&dir), "message_delivered"), 2, "never delivered twice: {}", events_of(&dir));
 }
+
