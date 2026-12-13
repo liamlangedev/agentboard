@@ -131,6 +131,7 @@ impl App {
             Dialog::NewTask { .. } => "New task",
             Dialog::EditTask { .. } => "Edit task",
             Dialog::StartRun { .. } => start_title.as_str(),
+            Dialog::ResumeRun { .. } => "Resume this run",
             Dialog::Approve { .. } => "Approve completion (done)",
             Dialog::Block { .. } => "Block task",
             Dialog::Override { .. } => "Explicit override",
@@ -294,6 +295,80 @@ impl App {
                             opts.model = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };
                             opts.open_terminal = *open_terminal;
                             *preview = self.board.start_preview(task_id, &opts).map_err(|e| e.to_string());
+                        }
+                    }
+                    Dialog::ResumeRun { run_id, preview, model, uncaged, open_terminal, show_mounts } => {
+                        let mut refresh = false;
+                        match preview {
+                            Err(e) => {
+                                ui.colored_label(RED(), format!("Cannot prepare the resume: {e}"));
+                                outcome = buttons(ui, "Resume", false);
+                            }
+                            Ok(p) => {
+                                ui.label(RichText::new(one_line(&p.task_title)).strong());
+                                if let Some(r) = &p.resumed_from {
+                                    ui.label(format!("Continues the conversation of run {} ({} session file(s)) in the SAME workspace:", r.run_id, r.session_files));
+                                    ui.label(RichText::new(format!("{}   ({})", r.workspace, if r.workspace_exists { "exists" } else { "MISSING" })).monospace().color(if r.workspace_exists { TEXT() } else { RED() }));
+                                    ui.label("A new run of this task, so reports keep arriving here. Nothing is sent to the agent: it waits for you.");
+                                }
+                                if p.caged {
+                                    ui.label("The cage exposes the mounts listed below. It cannot merge, push or mark the task done.");
+                                } else {
+                                    ui.colored_label(RED(), format!("UNCAGED: {} gets full access to everything your user can touch.", p.harness.label()));
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if p.caged { chip(ui, "isolated (cage)", GREEN()); } else { chip(ui, "NO CAGE", RED()); }
+                                    chip(ui, if p.plan.network { "internet: yes" } else { "internet: no" }, if p.plan.network { AMBER() } else { GRAY() });
+                                    chip(ui, "same workspace", GRAY());
+                                    if !p.plan.device_nodes.is_empty() { chip(ui, "devices: all hardware", AMBER()); }
+                                });
+                                ui.label(format!("Model: {}   ({})", p.model.clone().unwrap_or_else(|| "?".into()), omp_label(p.binary.as_ref())));
+                                for w in p.warnings.iter().filter(|w| w.contains("chat of this run") || w.contains("extra path") || w.contains("UNCAGED") || w.contains("credentials") || w.contains("devices:") || w.contains(".env") || w.contains("omp version")) {
+                                    ui.colored_label(AMBER(), w.to_string());
+                                }
+                                for b in &p.blockers {
+                                    ui.colored_label(RED(), b.to_string());
+                                }
+                                egui::CollapsingHeader::new(RichText::new("Technical details (permissions)").color(MUTED())).id_salt("resume_tech").show(ui, |ui| {
+                                    if let Some(r) = &p.resumed_from {
+                                        ui.label(format!("Session log copied from: {} (the old run is not changed)", r.session_dir));
+                                    }
+                                    ui.label("The agent gets the task brief and the report tool. The files of the workspace are used as they are now, including your own changes.");
+                                    ui.label(format!("Workspace (writable): {}", p.workdir));
+                                    if let Some(b) = &p.branch {
+                                        ui.label(format!("Branch (the old run's): {b}"));
+                                    }
+                                    ui.label(format!("Git metadata: {}", p.plan.git_metadata));
+                                    if let Some(b) = &p.binary {
+                                        ui.label(format!("Program: {}  ({})", b.path, b.short()));
+                                    }
+                                    ui.label(format!("Devices: {}", p.plan.devices));
+                                    ui.label(format!("Processes: {}", p.plan.processes));
+                                    for w in &p.warnings {
+                                        ui.colored_label(AMBER(), w.to_string());
+                                    }
+                                    ui.checkbox(show_mounts, "Show every mount of the cage");
+                                    if *show_mounts {
+                                        for m in &p.plan.mounts {
+                                            ui.label(RichText::new(format!("{}  {}{}  ({})", if m.writable { "rw" } else { "ro" }, m.inside, if m.credential { "  [CREDENTIALS]" } else { "" }, m.why.clone())).small().monospace());
+                                        }
+                                    }
+                                });
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    ui.label("Model (default: the one of the old run)");
+                                    if ui.text_edit_singleline(model).changed() { refresh = true; }
+                                });
+                                ui.checkbox(open_terminal, "Open a terminal window after the start");
+                                egui::CollapsingHeader::new(RichText::new("Advanced: resume WITHOUT cage").color(RED())).show(ui, |ui| {
+                                    ui.colored_label(RED(), "An uncaged agent can read, change and delete everything your user can. The run is marked UNCAGED everywhere.");
+                                    if ui.checkbox(uncaged, "I want to resume this run uncaged").changed() { refresh = true; }
+                                });
+                                outcome = buttons(ui, if *uncaged { "Resume UNCAGED" } else { "Resume" }, p.blockers.is_empty());
+                            }
+                        }
+                        if refresh {
+                            *preview = self.board.resume_preview(run_id, &crate::app::resume_opts(model, *uncaged)).map_err(|e| e.to_string());
                         }
                     }
                     Dialog::NewOrchestratedProject { name } => {
@@ -560,7 +635,7 @@ impl App {
                         h(ui, "Same file / merge conflict");
                         ui.label("Each run works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
                         h(ui, "Closing the window");
-                        ui.label("Closing the terminal window of an idle agent (waiting for your message) ends it, and nothing stays behind: an ended session leaves no tmux window. To go back into the conversation of a finished run, use Open chat on the run (omp continues the old session in a new cage, nothing is sent when it opens), or Transcript to read it without any model. \"Discuss with orchestrator\" on an already open orchestrator sends it a message (shown as queued, delivered or delivery unknown). An agent that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
+                        ui.label("Closing the terminal window of an idle agent (waiting for your message) ends it, and nothing stays behind: an ended session leaves no tmux window. To carry on where you stopped (you quit omp, closed the window, or the run ended), use Resume on the task card or in the task view: it starts a NEW run of the same task that continues the same conversation in the same workspace, loads the task brief and the report tool, and sends nothing (the agent waits for you), so its reports keep arriving on the task; New run starts a fresh conversation in a new workspace instead. To only talk about a finished run, use Open chat on the run (omp continues the old session in a new cage, nothing is sent when it opens, nothing is reported), or Transcript to read it without any model. Escape in omp stops the current turn: the card then says idle (omp waits for you). \"Discuss with orchestrator\" on an already open orchestrator sends it a message (shown as queued, delivered or delivery unknown). An agent that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
                         h(ui, "Keyboard");
                         for (k, v) in [("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"), ("Arrows + Enter", "select / open a card"), ("Esc", "close dialog / back")] {
                             ui.horizontal(|ui| {
@@ -582,7 +657,7 @@ impl App {
             Outcome::Keep => self.dialog = Some(d),
             Outcome::Cancel => {}
             Outcome::Commit => {
-                if matches!(d, Dialog::StartRun { .. } | Dialog::Approve { .. } | Dialog::Orchestrator { .. } | Dialog::ChallengePreview { .. } | Dialog::StartBatch { .. }) {
+                                if matches!(d, Dialog::StartRun { .. } | Dialog::ResumeRun { .. } | Dialog::Approve { .. } | Dialog::Orchestrator { .. } | Dialog::ChallengePreview { .. } | Dialog::StartBatch { .. }) {
                     // Approve: the ack checkbox rule is enforced by commit_dialog.
                     match self.check_shown_state(&d) {
                         Ok(()) => {
@@ -597,6 +672,9 @@ impl App {
                                 Dialog::StartRun { task_id, opts, base, model, uncaged, open_terminal, preview, .. } => {
                                     let o = crate::app::start_opts(opts, base, model, *uncaged, *open_terminal);
                                     *preview = self.board.start_preview(task_id, &o).map_err(|e| e.to_string());
+                                }
+                                Dialog::ResumeRun { run_id, model, uncaged, preview, .. } => {
+                                    *preview = self.board.resume_preview(run_id, &crate::app::resume_opts(model, *uncaged)).map_err(|e| e.to_string());
                                 }
                                 Dialog::Orchestrator { project, focus, preview, model } => {
                                     let m = if model.trim().is_empty() { None } else { Some(model.trim().to_string()) };

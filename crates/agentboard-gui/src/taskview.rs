@@ -58,6 +58,8 @@ impl App {
         };
         let t = td.task.clone();
         let active_run = td.runs.iter().find(|r| r.status.is_active()).cloned();
+        // the newest run of the task, when it has ended: what "Resume" would continue
+        let last_ended = td.runs.last().filter(|r| !r.status.is_active()).cloned();
         // ---- header
         ui.horizontal(|ui| {
             if link_btn(ui, &it(I_BACK, "Board")).on_hover_text("Esc").clicked() {
@@ -101,8 +103,19 @@ impl App {
                     }
                 }
                 (None, TaskStatus::Ready | TaskStatus::InProgress) => {
-                    if primary(ui, &it(I_PLAY, "Start agent")).on_hover_text("Preview the start and permissions, then start").clicked() {
-                        self.acts.push(Action::QuickStart(t.id.clone()));
+                    match last_ended.clone() {
+                        // the latest run ended: Resume is the main action, a fresh conversation the secondary one
+                        Some(r) => {
+                            self.resume_button(ui, &r, true);
+                            if ghost(ui, &it(I_PLUS, "New run")).on_hover_text("A fresh conversation in a new workspace: preview the start and permissions, then start").clicked() {
+                                self.acts.push(Action::QuickStart(t.id.clone()));
+                            }
+                        }
+                        None => {
+                            if primary(ui, &it(I_PLAY, "Start agent")).on_hover_text("Preview the start and permissions, then start").clicked() {
+                                self.acts.push(Action::QuickStart(t.id.clone()));
+                            }
+                        }
                     }
                 }
                 (None, TaskStatus::Backlog) => {
@@ -129,7 +142,7 @@ impl App {
                 self.dialog = Some(Dialog::EditTask { task_id: t.id.clone(), version: t.version, f: form_from(&t) });
             }
             ui.menu_button(RichText::new("More...").color(TEXT()), |ui| {
-                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, "Start agent with options...")).on_hover_text("Choose branch, model, or start uncaged").clicked() {
+                if active_run.is_none() && matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && ui.button(it(I_PLAY, if last_ended.is_some() { "New run with options..." } else { "Start agent with options..." })).on_hover_text("Choose branch, model, or start uncaged").clicked() {
                     self.acts.push(Action::PrepareStart { task_id: t.id.clone(), request: None });
                     ui.close_menu();
                 }

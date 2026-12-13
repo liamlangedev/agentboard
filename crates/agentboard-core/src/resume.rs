@@ -96,15 +96,12 @@ impl Board {
         let wd = Path::new(&run.workdir);
         if !wd.is_dir() {
             v.push(format!("its workspace {} does not exist any more, so there is nothing to continue in (use Open chat to talk about the old conversation, or New run)", run.workdir));
-        } else if let (Some(rid), Some(_)) = (&run.repository_id, &run.worktree_path) {
-            match self.get_repository(rid).ok().and_then(|r| git::common_dir(Path::new(&r.path)).ok()) {
-                Some(common) => {
-                    let gm = self.worktree_git_mounts(run, &common.display().to_string());
-                    if !Path::new(&gm.worktree_git_dir).is_dir() || !Path::new(&gm.run_ref_dir).is_dir() {
-                        v.push("the git metadata of its worktree is gone (the worktree was removed or pruned), so git cannot work in it: use New run".into());
-                    }
-                }
-                None => v.push("the repository of this run cannot be found any more: use New run".into()),
+        } else if run.repository_id.is_some() && run.worktree_path.is_some() {
+            // cheap (no git process; this runs for every card on every redraw): the worktree's own `.git`
+            // file names its metadata directory, which must still exist
+            let gitdir = std::fs::read_to_string(wd.join(".git")).ok().and_then(|t| t.strip_prefix("gitdir:").map(|g| g.trim().to_string()));
+            if !gitdir.as_deref().is_some_and(|g| Path::new(g).is_dir()) {
+                v.push("the git metadata of its worktree is gone (the worktree was removed or pruned), so git cannot work in it: use New run".into());
             }
         }
         Ok(v)
@@ -172,6 +169,11 @@ impl Board {
             (Some(rid), Some(_)) => self.get_repository(rid).ok().and_then(|r| git::common_dir(Path::new(&r.path)).ok()).map(|common| self.worktree_git_mounts(&old, &common.display().to_string())),
             _ => None,
         };
+        if let Some(g) = &gm {
+            if !Path::new(&g.run_ref_dir).is_dir() {
+                blockers.push(format!("the branch of the old worktree (refs/heads/ab/{}/...) is gone: use New run", self.worktree_owner_id(&old)));
+            }
+        }
         let ext = self.omp_extension_host_path();
         let plan = if caged && agent.as_ref().and_then(|a| a.binary.as_ref()).is_some() {
             match cage::plan(&PlanInput {

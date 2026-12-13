@@ -933,3 +933,97 @@ fn discuss_with_orchestrator_on_an_open_session_tells_it_instead_of_only_attachi
     assert!(msgs[0].text.contains(&t.id) && msgs[0].sender == "user", "{:?}", msgs[0]);
     assert!(g.other.list_events(Some(&p.id), None, None, 20, 0).unwrap().iter().any(|e| e.kind == "orchestrator.message_queued"));
 }
+
+/// A task in progress whose only run ended (an omp session log on disk, its workspace still there).
+fn gui_with_one_ended_run(harness: &str) -> (Gui, String, String, String) {
+    let g = Gui::with_config(|cfg, dir| {
+        write_standin_omp(&dir.join("bin/omp"));
+        cfg.omp.binary = Some(dir.join("bin/omp"));
+        cfg.omp.model = Some("stand/model".into());
+        cfg.omp.credential_provider = Some("none".into());
+    });
+    let work = g._dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Tune the filter");
+    g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    g.other.conn.execute(&format!("UPDATE tasks SET status='in_progress', workdir='{}' WHERE id='{}'", work.display(), t.id), []).unwrap();
+    g.other.conn.execute(&format!("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,model,created_by,created_at,ended_at,harness) VALUES ('r-aaaaaaaaa1','{}','{}','exited',1,'ab-r-aaaaaaaaa1','{}','stand/model','test','2026-01-01T00:00:00.000Z','2026-01-01T01:00:00.000Z','{harness}')", t.id, p.id, work.display()), []).unwrap();
+    let sess = g.other.cfg.run_dir("r-aaaaaaaaa1").join("sessions");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::write(sess.join("j.jsonl"), CHAT_LOG).unwrap();
+    (g, p.id, t.id, work.display().to_string())
+}
+
+#[test]
+fn a_task_whose_latest_run_ended_offers_resume_first_and_new_run_second_and_start_only_without_a_run() {
+    let (mut g, p, t, work) = gui_with_one_ended_run("omp");
+    let other_task = g.task(&p, "Never started");
+    g.other.move_task(&user(), &other_task.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    g.app.open_project(&p);
+    g.settle();
+    let key = |name: &str, task: &str| egui::Id::new((name.to_string(), task.to_string()));
+    let rect = |g: &Gui, name: &str, task: &str| g.ctx.data(|d| d.get_temp::<egui::Rect>(key(name, task)));
+    assert!(rect(&g, "resume", &t).is_some(), "the card of the task with an ended run shows Resume");
+    assert!(rect(&g, "resume", &other_task.id).is_none(), "a task without a run has no Resume (it keeps Start)");
+
+    // one click on Resume opens the preview and starts nothing
+    g.click_stored(key("resume", &t));
+    match &g.app.dialog {
+        Some(Dialog::ResumeRun { run_id, preview: Ok(p), .. }) => {
+            assert_eq!(run_id, "r-aaaaaaaaa1");
+            let r = p.resumed_from.as_ref().unwrap();
+            assert_eq!((r.run_id.as_str(), r.workspace.as_str(), r.workspace_exists, r.session_files), ("r-aaaaaaaaa1", work.as_str(), true, 1));
+            assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+            assert_eq!(p.model.as_deref(), Some("stand/model"));
+            assert_eq!(p.workdir, work);
+        }
+        _ => panic!("the resume dialog should be open: {:?}", g.error()),
+    }
+    assert_eq!(g.other.list_runs(None, false).unwrap().len(), 1, "opening the dialog starts nothing");
+    // the dialog says what it does
+    // the primary button resumes: here tmux does not exist, so the new run fails closed, and the old one stays as it was
+    g.click_ok();
+    let runs = g.other.list_runs(None, false).unwrap();
+    assert_eq!(runs.len(), 2, "exactly one new run: {runs:?}; error {:?}", g.error());
+    let new = runs.iter().find(|r| r.id != "r-aaaaaaaaa1").unwrap();
+    assert_eq!(new.resumed_from.as_deref(), Some("r-aaaaaaaaa1"));
+    assert_eq!((new.task_id.as_str(), new.workdir.as_str()), (t.as_str(), work.as_str()));
+    assert_eq!(new.status, RunStatus::Failed, "no tmux in this test: fail closed");
+    assert_eq!(g.other.get_run("r-aaaaaaaaa1").unwrap().status, RunStatus::Exited);
+
+    // the task view: Resume (of the newest run) is the primary button. The failed new run holds the copied
+    // session log of the old one, so it can be resumed too (a resume of a resume).
+    g.app.dialog = None;
+    g.ctx.data_mut(|d| d.remove::<egui::Rect>(key("resume", &t)));
+    g.app.open_task(&t);
+    g.settle();
+    assert!(rect(&g, "resume", &t).is_some(), "the task view shows Resume for the newest run");
+    g.click_stored(key("resume", &t));
+    assert!(matches!(&g.app.dialog, Some(Dialog::ResumeRun { run_id, preview: Ok(p), .. }) if run_id == &new.id && p.blockers.is_empty()), "{:?}", g.app.dialog.is_some());
+}
+
+#[test]
+fn resume_is_disabled_with_a_reason_for_a_pi_era_run_and_the_task_view_has_it_as_the_primary_button() {
+    let (mut g, p, t, _work) = gui_with_one_ended_run("pi");
+    g.app.open_project(&p);
+    g.settle();
+    let key = |name: &str| egui::Id::new((name.to_string(), t.clone()));
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(key("resume_disabled"))).is_some(), "Resume of a Pi-era run is drawn disabled");
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(key("resume"))).is_none());
+    let why = g.other.resume_availability("r-aaaaaaaaa1").unwrap();
+    assert!(matches!(&why, agentboard_core::resume::ResumeAvailability::Disabled(w) if w.contains("only omp sessions can be resumed")), "{why:?}");
+    // an omp run: the task view shows the same buttons
+    g.other.conn.execute("UPDATE runs SET harness='omp'", []).unwrap();
+    g.app.open_task(&t);
+    g.settle();
+    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(key("resume"))).is_some());
+    g.click_stored(key("resume"));
+    assert!(matches!(&g.app.dialog, Some(Dialog::ResumeRun { preview: Ok(p), .. }) if p.resumed_from.is_some() && p.blockers.is_empty()), "{:?}", g.error());
+    // the dialog goes stale when the board changes under it: the click refreshes instead of resuming
+    g.other.conn.execute("UPDATE runs SET model='another/model'", []).unwrap();
+    std::fs::remove_dir_all(g.other.cfg.run_dir("r-aaaaaaaaa1").join("sessions")).unwrap();
+    g.click_ok();
+    assert!(g.error().unwrap_or_default().contains("changed since it was shown"), "{:?}", g.error());
+    assert_eq!(g.other.list_runs(None, false).unwrap().len(), 1, "a stale preview resumes nothing");
+}

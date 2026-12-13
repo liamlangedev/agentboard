@@ -69,6 +69,16 @@ pub enum Dialog {
         request: Option<String>,
         show_mounts: bool,
     },
+    /// Resuming an ended run: a new run that continues its conversation and workspace. What the owner reads is
+    /// the preview; the click only works while the board still produces exactly it.
+    ResumeRun {
+        run_id: String,
+        preview: Result<StartPreview, String>,
+        model: String,
+        uncaged: bool,
+        open_terminal: bool,
+        show_mounts: bool,
+    },
     /// `shown` is what the owner reads (the preview's lines: selected final, candidate, issues); the click only
     /// works while the board still produces exactly these lines (the review stamp is checked too).
     Approve { task_id: String, note: String, ack: bool, issues: Vec<String>, integration: Option<String>, final_id: Option<String>, shown: Vec<String>, stamp: agentboard_core::binding::ReviewStamp },
@@ -180,6 +190,8 @@ pub enum Action {
     /// Remove the left-over tmux window of an ended advisory session.
     CloseAdvisory(String),
     PrepareStart { task_id: String, request: Option<String> },
+    /// Preview of "Resume" for an ended run.
+    PrepareResume(String),
     /// Open the default start preview.
     QuickStart(String),
     RejectRequest(String),
@@ -226,6 +238,11 @@ fn report_body(rtype: usize, summary: &str, tests: &str, open_items: &str) -> Ab
         schema_version: 1,
         proposals: vec![],
     })
+}
+
+/// Options of a resume as the dialog shows them (the old run's extra paths are never carried over).
+pub fn resume_opts(model: &str, uncaged: bool) -> StartOpts {
+    StartOpts { uncaged, model: if model.trim().is_empty() { None } else { Some(model.trim().to_string()) }, ..Default::default() }
 }
 
 pub fn start_opts(opts: &StartOpts, base: &str, model: &str, uncaged: bool, open_terminal: bool) -> StartOpts {
@@ -483,6 +500,13 @@ impl App {
                     return Err(changed("The start preview"));
                 }
             }
+            Dialog::ResumeRun { run_id, preview, model, uncaged, .. } => {
+                let shown = preview.as_ref().map_err(|e| AbError::Invalid(e.clone()))?;
+                let now = self.board.resume_preview(run_id, &resume_opts(model, *uncaged))?;
+                if serde_json::to_value(shown)? != serde_json::to_value(&now)? {
+                    return Err(changed("The resume preview"));
+                }
+            }
             Dialog::Approve { task_id, stamp, final_id, .. } => {
                 let (_, _, _, now) = self.approval_view(task_id, final_id.as_deref())?;
                 if now != *stamp {
@@ -706,6 +730,10 @@ impl App {
                     show_mounts: false,
                 });
             }
+            Action::PrepareResume(run_id) => {
+                let preview = self.board.resume_preview(&run_id, &resume_opts("", false)).map_err(|e| e.to_string());
+                self.dialog = Some(Dialog::ResumeRun { run_id, preview, model: String::new(), uncaged: false, open_terminal: true, show_mounts: false });
+            }
             Action::QuickStart(task_id) => self.apply(Action::PrepareStart { task_id, request: None }),
             Action::RejectRequest(id) => self.stage_action(Dialog::RejectRequest { request_id: id }),
             Action::PrepareApprove(task_id) => {
@@ -876,6 +904,19 @@ impl App {
                     if open_terminal {
                         let rid = run.id.clone();
                         // the tmux session exists right after start_run returned; the runner fills it in
+                        std::thread::sleep(Duration::from_millis(300));
+                        self.apply(Action::OpenTerminal(rid));
+                    }
+                    return true;
+                }
+            }
+            Dialog::ResumeRun { run_id, model, uncaged, open_terminal, .. } => {
+                let r = self.board.resume_run(&actor, &run_id, &resume_opts(&model, uncaged));
+                if let Some(run) = self.result(r) {
+                    self.ok(format!("Resumed run {} as run {}{}: the old conversation continues; nothing was sent, the agent waits for you.", run_id, run.id, if run.caged { " (caged)" } else { " (UNCAGED)" }));
+                    self.refresh();
+                    if open_terminal {
+                        let rid = run.id.clone();
                         std::thread::sleep(Duration::from_millis(300));
                         self.apply(Action::OpenTerminal(rid));
                     }

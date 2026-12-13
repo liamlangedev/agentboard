@@ -862,8 +862,19 @@ impl App {
                     }
                 }
                 if matches!(t.status, TaskStatus::Ready | TaskStatus::InProgress) && !active {
-                    if link_btn(ui, &it(I_PLAY, "Start")).on_hover_text("Preview the start and permissions, then start").clicked() {
-                        self.acts.push(Action::QuickStart(t.id.clone()));
+                    match c.run.as_ref().filter(|r| !r.status.is_active()) {
+                        // the latest run ended: continuing it is the main action, a fresh conversation the smaller one
+                        Some(r) => {
+                            self.resume_button(ui, r, false);
+                            if link_btn(ui, &it(I_PLUS, "New run")).on_hover_text("A fresh conversation in a new workspace: preview the start and permissions, then start").clicked() {
+                                self.acts.push(Action::QuickStart(t.id.clone()));
+                            }
+                        }
+                        None => {
+                            if link_btn(ui, &it(I_PLAY, "Start")).on_hover_text("Preview the start and permissions, then start").clicked() {
+                                self.acts.push(Action::QuickStart(t.id.clone()));
+                            }
+                        }
                     }
                 }
                 if let Some(r) = &c.run {
@@ -1163,6 +1174,39 @@ impl App {
         });
         accent_bar(ui, resp.response.rect, run_color(r.status));
         ui.add_space(3.0);
+    }
+
+    /// "Resume" for the ended run `r` of a task: continue its conversation and workspace as a new run. Drawn
+    /// disabled, with the reason on hover, when that is impossible (the owner then has "New run").
+    /// `big`: the task view's primary button, else the text-style button of a card.
+    pub fn resume_button(&mut self, ui: &mut egui::Ui, r: &Run, big: bool) {
+        use agentboard_core::resume::ResumeAvailability;
+        #[cfg(test)]
+        let key = r.task_id.clone();
+        let tip = "Continue the same conversation in the same workspace as a new run of this task. Nothing is sent to the agent when it opens; it waits for you";
+        match self.board.resume_availability(&r.id) {
+            Ok(ResumeAvailability::Open) => {
+                let b = if big {
+                    primary(ui, &it(I_PLAY, "Resume")).on_hover_text(tip)
+                } else {
+                    ui.add(egui::Button::new(RichText::new(it(I_PLAY, "Resume")).size(12.5).strong().color(ACCENT())).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tip)
+                };
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("resume", key.clone())), b.rect));
+                if b.clicked() {
+                    self.acts.push(Action::PrepareResume(r.id.clone()));
+                }
+            }
+            Ok(ResumeAvailability::Disabled(why)) => {
+                let b = ui.add_enabled(false, egui::Button::new(RichText::new(it(I_PLAY, "Resume")).size(if big { 14.0 } else { 12.5 })).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small()).on_disabled_hover_text(format!("Cannot resume: {why}"));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("resume_disabled", key.clone())), b.rect));
+                let _ = b;
+            }
+            Err(_) => {}
+        }
     }
 
     /// "Open chat" (or a disabled one with its reason) for an ended run or Challenge.
