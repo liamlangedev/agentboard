@@ -273,6 +273,7 @@ impl Board {
                             if let Some(o) = data.as_object_mut() {
                                 o.retain(|k, val| match k.as_str() {
                                     "ts" | "kind" | "reason" | "aborted" | "prompt_kind" | "report_type" | "file" => true,
+                                    "subagents_running" => val.as_u64().is_some_and(|n| n < 1000),
                                     // omp handshake facts at session start: only plain booleans or short words are kept
                                     "message_id" => val.as_str().is_some_and(|m| crate::ids::check_id(IdKind::Message, m).is_ok()),
                                     "task_tool" | "report_tool" | "source" | "agent" => val.is_boolean() || val.as_str().is_some_and(|s| s.len() <= 40),

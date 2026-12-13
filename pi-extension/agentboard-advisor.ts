@@ -60,6 +60,10 @@ function isMain(ctx: unknown): boolean {
 }
 
 let openPrompts = 0;
+// The current turn of the main agent has been reported as settled (by session_stop or by a plain agent_end).
+let settled = true;
+// Sub-agents (omp's `task` tool) between their agent_start and their plain agent_end.
+let runningSubs = 0;
 
 // ---- messages from the owner (orchestrator role)
 const messagesDir = outDir === "/agentboard/out" ? "/agentboard/in/messages" : path.join(path.dirname(outDir), "input", "messages");
@@ -266,7 +270,12 @@ export default function (pi: ExtensionAPI) {
     writeEvent("session_start", { agent: "main", role, task_tool: active.includes("task"), tools: active.filter((n) => registered.includes(n)) });
   });
   pi.on("agent_start", async (_event: unknown, ctx: unknown) => {
-    if (isMain(ctx)) writeEvent("agent_start");
+    if (!isMain(ctx)) {
+      runningSubs += 1;
+      return;
+    }
+    settled = false;
+    writeEvent("agent_start");
   });
   pi.on("turn_start", async (_event: unknown, ctx: unknown) => {
     if (!isMain(ctx)) return;
@@ -275,7 +284,23 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("session_stop", async (event: unknown, ctx: unknown) => {
     if (!isMain(ctx)) return;
+    settled = true;
     writeEvent("agent_settled", { aborted: Boolean((event as { signal?: { aborted?: boolean } } | undefined)?.signal?.aborted), source: "session_stop" });
+  });
+  // Escape (and a provider error) end a turn without `session_stop`; omp's `agent_end` is final only
+  // without `willContinue`/`awaitingAsyncWork` (see agentboard-omp.ts for what was verified).
+  pi.on("agent_end", async (event: unknown, ctx: unknown) => {
+    const e = (event ?? {}) as { willContinue?: boolean; awaitingAsyncWork?: boolean; messages?: Array<{ role?: string; stopReason?: string }> };
+    if (e.willContinue || e.awaitingAsyncWork) return;
+    if (!isMain(ctx)) {
+      runningSubs = Math.max(0, runningSubs - 1);
+      return;
+    }
+    if (settled) return;
+    settled = true;
+    openPrompts = 0;
+    const last = [...(e.messages ?? [])].reverse().find((m) => m?.role === "assistant");
+    writeEvent("agent_settled", { aborted: last?.stopReason === "aborted", source: "agent_end", ...(runningSubs > 0 ? { subagents_running: runningSubs } : {}) });
   });
   const promptStart = (kind: string) => {
     openPrompts += 1;

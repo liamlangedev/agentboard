@@ -715,6 +715,7 @@ impl Board {
                         if let Some(o) = data.as_object_mut() {
                             o.retain(|k, val| match k.as_str() {
                                 "ts" | "kind" | "aborted" | "prompt_kind" | "file" => true,
+                                "subagents_running" => val.as_u64().is_some_and(|n| n < 1000),
                                 "tools" => val.as_array().is_some_and(|a| a.len() < 200 && a.iter().all(|x| x.as_str().is_some_and(|s| s.len() < 80))),
                                 "message_id" => val.as_str().is_some_and(|m| check_id(IdKind::Message, m).is_ok()),
                                 "delivery" => val.as_str().is_some_and(|d| d == "steer" || d == "nextTurn"),

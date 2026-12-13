@@ -19,14 +19,22 @@
 //      agent_start                       agent_start           a turn of the main agent began
 //      session_stop                      agent_settled         omp is about to settle: no turn running AND no
 //                                                              background job (sub-agent) pending
+//      agent_end WITHOUT willContinue    agent_settled         the turn ended some other way than settling: Escape
+//        (only when session_stop did not                       (aborted) or a provider error. omp fires no
+//        fire for this turn)                                   `session_stop` then. Its agent_end carries no
+//                                                              `willContinue` flag only when nothing is left to
+//                                                              run (verified: a pending sub-agent makes omp send
+//                                                              agent_end with willContinue/awaitingAsyncWork)
 //      tool_execution_start/end "ask",
 //      tool_approval_requested/resolved,
 //      plan_review_requested/resolved    ui_prompt_start/end   the human is asked something
 //      session_shutdown                  session_shutdown      omp is ending
 //
 //    NOT provided by omp, therefore never written (the board shows `unknown` instead of guessing): the
-//    reason of a session start, and a signal for "user is typing". `agent_end` is deliberately not
-//    used as "idle": it also fires while a sub-agent still works in the background.
+//    reason of a session start, and a signal for "user is typing". `agent_end` WITH `willContinue` is
+//    deliberately not used as "idle": it also fires while a sub-agent still works in the background.
+//    After Escape while a sub-agent runs, omp ends the main turn (plain agent_end) and lets the sub-agent
+//    go on: the settle event then says how many sub-agents are still running (`subagents_running`).
 //
 // 3. Messages from the orchestrator. The host puts each message into a small file below this run's
 //    read-only input directory (`messages/<seq>-<id>.json`). The extension polls that directory and hands
@@ -80,6 +88,10 @@ function isMain(ctx: unknown): boolean {
 
 // Shared by every session bound to this module in the process (module-level state is shared).
 let openPrompts = 0;
+// The current turn of the main agent has been reported as settled (by session_stop or by a plain agent_end).
+let settled = true;
+// Sub-agents (omp's `task` tool) between their agent_start and their plain agent_end.
+let runningSubs = 0;
 
 // ---- messages from the orchestrator
 const messagesDir =
@@ -296,7 +308,11 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_start", async (_event: unknown, ctx: unknown) => {
-    if (!isMain(ctx)) return;
+    if (!isMain(ctx)) {
+      runningSubs += 1;
+      return;
+    }
+    settled = false;
     writeEvent("agent_start");
   });
 
@@ -313,7 +329,29 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_stop", async (event: unknown, ctx: unknown) => {
     if (!isMain(ctx)) return;
     const aborted = Boolean((event as { signal?: { aborted?: boolean } } | undefined)?.signal?.aborted);
+    settled = true;
     writeEvent("agent_settled", { aborted, source: "session_stop" });
+  });
+
+  // Escape (and a provider error) end a turn without `session_stop`. omp's `agent_end` is the last event
+  // of such a turn; it is final only without `willContinue` (a continuation or a pending background job
+  // makes omp send the flagged variant, which says nothing about being idle).
+  pi.on("agent_end", async (event: unknown, ctx: unknown) => {
+    const e = (event ?? {}) as { willContinue?: boolean; awaitingAsyncWork?: boolean; messages?: Array<{ role?: string; stopReason?: string }> };
+    if (e.willContinue || e.awaitingAsyncWork) return;
+    if (!isMain(ctx)) {
+      runningSubs = Math.max(0, runningSubs - 1);
+      return;
+    }
+    if (settled) return;
+    settled = true;
+    openPrompts = 0; // a question that was cancelled with the turn is no longer open
+    const last = [...(e.messages ?? [])].reverse().find((m) => m?.role === "assistant");
+    writeEvent("agent_settled", {
+      aborted: last?.stopReason === "aborted",
+      source: "agent_end",
+      ...(runningSubs > 0 ? { subagents_running: runningSubs } : {}),
+    });
   });
 
   // The human is asked something: omp's `ask` tool, tool approvals and plan reviews. A counter turns

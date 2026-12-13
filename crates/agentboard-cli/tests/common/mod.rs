@@ -2,6 +2,8 @@
 //! real `agentboard` binary. Owner actions run as `--actor user`, without a terminal.
 #![allow(dead_code)]
 
+pub mod real;
+
 use serde_json::Value;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
