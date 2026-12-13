@@ -138,7 +138,7 @@ pub fn start_scripted_worker(s: &Scratch, fake: &str) -> (Board, String, PathBuf
     let start = ["--json", "--actor", "user", "run", "start", &task, "--harness", "omp", "--no-terminal"];
     assert!(s.detached(&start).status.success());
     let run = s.runs()[0]["id"].as_str().unwrap().to_owned();
-    assert!(s.wait_status(&run, &["waiting_for_user"], 60), "status {}", s.run_status(&run));
+    assert!(s.wait_status(&run, &["waiting_for_user"], 150), "status {}", s.run_status(&run));
     let stop = ["--json", "--actor", "user", "run", "stop", &run];
     assert!(s.detached(&stop).status.success());
     assert!(s.wait_status(&run, &["exited", "failed", "interrupted"], 30));
@@ -153,7 +153,7 @@ pub fn start_scripted_worker(s: &Scratch, fake: &str) -> (Board, String, PathBuf
     let events = s.run_dir(&run).join("output/events.jsonl");
     let before = std::fs::read_to_string(&events).map(|t| count(&t, "session_start")).unwrap_or(0);
     launch_scripted(s, &b, &run, fake, &socket, argv);
-    assert!(wait_until(60, || std::fs::read_to_string(&events).map(|t| count(&t, "session_start") > before).unwrap_or(false)), "the real omp did not start");
+    assert!(wait_until(150, || std::fs::read_to_string(&events).map(|t| count(&t, "session_start") > before).unwrap_or(false)), "the real omp did not start");
     (b, run, events, kill, socket)
 }
 

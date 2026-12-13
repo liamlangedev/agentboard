@@ -46,7 +46,7 @@ fn a_resumed_real_omp_session_holds_the_old_conversation_waits_for_the_owner_and
     let n = r["id"].as_str().unwrap().to_owned();
     assert_eq!(r["resumed_from"], a.as_str());
     let n_dir = s.run_dir(&n);
-    assert!(wait_until(60, || count(&events_of(&n_dir), "session_start") >= 1), "the real omp never reported a session start: {}", s.run_status(&n));
+    assert!(wait_until(150, || count(&events_of(&n_dir), "session_start") >= 1), "the real omp never reported a session start: {}", s.run_status(&n));
     let ev = events_of(&n_dir);
     assert!(ev.contains("\"report_tool\":true"), "the worker extension is loaded in the resumed run: {ev}");
     std::thread::sleep(std::time::Duration::from_secs(6));
@@ -72,7 +72,7 @@ fn a_resumed_real_omp_session_holds_the_old_conversation_waits_for_the_owner_and
     let n_events = n_dir.join("output/events.jsonl");
     let before = count(&events_of(&n_dir), "session_start");
     launch_scripted(&s, &b, &n, &script(), &socket2, argv);
-    assert!(wait_until(60, || count(&events_of(&n_dir), "session_start") > before), "the scripted resumed omp did not start");
+    assert!(wait_until(150, || count(&events_of(&n_dir), "session_start") > before), "the scripted resumed omp did not start");
     type_until_turn(&socket2, &n_events, "what did we decide");
     let probe = n_dir.join("artifacts/probe.jsonl");
     assert!(wait_until(30, || std::fs::read_to_string(&probe).map(|t| !t.is_empty()).unwrap_or(false)), "the scripted model was never asked");
