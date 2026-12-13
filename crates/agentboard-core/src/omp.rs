@@ -769,6 +769,22 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_launch_continues_the_session_and_never_sends_the_start_message() {
+        let plan = AgentPlan { harness: "omp".into(), binary: None, credential_provider: None, credential_env: None, thinking: None };
+        let argv = |l| command(Path::new("/run"), true, Path::new("/x/ext.ts"), Path::new("/x/omp"), "m", &plan, l).0;
+        let fresh = argv(Launch::Fresh { autostart: true });
+        assert!(fresh.iter().any(|a| a == AUTOSTART_MESSAGE) && !fresh.iter().any(|a| a == "--continue"), "{fresh:?}");
+        assert!(!argv(Launch::Fresh { autostart: false }).iter().any(|a| a == AUTOSTART_MESSAGE));
+        let resumed = argv(Launch::Resume);
+        assert!(resumed.iter().any(|a| a == "--continue"), "{resumed:?}");
+        assert!(!resumed.iter().any(|a| a == AUTOSTART_MESSAGE), "a resumed run waits for the owner: {resumed:?}");
+        // the same pinned flags and the worker extension as every run
+        for f in ["-e", "/agentboard/ext/agentboard-omp.ts", "--no-extensions", "--session-dir", "/agentboard/sessions", "--append-system-prompt", "/agentboard/in/brief.md"] {
+            assert!(resumed.iter().any(|a| a == f), "{f}: {resumed:?}");
+        }
+    }
+
+    #[test]
     fn the_login_is_never_on_the_command_line() {
         let plan = AgentPlan { harness: "omp".into(), binary: None, credential_provider: Some("openai-codex".into()), credential_env: Some("OPENAI_CODEX_OAUTH_TOKEN".into()), thinking: Some("high".into()) };
         let (argv, env) = command(Path::new("/run"), true, Path::new("/x/ext.ts"), Path::new("/x/omp"), "openai-codex/gpt-6-luna", &plan, Launch::Fresh { autostart: true });

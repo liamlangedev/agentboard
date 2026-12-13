@@ -592,6 +592,8 @@ mod tests {
         assert_eq!(conn.query_row("SELECT title FROM tasks WHERE id='t'", [], |r| r.get::<_, String>(0)).unwrap(), "task");
         assert_eq!(conn.query_row("SELECT count(*) FROM candidates WHERE id='c'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(conn.query_row("SELECT count(*) FROM reports WHERE id='b'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        // v11: runs can say which run they resumed; existing runs resumed nothing
+        assert_eq!(conn.query_row("SELECT resumed_from FROM runs WHERE id='r'", [], |r| r.get::<_, Option<String>>(0)).unwrap(), None);
         assert_eq!(conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 }
