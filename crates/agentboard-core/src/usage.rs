@@ -189,11 +189,11 @@ pub fn provider_usage(cfg: &Config, force: bool) -> ProviderUsage {
     v
 }
 
-/// For the GUI: the last answer (any age, the caller shows `age_secs`), and a refresh in the
-/// background when it is older than a minute. Never blocks. The bool tells whether a call is running.
-pub fn provider_usage_cached(cfg: &Config) -> (Option<ProviderUsage>, bool) {
+/// For the GUI: return the last answer and refresh it in the background at most every 15 minutes.
+/// Call `on_complete` after a refresh so the caller can update its display without polling.
+pub fn provider_usage_cached(cfg: &Config, on_complete: impl FnOnce() + Send + 'static) -> (Option<ProviderUsage>, bool) {
     let start = with_entry(cfg, |e| {
-        if !fresh(e) && !e.in_flight {
+        if e.fetched.is_none_or(|t| t.elapsed() >= Duration::from_secs(15 * 60)) && !e.in_flight {
             e.in_flight = true;
             true
         } else {
@@ -205,6 +205,7 @@ pub fn provider_usage_cached(cfg: &Config) -> (Option<ProviderUsage>, bool) {
         std::thread::spawn(move || {
             let v = fetch_provider_usage(&cfg);
             store(&cfg, v);
+            on_complete();
         });
     }
     with_entry(cfg, |e| (e.value.clone(), e.in_flight))

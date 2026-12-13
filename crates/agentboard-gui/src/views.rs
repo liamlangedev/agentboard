@@ -1157,13 +1157,11 @@ impl App {
     }
 
     /// Provider windows (5 hours / 7 days) as `omp usage` reports them. Display only: nothing here
-    /// limits or warns. Fetched in the background and cached about a minute; always shows its age,
+    /// limits or warns. Fetched in the background at most every 15 minutes; always shows its age,
     /// and `unknown` with the reason when there is no answer.
     fn usage_header(&mut self, ui: &mut egui::Ui) {
-        let (u, loading) = agentboard_core::usage::provider_usage_cached(&self.board.cfg);
-        if loading {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
-        }
+        let ctx = ui.ctx().clone();
+        let (u, _) = agentboard_core::usage::provider_usage_cached(&self.board.cfg, move || ctx.request_repaint());
         let lines: Vec<String> = match &u {
             Some(u) => agentboard_core::usage::provider_lines(u),
             None => vec!["provider windows: loading ...".into()],

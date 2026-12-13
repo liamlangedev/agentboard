@@ -77,7 +77,7 @@ The removed recipe feature may have left `<data>/recipes`, `<data>/recipe-runs` 
 
 ## Usage display and prices (step 6)
 
-The Agents view shows the 5-hour and 7-day windows of your provider accounts as `omp usage` reports them (fetched at most once a minute, with its age). It needs omp installed and logged in on the host; otherwise it says `unknown` and why. To get a cost estimate add to `config.toml` (prices are yours to keep current; any currency):
+The Agents view shows the 5-hour and 7-day windows of your provider accounts as `omp usage` reports them (fetched at most once every 15 minutes, with its age). It needs omp installed and logged in on the host; otherwise it says `unknown` and why. To get a cost estimate add to `config.toml` (prices are yours to keep current; any currency):
 
 ```toml
 [prices."openai-codex/gpt-6-luna"]
