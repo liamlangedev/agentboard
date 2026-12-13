@@ -152,7 +152,7 @@ fn omp_checks(cfg: &Config, v: &mut Vec<Check>) {
     match &cfg.omp.model {
         None => v.push(match omp::omp_default_model(cfg) {
             Some(m) => c("omp model", "ok", &format!("no [omp] model set; omp's own default model {m} is used")),
-            None => c("omp model", "warn", "no [omp] model set and omp has no default model (`omp config get modelRoles`); choose one in the start dialog or set it in the configuration"),
+            None => c("omp model", "warn", "no [omp] model set and omp has no default model (`omp config list --scope global`, key modelRoles); choose one in the start dialog or set it in the configuration"),
         }),
         Some(m) => {
             let login = match omp::credential_plan(cfg, m) {

@@ -388,10 +388,17 @@ fn plain_value(s: &str) -> bool {
 /// an empty home and cannot see the owner's omp configuration, so the host resolves it and passes it
 /// explicitly. No credential is read: only that one setting is printed. `None` if it is not set or
 /// omp does not answer within a few seconds.
+///
+/// Only the GLOBAL layer counts (`config list --scope global`, run in a neutral directory): a plain
+/// `config get` also reads `<cwd>/.omp/config.yml`, so the same board resolved a different model
+/// depending on the directory AgentBoard happened to be started from (observed on the owner's board:
+/// `doctor` from one directory and the GUI from another disagreed). A run never gets a model from a
+/// project layer; the model is shown in the preview exactly as it is passed.
 pub fn omp_default_model(cfg: &Config) -> Option<String> {
     let bin = resolve_binary(cfg).ok()?;
     let mut child = std::process::Command::new(bin)
-        .args(["config", "get", "modelRoles", "--json"])
+        .args(["config", "list", "--scope", "global", "--json"])
+        .current_dir(std::env::temp_dir())
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .spawn().ok()?;
     let t0 = std::time::Instant::now();
@@ -405,9 +412,7 @@ pub fn omp_default_model(cfg: &Config) -> Option<String> {
     let mut out = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
     let v: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
-    // either the record itself or wrapped as {"value": {...}}
-    let roles = v.get("value").unwrap_or(&v);
-    let m = roles.get("default")?.as_str()?.trim().to_string();
+    let m = v.get("modelRoles")?.get("value")?.get("default")?.as_str()?.trim().to_string();
     if plain_value(&m) { Some(m) } else { None }
 }
 
@@ -417,7 +422,7 @@ pub fn effective_model(cfg: &Config, chosen: Option<&str>) -> AbResult<String> {
         .or_else(|| cfg.omp.model.clone().filter(|s| !s.trim().is_empty()))
         .or_else(|| omp_default_model(cfg));
     match m {
-        None => Err(AbError::Invalid("no model for omp: omp has no default model set (`omp config get modelRoles`); set [omp] model in the configuration or choose one in the start dialog".into())),
+        None => Err(AbError::Invalid("no model for omp: omp has no default model set in its global configuration (`omp config list --scope global`, key modelRoles); set [omp] model in the configuration or choose one in the start dialog".into())),
         Some(m) if plain_value(&m) => Ok(m),
         Some(m) => Err(AbError::Invalid(format!("model '{m}' contains characters that are not allowed in a model name"))),
     }
@@ -770,7 +775,9 @@ fn the_default_model_comes_from_omps_own_configuration() {
     use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let fake = d.path().join("omp");
-    std::fs::write(&fake, "#!/bin/sh\necho '{\"default\":\"openai-codex/gpt-6.1-terra:medium\"}'\n").unwrap();
+    // answers like omp: only `config list --scope global` shows the global layer; a plain `config get` would
+    // show a project layer of the current directory (here: another model)
+    std::fs::write(&fake, "#!/bin/sh\ncase \"$*\" in\n\"config list --scope global --json\") echo '{\"modelRoles\":{\"value\":{\"default\":\"openai-codex/gpt-6.1-terra:medium\"}}}';;\n*) echo '{\"value\":{\"default\":\"project/other:low\"}}';;\nesac\n").unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut cfg = Config::default();
     cfg.omp.binary = Some(fake);
