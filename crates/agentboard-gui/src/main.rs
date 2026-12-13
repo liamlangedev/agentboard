@@ -81,7 +81,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|chat:<run>|transcript:<run>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -101,6 +101,7 @@ impl App {
                     }
                     // Display only: the preview of "Open chat" and the transcript of an ended run (nothing is started).
                     s if s.starts_with("chat:") => self.acts.push(Action::OpenChat(agentboard_core::chat::ChatSource::Run(s[5..].to_string()))),
+                    s if s.starts_with("resume:") => self.acts.push(Action::PrepareResume(s[7..].to_string())),
                     s if s.starts_with("transcript:") => self.acts.push(Action::ShowTranscript(TranscriptTarget::Run(s[11..].to_string()))),
                     s if s.starts_with("task:") => self.acts.push(Action::OpenTask(s[5..].to_string())),
                     s if s.starts_with("board:") => self.acts.push(Action::OpenProject(s[6..].to_string())),
