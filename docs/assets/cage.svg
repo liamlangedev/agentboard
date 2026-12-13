@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" role="img" aria-labelledby="t d">
+  <title id="t">The bubblewrap cage of an AgentBoard run</title>
+  <desc id="d">Your machine contains the cage. Outside and hidden: home directory contents, ssh and gpg keys, ~/.config, ~/.omp, other projects, other runs, the board database, the X11 socket, /run/user, /sys. Inside, writable: the task's worktree, its own branch refs and git objects, out, artifacts and sessions. Inside, read only: /usr and selected /etc files, the pinned omp binary, the task brief, the git common dir, one login token deleted at the end. The run leaves the cage only as a structured report, commits on its own branch, and a tmux terminal you watch. Network is shared by default and configurable.</desc>
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#32302f"/></pattern>
+    <pattern id="bars" width="14" height="10" patternUnits="userSpaceOnUse"><rect x="5" width="4" height="10" fill="#b8bb26" opacity=".85"/></pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fabd2f"/></marker>
+    <marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#8ec07c"/></marker>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace; }
+      .sans { font-family: 'Noto Sans', 'Segoe UI', Ubuntu, Helvetica, Arial, sans-serif; }
+      .h { font-size: 13px; font-weight: 700; letter-spacing: 1.2px; }
+      .it { font-size: 13px; fill: #d5c4a1; }
+      .dim { font-size: 13px; fill: #7c6f64; }
+      .sub { font-size: 11px; fill: #928374; }
+      .flow { stroke-dasharray: 6 6; animation: flow 1.2s linear infinite; }
+      @keyframes flow { to { stroke-dashoffset: -12; } }
+      .breathe { animation: breathe 3s ease-in-out infinite; }
+      @keyframes breathe { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { .flow, .breathe { animation: none; } }
+    </style>
+  </defs>
+
+  <rect width="1280" height="560" rx="14" fill="#1d2021"/>
+  <rect width="1280" height="560" rx="14" fill="url(#dots)"/>
+
+  <!-- your machine -->
+  <rect x="24" y="24" width="1232" height="512" rx="10" fill="none" stroke="#504945" stroke-dasharray="5 5"/>
+  <text x="44" y="52" class="mono h" fill="#a89984">YOUR MACHINE  <tspan class="sub" font-weight="400" letter-spacing="0">same Unix user, X11, your files</tspan></text>
+
+  <!-- hidden column -->
+  <g transform="translate(48,84)">
+    <text class="mono h" fill="#fb4934" y="0">NOT VISIBLE INSIDE</text>
+    <g class="mono" transform="translate(0,26)">
+      <g><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">~/ (home contents)</text></g>
+      <g transform="translate(0,28)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">~/.ssh  ~/.gnupg</text></g>
+      <g transform="translate(0,56)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">~/.config  ~/.omp</text></g>
+      <g transform="translate(0,84)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">your other projects</text></g>
+      <g transform="translate(0,112)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">other runs</text></g>
+      <g transform="translate(0,140)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">board.sqlite3</text></g>
+      <g transform="translate(0,168)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">X11 socket  /run/user</text></g>
+      <g transform="translate(0,196)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">/sys  /dev/input  /dev/dri</text></g>
+      <g transform="translate(0,224)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">host /dev/pts  /dev/shm</text></g>
+      <g transform="translate(0,252)"><path d="M2 -9 l8 8 M10 -9 l-8 8" stroke="#fb4934" stroke-width="1.8"/><text x="20" class="dim">your environment vars</text></g>
+    </g>
+    <text class="sans sub" y="320">fail-closed: if the cage cannot be</text>
+    <text class="sans sub" y="336">verified, the run does not start</text>
+  </g>
+
+  <!-- the cage -->
+  <g transform="translate(330,76)">
+    <rect width="560" height="436" rx="6" fill="#232323" stroke="#b8bb26" stroke-width="2"/>
+    <rect x="2" y="2" width="556" height="12" fill="url(#bars)"/>
+    <rect x="2" y="422" width="556" height="12" fill="url(#bars)"/>
+    <text x="20" y="40" class="mono h" fill="#b8bb26">BUBBLEWRAP CAGE</text>
+    <text x="196" y="40" class="mono sub">--unshare-all · --clearenv · --die-with-parent</text>
+
+    <!-- agent -->
+    <g transform="translate(200,58)">
+      <rect class="breathe" x="-6" y="-6" width="172" height="58" rx="8" fill="none" stroke="#fabd2f" stroke-width="1.5"/>
+      <rect width="160" height="46" rx="5" fill="#3c3836"/>
+      <text x="14" y="21" class="mono" font-size="15" font-weight="800" fill="#fabd2f">&gt;_ omp</text>
+      <text x="14" y="37" class="mono sub">agent TUI · pinned settings</text>
+    </g>
+
+    <!-- rw -->
+    <g transform="translate(20,140)" class="mono">
+      <rect width="250" height="264" rx="4" fill="#282828"/>
+      <text x="14" y="24" class="h" fill="#8ec07c">READ + WRITE</text>
+      <g transform="translate(14,52)">
+        <text class="it">workspace</text><text y="16" class="sub">git worktree on its own branch</text>
+        <text y="46" class="it">objects/ + its own refs</text><text y="62" class="sub">so it can commit on its branch</text>
+        <text y="92" class="it">/agentboard/out</text><text y="108" class="sub">reports and lifecycle events</text>
+        <text y="138" class="it">artifacts/  sessions/</text><text y="154" class="sub">evidence, this run's session log</text>
+        <text y="184" class="it">$HOME  /tmp</text><text y="200" class="sub">empty tmpfs, private to the run</text>
+      </g>
+    </g>
+
+    <!-- ro -->
+    <g transform="translate(290,140)" class="mono">
+      <rect width="250" height="264" rx="4" fill="#282828"/>
+      <text x="14" y="24" class="h" fill="#83a598">READ ONLY</text>
+      <g transform="translate(14,52)">
+        <text class="it">/usr  selected /etc</text><text y="16" class="sub">programs, DNS, TLS</text>
+        <text y="46" class="it">/opt/omp/omp</text><text y="62" class="sub">the exact binary, sha256 shown</text>
+        <text y="92" class="it">/agentboard/in</text><text y="108" class="sub">the task brief</text>
+        <text y="138" class="it">git common dir</text><text y="154" class="sub">history, config, hooks</text>
+        <text y="184" class="it" fill="#fe8019">one login token</text><text y="200" class="sub">this run only, deleted at the end</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- leaves the cage -->
+  <g transform="translate(930,84)">
+    <text class="mono h" fill="#fabd2f" y="0">LEAVES THE CAGE ONLY AS</text>
+    <g transform="translate(0,30)">
+      <rect width="300" height="64" rx="5" fill="#282828" stroke="#3c3836"/>
+      <text x="14" y="26" class="mono it">structured final report</text>
+      <text x="14" y="46" class="sans sub">a statement, not proof → Review</text>
+    </g>
+    <g transform="translate(0,108)">
+      <rect width="300" height="64" rx="5" fill="#282828" stroke="#3c3836"/>
+      <text x="14" y="26" class="mono it">commits on its own branch</text>
+      <text x="14" y="46" class="sans sub">never merged or pushed for you</text>
+    </g>
+    <g transform="translate(0,186)">
+      <rect width="300" height="64" rx="5" fill="#282828" stroke="#3c3836"/>
+      <text x="14" y="26" class="mono it">a tmux terminal you watch</text>
+      <text x="14" y="46" class="sans sub">talk to it, steer it, stop it</text>
+    </g>
+    <g transform="translate(0,264)">
+      <rect width="300" height="64" rx="5" fill="#2a2420" stroke="#af3a03" stroke-opacity=".6"/>
+      <text x="14" y="26" class="mono it" fill="#fe8019">network (on, configurable)</text>
+      <text x="14" y="46" class="sans sub">shown in every start preview</text>
+    </g>
+    <g transform="translate(0,354)">
+      <text class="sans sub" y="0">then <tspan fill="#fabd2f" font-weight="700">you</tspan> review the diff, the evidence</text>
+      <text class="sans sub" y="16">and the open issues, and decide: done or not</text>
+    </g>
+  </g>
+
+  <!-- arrows -->
+  <path class="flow" d="M870 250 C 900 250, 900 146, 926 146" fill="none" stroke="#fabd2f" stroke-width="2" marker-end="url(#arr)"/>
+  <path class="flow" d="M870 300 C 900 300, 900 224, 926 224" fill="none" stroke="#fabd2f" stroke-width="2" marker-end="url(#arr)"/>
+  <path class="flow" d="M870 350 C 900 350, 900 302, 926 302" fill="none" stroke="#fabd2f" stroke-width="2" marker-end="url(#arr)"/>
+  <path class="flow" d="M926 380 C 900 380, 900 400, 870 400" fill="none" stroke="#8ec07c" stroke-width="2" marker-end="url(#arrg)" opacity=".8"/>
+</svg>

@@ -1,0 +1,220 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-labelledby="t d">
+  <title id="t">AgentBoard</title>
+  <desc id="d">A local Kanban board for AI agents that stays under your control. A task card moves from Ready to In progress, waits in Review for you, and only reaches Done after you approve.</desc>
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#3c3836"/>
+    </pattern>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1d2021" stop-opacity="1"/>
+      <stop offset="0.55" stop-color="#1d2021" stop-opacity="0.92"/>
+      <stop offset="1" stop-color="#1d2021" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fabd2f" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#fabd2f" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="frame"><rect x="0" y="0" width="1280" height="420" rx="14"/></clipPath>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'JetBrainsMono Nerd Font', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace; }
+      .sans { font-family: 'Noto Sans', 'Segoe UI', Ubuntu, Helvetica, Arial, sans-serif; }
+      .lane { fill: #282828; }
+      .card { fill: #3c3836; }
+      .lbl { fill: #a89984; font-size: 9px; letter-spacing: .6px; }
+      .hdr { fill: #ebdbb2; font-size: 12px; font-weight: 700; }
+      .cnt { fill: #928374; font-size: 11px; }
+      .bar { fill: #d5c4a1; opacity: .75; }
+      .bar2 { fill: #d5c4a1; opacity: .4; }
+
+      .mover { animation: move 12s cubic-bezier(.65,0,.35,1) infinite; }
+      @keyframes move {
+        0%, 12%   { transform: translate(0px, 0px); opacity: 1; }
+        20%, 44%  { transform: translate(128px, 0px); }
+        52%, 70%  { transform: translate(256px, -54px); }
+        78%, 94%  { transform: translate(384px, 0px); opacity: 1; }
+        98%       { transform: translate(384px, 0px); opacity: 0; }
+        100%      { transform: translate(0px, 0px); opacity: 0; }
+      }
+      .stripe { animation: stripe 12s steps(1) infinite; }
+      @keyframes stripe {
+        0%   { fill: #928374; }
+        17%  { fill: #fabd2f; }
+        49%  { fill: #d3869b; }
+        75%  { fill: #b8bb26; }
+        100% { fill: #928374; }
+      }
+      .s { opacity: 0; }
+      .s-ready   { animation: sReady 12s steps(1) infinite; }
+      .s-work    { animation: sWork 12s steps(1) infinite; }
+      .s-review  { animation: sReview 12s steps(1) infinite; }
+      .s-done    { animation: sDone 12s steps(1) infinite; }
+      @keyframes sReady  { 0% { opacity: 1; } 17% { opacity: 0; } 100% { opacity: 0; } }
+      @keyframes sWork   { 0% { opacity: 0; } 17% { opacity: 1; } 49% { opacity: 0; } 100% { opacity: 0; } }
+      @keyframes sReview { 0% { opacity: 0; } 49% { opacity: 1; } 75% { opacity: 0; } 100% { opacity: 0; } }
+      @keyframes sDone   { 0% { opacity: 0; } 75% { opacity: 1; } 100% { opacity: 1; } }
+      .pulse { animation: pulse 1.1s ease-in-out infinite; }
+      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+
+      .cursor { animation: cursor 12s ease-in-out infinite; opacity: 0; }
+      @keyframes cursor {
+        0%, 56%  { opacity: 0; transform: translate(60px, 70px); }
+        62%      { opacity: 1; transform: translate(0px, 0px); }
+        68%      { opacity: 1; transform: translate(0px, 0px) scale(.9); }
+        71%      { opacity: 1; transform: translate(0px, 0px); }
+        76%      { opacity: 0; transform: translate(0px, 0px); }
+        100%     { opacity: 0; transform: translate(60px, 70px); }
+      }
+      .stamp { animation: stamp 12s ease-out infinite; opacity: 0; transform-origin: 1044px 159px; transform-box: view-box; }
+      @keyframes stamp {
+        0%, 67% { opacity: 0; transform: scale(1.6); }
+        70%     { opacity: 1; transform: scale(1); }
+        76%     { opacity: 1; transform: scale(1); }
+        80%     { opacity: 0; transform: scale(1); }
+        100%    { opacity: 0; }
+      }
+      .blink { animation: blink 1s steps(1) infinite; }
+      @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .mover, .stripe, .s-ready, .s-work, .s-review, .s-done, .pulse, .cursor, .stamp, .blink { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="420" fill="#1d2021"/>
+    <rect width="1280" height="420" fill="url(#dots)"/>
+    <rect width="1280" height="160" fill="url(#glow)"/>
+    <rect width="760" height="420" fill="url(#fade)"/>
+
+    <!-- ===== left: identity ===== -->
+    <g transform="translate(72,104)">
+      <rect width="64" height="64" rx="7" fill="#fabd2f"/>
+      <text x="32" y="43" text-anchor="middle" class="mono" font-size="30" font-weight="800" fill="#1d2021">ab</text>
+      <text x="86" y="50" class="mono" font-size="56" font-weight="800" fill="#ebdbb2" letter-spacing="-1">AgentBoard</text>
+    </g>
+    <text x="74" y="222" class="sans" font-size="24" fill="#d5c4a1">A local Kanban board for AI coding agents</text>
+    <text x="74" y="256" class="sans" font-size="24" fill="#d5c4a1">that stays <tspan fill="#fabd2f" font-weight="700">under your control</tspan>.</text>
+
+    <g class="mono" font-size="13">
+      <g transform="translate(74,288)">
+        <rect width="158" height="28" rx="4" fill="#282828" stroke="#504945"/>
+        <rect x="10" y="9" width="10" height="10" rx="2" fill="none" stroke="#b8bb26" stroke-width="2"/>
+        <text x="30" y="19" fill="#ebdbb2">bubblewrap cage</text>
+      </g>
+      <g transform="translate(242,288)">
+        <rect width="190" height="28" rx="4" fill="#282828" stroke="#504945"/>
+        <circle cx="15" cy="14" r="4" fill="none" stroke="#8ec07c" stroke-width="2"/>
+        <text x="28" y="19" fill="#ebdbb2">worktree per task</text>
+      </g>
+      <g transform="translate(74,326)">
+        <rect width="168" height="28" rx="4" fill="#282828" stroke="#504945"/>
+        <text x="10" y="19" fill="#fe8019">&gt;_</text>
+        <text x="32" y="19" fill="#ebdbb2">tmux terminals</text>
+      </g>
+      <g transform="translate(74,364)">
+        <rect width="208" height="28" rx="4" fill="#282828" stroke="#504945"/>
+        <path d="M11 14 l4 4 l8 -9" fill="none" stroke="#fabd2f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="32" y="19" fill="#ebdbb2">done only when you say</text>
+      </g>
+      <g transform="translate(252,326)">
+        <rect width="150" height="28" rx="4" fill="#282828" stroke="#504945"/>
+        <ellipse cx="17" cy="11" rx="6" ry="2.5" fill="none" stroke="#83a598" stroke-width="1.8"/>
+        <path d="M11 11 v7 a6 2.5 0 0 0 12 0 v-7" fill="none" stroke="#83a598" stroke-width="1.8"/>
+        <text x="32" y="19" fill="#ebdbb2">one SQLite file</text>
+      </g>
+    </g>
+    <text x="300" y="383" class="mono" font-size="12" fill="#7c6f64">Rust · egui · no server · no cloud</text>
+
+    <!-- ===== right: the board ===== -->
+    <g transform="translate(0,0)">
+      <rect x="590" y="36" width="664" height="350" rx="8" fill="#1d2021" stroke="#3c3836"/>
+      <!-- top bar -->
+      <rect x="600" y="46" width="18" height="18" rx="3" fill="#fabd2f"/>
+      <text x="609" y="59" text-anchor="middle" class="mono" font-size="9" font-weight="800" fill="#1d2021">ab</text>
+      <text x="630" y="60" class="sans" font-size="12" fill="#928374">Projects</text>
+      <text x="692" y="60" class="sans" font-size="12" fill="#ebdbb2">Skyline weather station</text>
+      <rect x="692" y="66" width="140" height="2" fill="#fabd2f"/>
+      <text x="846" y="60" class="sans" font-size="12" fill="#928374">Agents</text>
+      <text x="898" y="60" class="sans" font-size="12" fill="#928374">Settings</text>
+      <rect x="1144" y="46" width="100" height="20" rx="2" fill="#fabd2f"/>
+      <text x="1194" y="60" text-anchor="middle" class="sans" font-size="11" font-weight="700" fill="#1d2021">+ New task</text>
+      <rect x="600" y="74" width="644" height="1" fill="#3c3836"/>
+      <!-- filters -->
+      <g class="sans" font-size="10">
+        <rect x="600" y="82" width="34" height="16" rx="2" fill="#504945"/><text x="606" y="94" fill="#ebdbb2">All 9</text>
+        <rect x="638" y="82" width="68" height="16" rx="2" fill="#3c3836"/><text x="644" y="94" fill="#fabd2f">Needs you 2</text>
+        <rect x="710" y="82" width="58" height="16" rx="2" fill="#3c3836"/><text x="716" y="94" fill="#fb4934">1 blocked</text>
+      </g>
+
+      <!-- lanes -->
+      <g class="mono">
+        <rect class="lane" x="600" y="104" width="120" height="272" rx="3"/>
+        <rect class="lane" x="728" y="104" width="120" height="272" rx="3"/>
+        <rect class="lane" x="856" y="104" width="120" height="272" rx="3"/>
+        <rect class="lane" x="984" y="104" width="120" height="272" rx="3"/>
+        <rect class="lane" x="1112" y="104" width="132" height="272" rx="3"/>
+        <text class="hdr" x="608" y="122">Ideas <tspan class="cnt">3</tspan></text>
+        <text class="hdr" x="736" y="122">Ready <tspan class="cnt">2</tspan></text>
+        <text class="hdr" x="864" y="122">In progress</text>
+        <text class="hdr" x="992" y="122">Review</text>
+        <text class="hdr" x="1120" y="122">Done <tspan class="cnt">1</tspan></text>
+      </g>
+
+      <!-- static cards -->
+      <g class="mono">
+        <!-- Ideas -->
+        <g transform="translate(606,132)"><rect class="card" width="108" height="50" rx="3"/><text class="lbl" x="8" y="14">ML</text><rect x="26" y="6" width="22" height="11" rx="2" fill="#689d6a" opacity=".7"/><text x="29" y="14" font-size="7.5" fill="#ebdbb2">new</text><rect class="bar" x="8" y="22" width="88" height="5" rx="1"/><rect class="bar2" x="8" y="31" width="60" height="5" rx="1"/></g>
+        <g transform="translate(606,188)"><rect class="card" width="108" height="50" rx="3"/><text class="lbl" x="8" y="14">CODE</text><rect class="bar" x="8" y="22" width="76" height="5" rx="1"/><rect class="bar2" x="8" y="31" width="40" height="5" rx="1"/></g>
+        <g transform="translate(606,244)"><rect class="card" width="108" height="50" rx="3"/><text class="lbl" x="8" y="14">HARDWARE</text><rect class="bar" x="8" y="22" width="92" height="5" rx="1"/><rect class="bar2" x="8" y="31" width="52" height="5" rx="1"/></g>
+        <!-- Ready -->
+        <g transform="translate(734,132)"><rect class="card" width="108" height="50" rx="3"/><text class="lbl" x="8" y="14">GENERAL</text><rect class="bar" x="8" y="22" width="84" height="5" rx="1"/><rect class="bar2" x="8" y="31" width="58" height="5" rx="1"/><text x="8" y="45" font-size="8" fill="#928374">▶ Start</text></g>
+        <!-- In progress: blocked card -->
+        <g transform="translate(862,132)"><rect class="card" width="108" height="50" rx="3"/><rect width="3" height="50" fill="#fb4934"/><text class="lbl" x="8" y="14">RESEARCH</text><rect x="58" y="5" width="44" height="12" rx="2" fill="#cc241d"/><text x="61" y="14" font-size="7.5" fill="#fbf1c7">BLOCKED</text><rect class="bar" x="8" y="22" width="90" height="5" rx="1"/><rect x="8" y="33" width="70" height="4" rx="1" fill="#fb4934" opacity=".7"/></g>
+        <!-- Done -->
+        <g transform="translate(1118,132)"><rect class="card" width="120" height="50" rx="3"/><rect width="3" height="50" fill="#b8bb26"/><text class="lbl" x="8" y="14">CODE</text><rect class="bar" x="8" y="22" width="82" height="5" rx="1"/><text x="8" y="44" font-size="8" fill="#b8bb26">report sent</text></g>
+      </g>
+
+      <!-- the moving card: Ready -> In progress -> Review -> Done -->
+      <g class="mover mono">
+        <g transform="translate(734,188)">
+          <rect class="card" width="108" height="50" rx="3" stroke="#fabd2f" stroke-opacity=".35"/>
+          <rect class="stripe" width="3" height="50" fill="#928374"/>
+          <text class="lbl" x="8" y="14">CODE</text>
+          <!-- cage lock -->
+          <g transform="translate(92,5)">
+            <path d="M2.5 5 v-1.6 a3 3 0 0 1 6 0 v1.6" fill="none" stroke="#b8bb26" stroke-width="1.4"/>
+            <rect x="1" y="5" width="9" height="7" rx="1.2" fill="#b8bb26"/>
+          </g>
+          <rect class="bar" x="8" y="22" width="86" height="5" rx="1"/>
+          <rect class="bar2" x="8" y="31" width="50" height="5" rx="1"/>
+          <text class="s s-ready" x="8" y="45" font-size="8" fill="#928374">▶ Start</text>
+          <g class="s s-work"><circle class="pulse" cx="11" cy="42" r="2.6" fill="#fabd2f"/><text x="18" y="45" font-size="8" fill="#fabd2f">omp working</text></g>
+          <text class="s s-review" x="8" y="45" font-size="8" fill="#d3869b">awaits your review</text>
+          <text class="s s-done" x="8" y="45" font-size="8" fill="#b8bb26">✓ approved by you</text>
+        </g>
+      </g>
+
+      <!-- approve stamp + cursor (over the card in Review) -->
+      <g class="stamp">
+        <rect x="996" y="147" width="96" height="24" rx="3" fill="#fabd2f" stroke="#1d2021" stroke-width="2"/>
+        <text x="1044" y="163" text-anchor="middle" class="mono" font-size="11" font-weight="800" fill="#1d2021">✓ APPROVE</text>
+      </g>
+      <g class="cursor">
+        <g transform="translate(1072,166)">
+          <path d="M0 0 L0 17 L4.5 13 L7.5 20 L10 19 L7 12 L13 12 Z" fill="#fbf1c7" stroke="#1d2021" stroke-width="1.2" stroke-linejoin="round"/>
+        </g>
+      </g>
+
+      <!-- terminal strip -->
+      <g transform="translate(862,300)" class="mono">
+        <rect width="376" height="70" rx="3" fill="#141617" stroke="#3c3836"/>
+        <text x="10" y="17" font-size="9" fill="#7c6f64">tmux -L agentboard · ab/r-k3…/t-hs06… · caged</text>
+        <text x="10" y="36" font-size="10.5" fill="#b8bb26">●</text>
+        <text x="24" y="36" font-size="10.5" fill="#d5c4a1">running tests in the worktree…</text>
+        <text x="10" y="55" font-size="10.5" fill="#fe8019">&gt;</text>
+        <rect class="blink" x="24" y="46" width="7" height="12" fill="#ebdbb2"/>
+      </g>
+    </g>
+  </g>
+  <rect x="0.5" y="0.5" width="1279" height="419" rx="14" fill="none" stroke="#3c3836"/>
+</svg>
