@@ -213,7 +213,8 @@ pub struct ChangeSummary {
     pub diffstat: String,
 }
 
-pub fn changes(worktree: &Path, base_commit: &str) -> AbResult<ChangeSummary> {
+/// Paths relative to the base, including untracked files, without computing a diffstat or history.
+pub fn changed_files(worktree: &Path, base_commit: &str) -> AbResult<Vec<String>> {
     let mut files = std::collections::BTreeSet::new();
     let mut c = git(worktree);
     c.args(["diff", "--name-only", base_commit, "--"]);
@@ -225,6 +226,11 @@ pub fn changes(worktree: &Path, base_commit: &str) -> AbResult<ChangeSummary> {
     for l in ok_stdout(c, "ls-files")?.lines() {
         files.insert(l.to_string());
     }
+    Ok(files.into_iter().filter(|s| !s.is_empty()).collect())
+}
+
+pub fn changes(worktree: &Path, base_commit: &str) -> AbResult<ChangeSummary> {
+    let files = changed_files(worktree, base_commit)?;
     let mut c = git(worktree);
     c.args(["log", "--oneline", "--no-decorate", &format!("{base_commit}..HEAD")]);
     let commits_ahead = ok_stdout(c, "log")?.lines().map(|s| s.to_string()).collect();
@@ -232,7 +238,7 @@ pub fn changes(worktree: &Path, base_commit: &str) -> AbResult<ChangeSummary> {
     c.args(["diff", "--stat", base_commit, "--"]);
     let diffstat = ok_stdout(c, "diff --stat")?;
     Ok(ChangeSummary {
-        files: files.into_iter().filter(|s| !s.is_empty()).collect(),
+        files,
         commits_ahead,
         uncommitted: status_porcelain(worktree).unwrap_or_default(),
         diffstat,

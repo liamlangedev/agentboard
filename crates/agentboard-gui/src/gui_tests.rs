@@ -52,6 +52,10 @@ impl Gui {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
+        self.painted(events);
+    }
+
+    fn painted(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.05;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.width, self.height))),
@@ -59,8 +63,16 @@ impl Gui {
             events,
             ..Default::default()
         };
-        let ctx = self.ctx.clone();
-        let _ = ctx.run(input, |ctx| self.app.update_inner(ctx));
+        self.ctx.clone().run(input, |ctx| self.app.update_inner(ctx))
+    }
+
+    fn labels(&mut self) -> Vec<(String, egui::Rect)> {
+        let out = self.painted(vec![]);
+        out.shapes.into_iter().filter_map(|s| {
+            let egui::Shape::Text(t) = s.shape else { return None };
+            let rect = t.visual_bounding_rect();
+            s.clip_rect.intersects(rect).then(|| (t.galley.text().to_owned(), rect))
+        }).collect()
     }
 
     fn settle(&mut self) {
@@ -128,6 +140,31 @@ impl Gui {
         let found = self.stable(|c| c.data(|d| d.get_temp::<egui::Rect>(id)), |c| c.data_mut(|d| d.remove::<egui::Rect>(id)));
         assert!(found.is_some(), "nothing is drawn under {id:?}");
         self.click_at(|g| g.stable(|c| c.data(|d| d.get_temp::<egui::Rect>(id)), |c| c.data_mut(|d| d.remove::<egui::Rect>(id))).unwrap_or_else(|| panic!("{id:?} disappeared")));
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        self.shortcut(key, egui::Modifiers::NONE);
+    }
+
+    fn shortcut(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
+        self.settle();
+    }
+
+    fn click_label(&mut self, label: &str) {
+        self.click_at(|g| g.labels().into_iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("missing {label}")).1);
+    }
+
+    fn double_click_label(&mut self, label: &str) {
+        let pos = self.labels().into_iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("missing {label}")).1.center();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        }
+        self.settle();
     }
 
     fn escape(&mut self) {
@@ -550,7 +587,7 @@ fn needs_you_in_the_gui_is_the_core_list_in_the_same_order_and_survives_a_restar
     assert_eq!(expected.iter().map(|i| i.priority).collect::<Vec<_>>(), [1, 3, 4, 7], "the decision the script opened is also a lowest-priority group of what agents created");
 
     g.app.open_project(&p.id);
-    g.app.attention_open = true;
+    g.click_stored(egui::Id::new(("filter", BoardFilter::Needs)));
     g.settle();
     assert_eq!(g.app.pd.as_ref().unwrap().needs_you, expected);
     let ys: Vec<f32> = expected.iter().map(|i| g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("needs_item", i.ref_id.clone())))).unwrap_or_else(|| panic!("{} is not drawn", i.ref_id)).min.y).collect();
@@ -609,7 +646,7 @@ fn unseen_agent_work_is_a_lowest_priority_group_in_needs_you_and_mark_all_seen_c
     }
     g.other.add_decision(&orchestrator(), &p.id, None, "Which one?", "", None).unwrap();
     g.app.open_project(&p.id);
-    g.app.attention_open = true;
+    g.click_stored(egui::Id::new(("filter", BoardFilter::Needs)));
     g.settle();
     let items = g.app.pd.as_ref().unwrap().needs_you.clone();
     let group = items.iter().find(|i| i.category == "agent_new").expect("the group is listed");
@@ -631,7 +668,7 @@ fn the_board_shows_what_happened_since_the_owner_last_looked_and_looking_moves_t
     g.app.open_project(&p.id);
     g.settle();
     assert!(g.app.pd.as_ref().unwrap().changes.is_empty());
-    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("feed_header"))).is_none());
+    assert!(!g.labels().iter().any(|(s, _)| s.ends_with(" changes")));
     // the owner leaves; an agent works
     g.app.apply(Action::Go(View::Projects));
     g.settle();
@@ -642,7 +679,11 @@ fn the_board_shows_what_happened_since_the_owner_last_looked_and_looking_moves_t
     g.settle();
     let kinds: Vec<String> = g.app.pd.as_ref().unwrap().changes.iter().map(|c| c.kind.clone()).collect();
     assert_eq!(kinds, ["task.created", "decision.opened"]);
-    assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("feed_header"))).is_some(), "the panel is drawn");
+    g.click_stored(egui::Id::new(("filter", BoardFilter::Changes)));
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s.contains("task.created")));
+    assert!(labels.iter().any(|(s, _)| s.contains("decision.opened")));
+    assert!(labels.iter().any(|(s, _)| s == &idea.title));
     // and the marker moved: the next visit starts from here
     g.app.apply(Action::Go(View::Projects));
     g.app.open_project(&p.id);
@@ -721,6 +762,290 @@ fn the_task_view_and_the_overview_show_tokens_from_the_session_log_and_an_estima
     g.settle();
     let o = usage_text(&g, "project_usage_text").expect("the overview shows the project's usage");
     assert!(o.contains("1 run(s) with unknown usage") && o.contains("cost 3.0000"), "{o}");
+}
+
+#[test]
+fn compact_cards_keep_titles_dependencies_and_warnings_when_filtering() {
+    let (mut g, pid, tid, _) = gui_with_one_ended_run("omp");
+    g.width = 954.0;
+    g.other.conn.execute("UPDATE runs SET caged=0", []).unwrap();
+    let a = g.task(&pid, "Prepare recording protocol");
+    let b = g.task(&pid, "Assess hardware");
+    let c = g.task(&pid, "A long selectable title that must wrap without losing the last words");
+    for dep in [&a, &b] {
+        g.other.add_dependency(&user(), &c.id, &dep.id).unwrap();
+    }
+    g.other.add_decision(&user(), &pid, Some(&c.id), "Which sampling rate?", "", None).unwrap();
+    g.other.add_decision(&user(), &pid, None, "Project decision", "", None).unwrap();
+    g.other.conn.execute("UPDATE tasks SET status_changed_at=?", [agentboard_core::util::days_ago(2)]).unwrap();
+    g.app.open_project(&pid);
+    g.settle();
+    let labels = g.labels();
+    assert!(!labels.iter().any(|(s, _)| s.contains("no agent") || s.to_lowercase().contains("no tasks") || s.ends_with(" ago")));
+    let find = |name: &str| labels.iter().find(|(s, _)| s == name).unwrap_or_else(|| panic!("missing {name}: {labels:?}")).1;
+    assert!(find("2d").width() > 0.0);
+    let title = find(&c.title);
+    assert!(title.height() > 22.0 && title.right() <= g.width);
+    let start = title.min + egui::vec2(1.0, 7.0);
+    let end = title.max - egui::vec2(1.0, 7.0);
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    g.frame(vec![egui::Event::PointerMoved(start), press(start, true)]);
+    g.frame(vec![egui::Event::PointerMoved(end)]);
+    g.frame(vec![press(end, false)]);
+    let out = g.painted(vec![egui::Event::Copy]);
+    assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == &c.title)), "{:?}", out.platform_output.commands);
+
+    let filter = |f| egui::Id::new(("filter", f));
+    g.click_stored(filter(BoardFilter::Decisions));
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s.contains("Project decision")));
+    assert!(labels.iter().any(|(s, _)| s == &c.title));
+    assert!(!labels.iter().any(|(s, _)| s == &a.title));
+    g.click_stored(filter(BoardFilter::Blocked));
+    let dep = g.labels().into_iter().find(|(s, _)| s == "↳ 2").unwrap().1;
+    g.frame(vec![egui::Event::PointerMoved(dep.center())]);
+    for _ in 0..15 { g.frame(vec![]); }
+    let tip = g.labels();
+    for task in [&a, &b] {
+        assert!(tip.iter().any(|(s, _)| s.contains(&task.title) && s.contains(&task.id)), "{tip:?}");
+    }
+    g.click_stored(filter(BoardFilter::Missing));
+    for w in [954.0, 700.0, 380.0, 1400.0] {
+        g.width = w;
+        g.settle();
+        let labels = g.labels();
+        assert!(!labels.iter().any(|(s, _)| s == &c.title));
+        let card = g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("card_rect", &tid)))).unwrap();
+        for warning in ["UNCAGED", "no report"] {
+            let rect = labels.iter().find(|(s, _)| s.contains(warning)).unwrap().1;
+            assert!(card.expand(1.0).contains_rect(rect) && rect.right() <= w, "{warning} {rect:?} in {card:?}");
+        }
+    }
+    g.click_stored(filter(BoardFilter::Missing));
+    assert!(g.labels().iter().any(|(s, _)| s == &a.title));
+}
+
+#[test]
+fn live_filter_and_agent_details_use_the_actual_log_and_worktree() {
+    let (mut g, pid, _, work) = gui_with_one_ended_run("omp");
+    let work = std::path::Path::new(&work);
+    agentboard_core::git::init_with_empty_commit(work).unwrap();
+    std::fs::write(work.join("new.txt"), "new").unwrap();
+    let log = g.other.cfg.run_dir("r-aaaaaaaaa1").join("sessions/j.jsonl");
+    std::fs::write(log, include_str!("../../agentboard-core/tests/fixtures/chats/omp-session.jsonl")).unwrap();
+    g.other.conn.execute("UPDATE runs SET status='running',worktree_path=workdir,base_commit='HEAD',started_at=created_at,ended_at=NULL", []).unwrap();
+    let other = g.task(&pid, "Not started");
+    g.width = 954.0;
+    g.app.open_project(&pid);
+    g.click_stored(egui::Id::new(("filter", BoardFilter::Live)));
+    let labels = g.labels();
+    assert!(!labels.iter().any(|(s, _)| s == &other.title));
+    let y = |part: &str| labels.iter().find(|(s, _)| s.contains(part)).unwrap().1.center().y;
+    assert!((y("working") - y("Terminal")).abs() < 3.0);
+    g.app.apply(Action::Go(View::Agents));
+    g.settle();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while g.app.agent_metrics.rows.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+        g.frame(vec![]);
+    }
+    let labels = g.labels();
+    for part in ["stand/model", "Last tool: bash", "1 changed file", "2 model calls", "duration"] {
+        assert!(labels.iter().any(|(s, _)| s.contains(part)), "missing {part}: {labels:?}");
+    }
+    assert!(!labels.iter().any(|(s, _)| s.contains("hello-from-tool")));
+    g.other.conn.execute("UPDATE runs SET status='exited',ended_at='2026-01-01T01:00:00.000Z'", []).unwrap();
+    g.settle();
+    assert!(g.labels().iter().any(|(s, _)| s.contains("duration 1:00:00")));
+}
+
+#[test]
+fn paging_selection_and_search_cross_lane_pages_without_changing_queue_positions() {
+    use egui::Key::*;
+    let mut g = Gui::new();
+    g.width = 954.0;
+    let p = g.other.create_project(&user(), "Pages", "", "").unwrap();
+    let mut ideas: Vec<_> = (1..=9).map(|i| g.task(&p.id, &format!("Recording {i:02}"))).collect();
+    g.app.open_project(&p.id);
+    g.settle();
+    let shown = |g: &mut Gui, name: &str| g.labels().iter().any(|(s, _)| s == name);
+    assert!(shown(&mut g, "Recording 09") && !shown(&mut g, "1–9 / 9"));
+    ideas.push(g.task(&p.id, "Recording 10"));
+    g.settle();
+    assert!(shown(&mut g, "1–9 / 10") && !shown(&mut g, "Recording 10"));
+    g.key(PageDown);
+    assert!(shown(&mut g, "10–10 / 10") && shown(&mut g, "#10"));
+    assert_eq!(g.app.sel_task.as_ref(), Some(&ideas[9].id));
+    g.key(ArrowUp);
+    assert!(shown(&mut g, "Recording 09"));
+    g.key(ArrowDown);
+    g.key(Space);
+    assert!(shown(&mut g, "it works"));
+    g.escape();
+    assert!(!shown(&mut g, "it works"));
+    g.key(PageUp);
+    assert!(shown(&mut g, "Recording 01"));
+    g.frame(vec![egui::Event::Text("/".into())]);
+    g.frame(vec![egui::Event::Text("RECORDING 10".into())]);
+    g.settle();
+    assert!(shown(&mut g, "#10") && !shown(&mut g, "Recording 01"));
+    g.key(F);
+    assert_eq!(g.app.board_filter, BoardFilter::All, "text input must not trigger filters");
+    g.escape();
+    assert!(shown(&mut g, "Recording 01"));
+    g.key(Slash);
+    g.frame(vec![egui::Event::Text(ideas[9].id.clone())]);
+    g.key(Enter);
+    assert_eq!(g.app.task_id.as_ref(), Some(&ideas[9].id));
+}
+
+#[test]
+fn collapsed_lanes_survive_reopening_only_their_project_and_search_reveals_matches() {
+    let mut g = Gui::new();
+    g.width = 954.0;
+    let a = g.other.create_project(&user(), "A", "", "").unwrap();
+    let b = g.other.create_project(&user(), "B", "", "").unwrap();
+    g.task(&a.id, "Hidden recording");
+    g.task(&b.id, "Other recording");
+    g.app.open_project(&a.id);
+    g.settle();
+    g.click_label("Ideas");
+    assert!(!g.labels().iter().any(|(s, _)| s == "Hidden recording"));
+    g.app.open_project(&b.id);
+    g.settle();
+    assert!(g.labels().iter().any(|(s, _)| s == "Other recording"));
+    g.ctx = egui::Context::default();
+    g.app = App::with_ctx(g.ctx.clone(), Board::open(g.other.cfg.clone()).unwrap());
+    g.app.open_project(&a.id);
+    g.settle();
+    assert!(!g.labels().iter().any(|(s, _)| s == "Hidden recording"));
+    g.key(egui::Key::Slash);
+    g.frame(vec![egui::Event::Text("recording".into())]);
+    g.settle();
+    assert!(g.labels().iter().any(|(s, _)| s == "Hidden recording"));
+    g.escape();
+    assert!(!g.labels().iter().any(|(s, _)| s == "Hidden recording"));
+    g.click_label("Ideas");
+    assert!(g.labels().iter().any(|(s, _)| s == "Hidden recording"));
+}
+
+#[test]
+fn in_progress_numbers_include_blocked_tasks_and_continue_on_the_next_page() {
+    let mut g = Gui::new();
+    g.width = 954.0;
+    let p = g.other.create_project(&user(), "Priority", "", "").unwrap();
+    for i in 1..=19 { g.task(&p.id, &format!("Task {i:02}")); }
+    g.other.conn.execute("UPDATE tasks SET status='in_progress'", []).unwrap();
+    g.other.conn.execute("UPDATE tasks SET status='blocked' WHERE title='Task 19'", []).unwrap();
+    g.app.open_project(&p.id);
+    g.settle();
+    let has = |g: &mut Gui, text: &str| g.labels().iter().any(|(s, _)| s == text);
+    assert!(has(&mut g, "#1") && has(&mut g, "Task 19"));
+    g.key(egui::Key::PageDown);
+    assert!(has(&mut g, "#10") && has(&mut g, "Task 09") && has(&mut g, "10–18 / 19"));
+    g.key(egui::Key::PageDown);
+    assert!(has(&mut g, "#19") && has(&mut g, "Task 18"));
+    g.other.conn.execute("UPDATE tasks SET status='done' WHERE title='Task 18'", []).unwrap();
+    g.settle();
+    assert!(has(&mut g, "10–18 / 18"));
+}
+
+#[test]
+fn keyboard_filters_and_terminal_target_only_the_selected_task() {
+    let (mut g, pid, tid, _) = gui_with_one_ended_run("omp");
+    let task = g.task(&pid, "Check the lab");
+    g.other.add_decision(&user(), &pid, Some(&task.id), "Which lab?", "", None).unwrap();
+    g.app.open_project(&pid);
+    g.settle();
+    g.key(egui::Key::F);
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Which lab?")));
+    assert!(!g.labels().iter().any(|(s, _)| s == "Tune the filter"));
+    g.key(egui::Key::L);
+    assert!(g.labels().iter().any(|(s, _)| s == "0 matching tasks"));
+    g.escape();
+    g.key(egui::Key::ArrowDown);
+    g.key(egui::Key::ArrowRight);
+    assert_eq!(g.app.sel_task.as_ref(), Some(&tid));
+    g.key(egui::Key::T);
+    assert!(g.app.toast.as_ref().is_some_and(|t| t.text.contains("Run ended")));
+}
+
+#[test]
+fn narrow_paging_stays_in_the_visible_lane_and_t_targets_its_live_session() {
+    let mut g = real_tmux_gui(|_, _| {});
+    let _kill = KillTmux(g.app.cfg.tmux.socket.clone());
+    g.width = 480.0;
+    let p = g.other.create_project(&user(), "Narrow", "", "").unwrap();
+    for i in 1..=10 { g.task(&p.id, &format!("Idea {i}")); }
+    let worker = g.task(&p.id, "Selected worker");
+    g.other.conn.execute("UPDATE tasks SET status='in_progress' WHERE id=?", [&worker.id]).unwrap();
+    g.other.conn.execute("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at,harness) VALUES ('r-aaaaaaaaa1',?,?,'running',1,'ab-r-aaaaaaaaa1','/tmp','test','2026-01-01T00:00:00.000Z','omp')", [&worker.id, &p.id]).unwrap();
+    assert!(std::process::Command::new("tmux").args(["-L", &g.app.cfg.tmux.socket, "new-session", "-d", "-s", "ab-r-aaaaaaaaa1", "sleep", "600"]).output().unwrap().status.success());
+    g.app.open_project(&p.id);
+    g.settle();
+    g.key(egui::Key::PageDown);
+    assert_eq!(g.app.sel_task, Some(worker.id));
+    g.key(egui::Key::T);
+    assert!(g.app.toast.as_ref().is_some_and(|t| t.text.contains("attached to ab-r-aaaaaaaaa1")));
+    g.click_label("Ideas 10");
+    g.key(egui::Key::PageDown);
+    assert!(g.labels().iter().any(|(s, _)| s == "Idea 10"));
+}
+
+#[test]
+fn list_sorts_across_pages_keeps_warnings_and_opens_the_double_clicked_task() {
+    let (mut g, pid, tid, _) = gui_with_one_ended_run("omp");
+    g.other.conn.execute("UPDATE runs SET caged=0", []).unwrap();
+    for i in (0..11).rev() { g.task(&pid, &format!("Sample {i:02}")); }
+    g.other.conn.execute("UPDATE tasks SET status_changed_at=? WHERE id=?", [agentboard_core::util::days_ago(3), tid.clone()]).unwrap();
+    g.width = 954.0;
+    g.app.open_project(&pid);
+    g.settle();
+    g.click_label("List");
+    let row = |g: &mut Gui, name: &str| g.labels().into_iter().find(|(s, _)| s == name).unwrap_or_else(|| panic!("missing {name}")).1;
+    assert!(row(&mut g, "Sample 10").top() < row(&mut g, "Sample 00").top());
+    g.click_label("Task");
+    assert!(row(&mut g, "Sample 00").top() < row(&mut g, "Sample 10").top());
+    g.click_label("Task");
+    assert!(row(&mut g, "Tune the filter").top() < row(&mut g, "Sample 10").top());
+    for col in ["Age", "Agent", "Report", "State"] {
+        g.click_label(col);
+        assert!(row(&mut g, "Tune the filter").top() > row(&mut g, "Sample 10").top());
+    }
+    g.width = 380.0;
+    g.settle();
+    for label in ["UNCAGED", "no report"] {
+        assert!(row(&mut g, label).right() <= g.width);
+    }
+    g.click_label("Tune the filter");
+    g.key(egui::Key::Space);
+    assert!(g.labels().iter().any(|(s, _)| s == &tid));
+    g.escape();
+    g.double_click_label("Tune the filter");
+    assert_eq!(g.app.task_id, Some(tid));
+    assert!(g.labels().iter().any(|(s, r)| s == "Worker #1" && r.right() <= g.width));
+}
+
+#[test]
+fn palette_search_opens_a_task_from_another_project_without_leaking_keys_to_the_board() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "First project", "", "").unwrap();
+    let q = g.other.create_project(&user(), "Second project", "", "").unwrap();
+    let selected = g.task(&p.id, "Existing selection");
+    let target = g.task(&q.id, "Distinctive sensor");
+    g.app.open_project(&p.id);
+    g.key(egui::Key::ArrowDown);
+    g.shortcut(egui::Key::K, egui::Modifiers::CTRL);
+    g.key(egui::Key::ArrowDown);
+    g.escape();
+    assert!(g.app.palette.is_none() && g.app.sel_task == Some(selected.id));
+    g.shortcut(egui::Key::K, egui::Modifiers::CTRL);
+    g.frame(vec![egui::Event::Text("SENSOR distinctive".into())]);
+    g.settle();
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Distinctive sensor")));
+    g.key(egui::Key::Enter);
+    assert_eq!(g.app.task_id, Some(target.id));
+    assert_eq!(g.app.project_id, Some(q.id));
 }
 
 /// The cards of one row of a lane are equally tall and their button rows end at the same height.
@@ -802,6 +1127,44 @@ fn gui_with_ended_runs() -> (Gui, String, String, String) {
         std::fs::write(sess.join("j.jsonl"), CHAT_LOG).unwrap();
     }
     (g, p.id, t.id, work.display().to_string())
+}
+
+#[test]
+fn double_click_opens_only_this_tasks_chats_and_joins_the_selected_live_session() {
+    let mut g = real_tmux_gui(|_, _| {});
+    let _kill = KillTmux(g.app.cfg.tmux.socket.clone());
+    let p = g.other.create_project(&user(), "P", "", "").unwrap();
+    let t = g.task(&p.id, "Check the sensor");
+    let other = g.task(&p.id, "Unrelated task");
+    g.other.conn.execute("INSERT INTO runs (id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at,harness) VALUES ('r-aaaaaaaaa1',?,?,'exited',1,'ab-r-aaaaaaaaa1','/tmp','test','2026-01-01T00:00:00.000Z','omp')", [&t.id, &p.id]).unwrap();
+    for (id, task, status, claim) in [
+        ("o-aaaaaaaaa1", &t.id, "exited", "Check the calibration"),
+        ("o-aaaaaaaaa2", &other.id, "exited", "Other task only"),
+        ("o-aaaaaaaaa3", &t.id, "requested", "Not started"),
+    ] {
+        let dir = g.other.challenge_dir(id);
+        g.other.conn.execute("INSERT INTO advisory_runs (id,project_id,task_id,kind,status,claim,tmux_session,dir,created_by,created_at) VALUES (?,?,?,'challenge',?,?,?,?,'test','2026-01-01T01:00:00.000Z')",
+            [id, &p.id, task, status, claim, &format!("ab-{id}"), dir.to_str().unwrap()]).unwrap();
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        std::fs::write(dir.join("sessions/j.jsonl"), CHAT_LOG).unwrap();
+    }
+    g.other.conn.execute("INSERT INTO advisory_runs (id,project_id,task_id,kind,status,source_run_id,tmux_session,dir,created_by,created_at) VALUES ('o-aaaaaaaaa4',?,?,'chat','running','r-aaaaaaaaa1','ab-o-aaaaaaaaa4',?,'test','2026-01-01T02:00:00.000Z')",
+        [&p.id, &t.id, &g.other.chat_dir("o-aaaaaaaaa4").display().to_string()]).unwrap();
+    assert!(std::process::Command::new("tmux").args(["-L", &g.app.cfg.tmux.socket, "new-session", "-d", "-s", "ab-o-aaaaaaaaa4", "sleep", "600"]).output().unwrap().status.success());
+    g.width = 954.0;
+    g.app.open_project(&p.id);
+    g.settle();
+    g.double_click_label("Check the sensor");
+    let labels = g.labels();
+    for label in ["Chats 2", "Worker #1", "Challenge #1", "Check the calibration"] {
+        assert!(labels.iter().any(|(s, _)| s == label), "missing {label}");
+    }
+    assert!(!labels.iter().any(|(s, _)| s == "Other task only" || s == "Not started"));
+    g.click_stored(egui::Id::new(("open_chat", "r-aaaaaaaaa1".to_string())));
+    assert!(g.app.toast.as_ref().is_some_and(|t| t.text.contains("attached to ab-o-aaaaaaaaa4")), "{:?}", g.error());
+    assert!(g.app.dialog.is_none());
+    g.click_stored(egui::Id::new(("adv_transcript", "o-aaaaaaaaa1".to_string())));
+    assert!(matches!(&g.app.dialog, Some(Dialog::Transcript { target: TranscriptTarget::Advisory(id), data, .. }) if id == "o-aaaaaaaaa1" && data.items.len() == 2));
 }
 
 #[test]

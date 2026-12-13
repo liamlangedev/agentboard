@@ -153,7 +153,6 @@ pub const I_FOLDER: &str = "\u{f07c}";
 pub const I_BAN: &str = "\u{f05e}";
 pub const I_BOLT: &str = "\u{f0e7}";
 pub const I_FLAG: &str = "\u{f024}";
-pub const I_USER: &str = "\u{f007}";
 pub const I_COPY: &str = "\u{f0c5}";
 
 /// "icon  text" label helper.
@@ -212,6 +211,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     if !defs.families.contains_key(&bold_key) {
         let m = defs.families[&FontFamily::Monospace].clone();
         defs.families.insert(bold_key, m);
+    }
+    // The usual UI and terminal fonts may both lack ↳.
+    if let Some(data) = font_file("DejaVu Sans", "Book") {
+        defs.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(data)));
+        defs.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
     }
     ctx.set_fonts(defs);
 }
@@ -300,13 +304,13 @@ pub fn panel_frame() -> egui::Frame {
 
 pub fn run_color(s: RunStatus) -> Color32 {
     match s {
-        RunStatus::Starting => BLUE(),
+        RunStatus::Starting => GREEN(),
         RunStatus::Running => GREEN(),
         RunStatus::WaitingForUser => AMBER(),
         RunStatus::Exited => GRAY(),
         RunStatus::Failed => RED(),
         RunStatus::Interrupted => RED(),
-        RunStatus::Unknown => PURPLE(),
+        RunStatus::Unknown => RED(),
     }
 }
 
@@ -325,8 +329,8 @@ pub fn run_label(s: RunStatus) -> &'static str {
 pub fn task_color(s: TaskStatus) -> Color32 {
     match s {
         TaskStatus::Backlog => MUTED(),
-        TaskStatus::Ready => BLUE(),
-        TaskStatus::InProgress => AMBER(),
+        TaskStatus::Ready => GRAY(),
+        TaskStatus::InProgress => GREEN(),
         TaskStatus::Review => PURPLE(),
         TaskStatus::Done => GREEN(),
         TaskStatus::Blocked => RED(),

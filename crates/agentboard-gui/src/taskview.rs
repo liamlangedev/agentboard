@@ -1,6 +1,6 @@
 use crate::app::*;
 use crate::theme::*;
-use crate::views::{dim_id, moves};
+use crate::views::{dim_id, moves, short_age};
 use agentboard_core::model::*;
 use agentboard_core::util::{ago, clip, one_line, sanitize_display};
 use eframe::egui::{self, RichText};
@@ -182,6 +182,7 @@ impl App {
             });
         });
         ui.add_space(2.0);
+        self.task_chats_ui(ui, &td);
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             // comfortable reading width, centered under the action row
             let full = ui.available_width();
@@ -384,6 +385,60 @@ impl App {
         self.td = Some(td);
     }
 
+    fn task_chats_ui(&mut self, ui: &mut egui::Ui, td: &crate::state::TaskData) {
+        let count = td.runs.len() + td.challenges.len();
+        if count == 0 { return; }
+        let live_chat = |id: &str| td.reopened.get(id)?.iter().rev().find(|c| c.status.is_active());
+        let height = (ui.available_height() * 0.3).clamp(48.0, 144.0);
+        panel_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("Chats {count}")).family(bold_family()).color(CREAM()));
+            egui::ScrollArea::vertical().id_salt(("task_chats", &td.task.id))
+                .max_height(height).min_scrolled_height(24.0).auto_shrink([false, true]).drag_to_scroll(false).show(ui, |ui| {
+                // Keep live terminals first, even when an older conversation was reopened.
+                for active in [true, false] {
+                    for (i, r) in td.runs.iter().enumerate().rev() {
+                        let chat = live_chat(&r.id);
+                        if active != (r.status.is_active() || chat.is_some()) { continue; }
+                        ui.push_id(&r.id, |ui| ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("Worker #{}", i + 1)).color(CREAM())).on_hover_text(&r.id);
+                            if let Some(c) = chat {
+                                Self::advisory_status(ui, c.status);
+                            } else {
+                                ui.colored_label(run_color(r.status), run_label(r.status));
+                            }
+                            if !r.caged { chip(ui, "UNCAGED", RED()); }
+                            if r.status.is_active() {
+                                if link_btn(ui, &it(I_TERM, "Terminal")).clicked() {
+                                    self.acts.push(Action::OpenTerminal(r.id.clone()));
+                                }
+                            } else {
+                                self.ended_run_buttons(ui, r);
+                            }
+                            let model = chat.and_then(|c| c.model.as_deref()).or(r.model.as_deref()).unwrap_or(r.harness.label());
+                            let time = chat.map(|c| &c.created_at).unwrap_or(&r.created_at);
+                            ui.label(dim(format!("{}  {}", short_age(time), model))).on_hover_text(time);
+                            if let Some(parent) = &r.resumed_from {
+                                ui.label(dim(format!("from {parent}")));
+                            }
+                        }));
+                    }
+                    for (i, a) in td.challenges.iter().enumerate().rev() {
+                        let session = live_chat(&a.id).unwrap_or(a);
+                        if active != session.status.is_active() { continue; }
+                        ui.push_id(&a.id, |ui| ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("Challenge #{}", i + 1)).color(CREAM())).on_hover_text(&a.id);
+                            Self::advisory_status(ui, session.status);
+                            self.advisory_buttons(ui, a);
+                            ui.label(dim(short_age(&session.created_at))).on_hover_text(&session.created_at);
+                            ui.add(egui::Label::new(dim(one_line(&a.claim))).truncate()).on_hover_text(&a.claim);
+                        }));
+                    }
+                }
+            });
+        });
+    }
+
     fn task_run_ui(&mut self, ui: &mut egui::Ui, r: &Run, td: &crate::state::TaskData) {
         panel_frame().inner_margin(egui::Margin::same(5)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -425,8 +480,7 @@ impl App {
             }
             self.permissions_ui(ui, r);
             // chats of this run: the history of going back into it
-            let chats = self.board.list_chats(&agentboard_core::chat::ChatSource::Run(r.id.clone())).unwrap_or_default();
-            for c in &chats {
+            for c in td.reopened.get(&r.id).into_iter().flatten() {
                 ui.label(dim(format!(
                     "chat reopened {} ({}){}{}",
                     &c.created_at[..19.min(c.created_at.len())],
@@ -436,14 +490,6 @@ impl App {
                 )));
             }
             ui.horizontal_wrapped(|ui| {
-                if r.status.is_active() {
-                    if ui.button("Open / reconnect terminal").clicked() {
-                        self.acts.push(Action::OpenTerminal(r.id.clone()));
-                    }
-                } else {
-                    let ended_buttons = |app: &mut Self, ui: &mut egui::Ui| app.ended_run_buttons(ui, r);
-                    ended_buttons(self, ui);
-                }
                 self.run_controls(ui, r);
             });
         });

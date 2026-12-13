@@ -110,6 +110,18 @@ pub enum Dialog {
     Help,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum BoardFilter {
+    #[default]
+    All,
+    Needs,
+    Decisions,
+    Live,
+    Missing,
+    Blocked,
+    Changes,
+}
+
 pub struct App {
     pub board: Board,
     pub cfg: Config,
@@ -135,16 +147,22 @@ pub struct App {
     pub last_reconcile: Instant,
     pub last_overlap_job: Instant,
     pub sel_task: Option<String>,
+    pub preview_task: Option<String>,
+    pub reveal_selection: bool,
+    pub navigation: crate::navigation::BoardNavigation,
+    pub list_mode: bool,
+    pub list_sort: crate::list::ListSort,
+    pub palette: Option<crate::palette::CommandPalette>,
     pub show_done: bool,
     pub load_error: Option<String>,
     pub acts: Vec<Action>,
     /// Lane shown in narrow (single-column) board mode.
     pub board_lane: TaskStatus,
-    /// Attention items expanded in short (quarter-tile) windows.
-    pub attention_open: bool,
+    pub board_filter: BoardFilter,
+    pub agent_metrics: AgentMetrics,
     /// Project sub-view: 0 = board, 1 = overview.
     pub proj_tab: u8,
-    /// Page per lane in the half-width layout (blocks of 4 cards).
+    /// Page per lane in the current board filter.
     pub lane_page: std::collections::HashMap<&'static str, usize>,
     /// Start requests ticked in the Agents view for one combined preview.
     pub batch_sel: std::collections::BTreeSet<String>,
@@ -287,11 +305,18 @@ impl App {
             last_reconcile: Instant::now() - Duration::from_secs(60),
             last_overlap_job: Instant::now() - Duration::from_secs(60),
             sel_task: None,
+            preview_task: None,
+            reveal_selection: false,
+            navigation: Default::default(),
+            list_mode: false,
+            list_sort: Default::default(),
+            palette: None,
             show_done: true,
             load_error: None,
             acts: vec![],
             board_lane: TaskStatus::InProgress,
-            attention_open: false,
+            board_filter: BoardFilter::All,
+            agent_metrics: AgentMetrics::default(),
             proj_tab: 0,
             lane_page: Default::default(),
             batch_sel: Default::default(),
@@ -393,6 +418,7 @@ impl App {
                 JobResult::Diff(run, res) => {
                     self.diffs.insert(run, res.map_err(|e| e.to_string()));
                 }
+                JobResult::Metrics(rows) => self.agent_metrics.update(rows),
             }
         }
         let dv = self.board.data_version();
@@ -423,8 +449,8 @@ impl App {
         self.project_id = Some(id.to_string());
         self.task_id = None;
         self.td = None;
+        self.reset_navigation(id);
         self.overlaps.clear();
-        self.sel_task = None;
         self.view = View::Board;
         self.last_overlap_job = Instant::now() - Duration::from_secs(60);
         self.refresh();
@@ -433,6 +459,9 @@ impl App {
     pub fn open_task(&mut self, id: &str) {
         if let Ok(t) = self.board.get_task(id) {
             if self.project_id.as_deref() != Some(&t.project_id) {
+                self.reset_navigation(&t.project_id);
+                self.overlaps.clear();
+                self.feed_after = self.board.last_looked(&t.project_id).ok().flatten().map(|(_, e)| e);
                 self.project_id = Some(t.project_id.clone());
             }
         }

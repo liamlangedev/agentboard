@@ -62,6 +62,14 @@ allow_noninteractive_start = false   # legacy, ignored: only the actor `user` st
 4. What it asks for appears as start requests (Agents view / `run requests`); tick several and start them with one click. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
 5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session and sends it only what changed since its last open (the first open sends the full state). The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
 
+## Board filters
+
+Select a counter to filter the cards. Select it again or choose **All** to clear the filter. **Needs you** includes requests, reviews and file overlaps. **Decisions** also shows open decisions without a task. **Live** includes workers waiting for input, not runs with an unknown state. **Blocked** includes unfinished dependencies (hover **↳** for details). **Changes** lists events since your previous visit, including events without a task.
+
+Use `/` to search across all pages, `F` for Needs you, `L` for live workers and `Esc` to clear. Select a task with the arrow keys, then use `Space` to preview it, `T` for its terminal or `Enter` to open it. `Ctrl+K` searches commands, projects, tasks and terminals.
+
+The board shows nine cards per lane. Use the lane arrows or `Page Up` / `Page Down` to switch pages. Ideas and Ready show queue positions; In progress numbers the current attention order. Click a lane heading to fold it for this project. Searches and filters temporarily reveal folded lanes. **List** shows all matching tasks without paging. Click a heading to change the sort order or double-click a row to open the task.
+
 ## Leftover recipe data
 
 The removed recipe feature may have left `<data>/recipes`, `<data>/recipe-runs` or `<data>/evidence` on disk. `agentboard doctor` reports these directories and their sizes. They are never automatically deleted; delete them by hand if no longer needed.
@@ -79,8 +87,11 @@ output = 6.0
 ```
 
 Token totals come from the runs' session logs (`data/runs/<id>/sessions`); deleting a run directory makes its usage unknown.
+The Agents tab shows elapsed time, last event and model. Worker rows also show token use, estimated cost when priced, and the last tool recorded in the session log (not necessarily still running). Live Git workspaces show the number of files changed since the base, including untracked files. This is not a historical count for ended runs.
 
 ## Going back into an old conversation (step 8)
+
+Double-click a card or list row to reach **Chats** at the top of the task. Each worker run and started Challenge has its own row, live sessions first. **Terminal** connects to a running agent. **Join chat** returns to an already reopened conversation; reopening the same log does not add another row. Scroll within Chats for older sessions.
 
 Sessions stay on disk: `<data>/runs/<run>/sessions` (workers), `<data>/orchestrators/<project>/sessions`, `<data>/challenges/<id>/sessions`. No process exists for an ended session, so nothing runs and nothing is kept in tmux.
 - Read it: GUI "Transcript" on an ended run (task view and Agents view) or `agentboard run transcript <run> [--full]`. No model, no cage.

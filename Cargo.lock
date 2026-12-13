@@ -57,6 +57,7 @@ name = "agentboard-gui"
 version = "0.1.0"
 dependencies = [
  "agentboard-core",
+ "chrono",
  "eframe",
  "image",
  "serde_json",

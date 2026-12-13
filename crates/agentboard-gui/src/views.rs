@@ -34,6 +34,50 @@ pub fn dim_id(ui: &mut egui::Ui, id: &str) {
     copyable(ui, mono(id));
 }
 
+pub(crate) fn dependency_chip(ui: &mut egui::Ui, c: &TaskCard, all: &[TaskCard]) {
+    chip(ui, &format!("↳ {}", c.blocked_dependencies.len()), ORANGE()).on_hover_ui(|ui| {
+        ui.label("Waiting for these tasks to finish:");
+        for id in &c.blocked_dependencies {
+            if let Some(d) = all.iter().find(|a| a.task.id == *id) {
+                ui.colored_label(task_color(d.task.status), format!("{} · {} · {}", d.task.status.label(), one_line(&d.task.title), id));
+                if !d.task.blocked_reason.is_empty() {
+                    ui.label(dim(one_line(&d.task.blocked_reason)));
+                }
+            } else {
+                ui.label(mono(id));
+            }
+        }
+    });
+}
+
+pub(crate) fn short_age(ts: &str) -> String {
+    let mut age = ago(ts);
+    if age.ends_with(" ago") {
+        age.truncate(age.len() - 4);
+    }
+    age
+}
+
+fn live_card(c: &TaskCard) -> bool {
+    c.run.as_ref().is_some_and(|r| r.status.is_active() && r.status != RunStatus::Unknown)
+}
+
+fn blocked_card(c: &TaskCard) -> bool {
+    c.task.status == TaskStatus::Blocked || !c.blocked_dependencies.is_empty()
+}
+
+fn session_time(start: Option<&str>, end: Option<&str>, active: bool) -> String {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp());
+    let stop = if active { Some(chrono::Utc::now().timestamp()) } else { end.and_then(parse) };
+    match start.and_then(parse).zip(stop) {
+        Some((a, b)) if b >= a => {
+            let secs = b - a;
+            format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+        }
+        _ => "unknown".into(),
+    }
+}
+
 impl App {
     // --------------------------------------------------------------- top bar
     pub fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -65,12 +109,14 @@ impl App {
                         self.dialog = Some(Dialog::Help);
                     }
                     let reqs: usize = self.summaries.iter().map(|s| s.n_pending_requests).sum();
-                    let live: usize = self.summaries.iter().map(|s| s.n_active_runs).sum();
+                    let unknown: usize = self.summaries.iter().map(|s| s.n_unknown_runs).sum();
+                    let live: usize = self.summaries.iter().map(|s| s.n_active_runs - s.n_unknown_runs).sum();
                     if link_btn(ui, ic(I_REFRESH)).on_hover_text("Refresh (R)").clicked() {
                         self.acts.push(Action::Refresh);
                     }
                     if reqs > 0 { chip(ui, &format!("{}{}", ic(I_PLAY), reqs), AMBER()).on_hover_text("start requests waiting for you"); }
-                    if live > 0 { chip(ui, &format!("{}{}", ic(I_AGENTS), live), GREEN()).on_hover_text("live / unclear agent runs"); }
+                    if unknown > 0 { chip(ui, &format!("{unknown} unknown"), RED()); }
+                    if live > 0 { chip(ui, &format!("{}{}", ic(I_AGENTS), live), GREEN()).on_hover_text("live agent runs"); }
                     return;
                 }
                 if link_btn(ui, ic(I_HELP)).on_hover_text("How AgentBoard works (?)").clicked() {
@@ -86,7 +132,7 @@ impl App {
                     chip(ui, &format!("{reqs} start request{} waiting", if reqs == 1 { "" } else { "s" }), AMBER());
                 }
                 if unknown > 0 {
-                    chip(ui, &format!("{unknown} unknown"), PURPLE());
+                    chip(ui, &format!("{unknown} unknown"), RED());
                 }
                 if active > 0 {
                     chip(ui, &format!("{active} agent{} live", if active == 1 { "" } else { "s" }), GREEN());
@@ -157,7 +203,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 9.0;
                             stat(ui, n.0, "tasks", TEXT());
-                            stat(ui, n.1, "live", GREEN());
+                            stat(ui, n.1 - n.6, "live", GREEN());
                             stat(ui, n.2, "review", PURPLE());
                             stat(ui, n.3, "blocked", RED());
                         });
@@ -166,7 +212,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 if n.5 > 0 { chip(ui, &format!("{} start request(s) waiting", n.5), AMBER()); }
                                 if n.4 > 0 { chip(ui, &format!("{} decision(s) open", n.4), AMBER()); }
-                                if n.6 > 0 { chip(ui, &format!("{} run(s) unknown", n.6), PURPLE()); }
+                                if n.6 > 0 { chip(ui, &format!("{} run(s) unknown", n.6), RED()); }
                             });
                         }
                     }));
@@ -198,12 +244,21 @@ impl App {
         // One slim row: tabs on the left, project menu + new task on the right.
         // Name, id, goal, repos and architecture live in the Overview tab (name also in the top bar).
         let narrow = width_class(ui.ctx()) == Width::Narrow;
-        ui.horizontal(|ui| {
-            for (i, label) in [(0u8, it(I_BOARD, "Board")), (1u8, it(I_EYE, "Overview"))] {
-                if tab(ui, &label, self.proj_tab == i).clicked() {
-                    self.proj_tab = i;
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in [(0u8, it(I_BOARD, "Board")), (2, "List".into()), (1, it(I_EYE, "Overview"))] {
+                let active = if self.proj_tab == 1 { 1 } else if self.list_mode { 2 } else { 0 };
+                if tab(ui, &label, active == i).clicked() {
+                    self.proj_tab = u8::from(i == 1);
+                    if i != 1 && self.list_mode != (i == 2) {
+                        self.list_mode = i == 2;
+                        self.preview_task = None;
+                        self.reveal_selection = self.sel_task.is_some();
+                    }
                 }
                 ui.add_space(6.0);
+            }
+            if ui.available_size_before_wrap().x < 260.0 {
+                ui.end_row();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, &it(I_PLUS, if narrow { "Task" } else { "New task" })).on_hover_text("New task (N)").clicked() {
@@ -224,7 +279,35 @@ impl App {
             self.pd = Some(pd);
             return;
         }
-        self.board_attention(ui, &pd);
+        self.board_status(ui, &pd);
+        self.search_box(ui);
+        let query = self.navigation.search.as_deref().unwrap_or_default().trim().to_lowercase();
+        let filter = self.board_filter;
+        let mut related = std::collections::HashSet::new();
+        if filter == BoardFilter::Changes {
+            related.extend(pd.changes.iter().filter_map(|e| e.task_id.as_deref()));
+        } else if filter == BoardFilter::Needs {
+            related.extend(pd.needs_you.iter().filter_map(|i| i.task_id.as_deref()));
+            for o in &self.overlaps {
+                related.extend([o.task_a.as_str(), o.task_b.as_str()]);
+            }
+        }
+        let visible = |c: &TaskCard| match filter {
+            BoardFilter::All => true,
+            BoardFilter::Needs => c.task.unseen_from().is_some() || related.contains(c.task.id.as_str()),
+            BoardFilter::Decisions => c.open_decisions > 0,
+            BoardFilter::Live => live_card(c),
+            BoardFilter::Missing => c.report_state == ReportState::Missing,
+            BoardFilter::Blocked => blocked_card(c),
+            BoardFilter::Changes => related.contains(c.task.id.as_str()),
+        };
+        let matches = |c: &TaskCard| {
+            if !visible(c) { return false; }
+            if query.is_empty() { return true; }
+            let t = &c.task;
+            t.id.contains(&query) || t.task_type.as_str().contains(&query) || t.title.to_lowercase().contains(&query)
+                || t.description.to_lowercase().contains(&query)
+        };
         let needs_you = |c: &TaskCard| -> u8 {
             match c.run.as_ref().map(|r| r.status) {
                 Some(RunStatus::WaitingForUser) => 3,
@@ -239,17 +322,46 @@ impl App {
             other => other,
         };
         let mut cols: Vec<(TaskStatus, Vec<&TaskCard>)> = vec![];
-        for lane in [TaskStatus::Backlog, TaskStatus::Ready, TaskStatus::InProgress, TaskStatus::Review, TaskStatus::Done] {
-            let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| lane_of(c.task.status) == lane).collect();
+        for lane in TaskStatus::COLUMNS {
+            let mut v: Vec<&TaskCard> = pd.cards.iter().filter(|c| lane_of(c.task.status) == lane && matches(c)).collect();
             // Ideas/Ready/Done keep the queue order; In progress/Review bubble what needs you.
             if matches!(lane, TaskStatus::InProgress | TaskStatus::Review) {
                 v.sort_by_key(|c| std::cmp::Reverse((c.task.status == TaskStatus::Blocked) as u8 + needs_you(c)));
             }
             cols.push((lane, v));
         }
+        let count: usize = cols.iter().map(|(_, cards)| cards.len()).sum();
+        if !query.is_empty() || (count == 0 && matches!(filter, BoardFilter::Live | BoardFilter::Needs)) {
+            ui.label(dim(format!("{count} matching tasks")));
+        }
+        if self.list_mode {
+            self.task_list(ui, &pd, cols.into_iter().flat_map(|(_, cards)| cards).collect());
+            self.pd = Some(pd);
+            return;
+        }
+        if self.reveal_selection {
+            if let Some(id) = &self.sel_task {
+                for (lane, cards) in &cols {
+                    if let Some(index) = cards.iter().position(|c| c.task.id == *id) {
+                        if self.folded(*lane) {
+                            self.sel_task = None;
+                            self.reveal_selection = false;
+                        } else {
+                            self.lane_page.insert(lane.as_str(), index / LANE_PAGE);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         self.handle_board_keys(&cols);
         let gap = 4.0_f32;
         if width_class(ui.ctx()) == Width::Narrow {
+            if self.filtering() && !cols.iter().any(|(s, cs)| *s == self.board_lane && !cs.is_empty()) {
+                if let Some((s, _)) = cols.iter().find(|(_, cs)| !cs.is_empty()) {
+                    self.board_lane = *s;
+                }
+            }
             if let Some(sel) = &self.sel_task {
                 if let Some((s, _)) = cols.iter().find(|(_, cs)| cs.iter().any(|c| &c.task.id == sel)) {
                     self.board_lane = *s;
@@ -265,22 +377,21 @@ impl App {
                         .stroke(egui::Stroke::new(2.0_f32, if on { task_color(*status) } else { BORDER() }))
                         .corner_radius(egui::CornerRadius::ZERO);
                     if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.sel_task = None;
+                        self.preview_task = None;
                         self.board_lane = *status;
                     }
                 }
             });
             ui.add_space(3.0);
             let lane = self.board_lane;
-            let cards: Vec<&TaskCard> = cols.iter().find(|(s, _)| *s == lane).map(|(_, c)| c.clone()).unwrap_or_default();
-            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("lane_narrow").auto_shrink([false, false]).show(ui, |ui| {
+            let cards = cols.iter().find(|(s, _)| *s == lane).map(|(_, c)| c.as_slice()).unwrap_or_default();
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt(("lane_narrow", filter)).auto_shrink([false, false]).show(ui, |ui| {
+                self.board_details(ui, &pd);
                 ui.spacing_mut().item_spacing.y = gap;
                 let (lo, hi) = self.lane_pager(ui, lane, cards.len());
-                if cards.is_empty() {
-                    ui.add_space(8.0);
-                    ui.vertical_centered(|ui| ui.label(dim(format!("No tasks in {}", lane.label()))));
-                }
                 let w = ui.available_width() - 2.0;
-                self.lane_cards(ui, &cards[lo..hi], 1, w, gap, lo);
+                self.lane_cards(ui, &cards[lo..hi], 1, w, gap, lo, &pd.cards);
             });
             self.pd = Some(pd);
             return;
@@ -292,7 +403,8 @@ impl App {
         if wide {
             // Columns side by side; the whole board scrolls as one (no per-column scrollbars).
             let col_w = ((avail - (cols.len() as f32 - 1.0) * gap - 4.0) / cols.len() as f32).clamp(min_col, 420.0);
-            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("board_all").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt(("board_all", filter)).auto_shrink([false, false]).show(ui, |ui| {
+                self.board_details(ui, &pd);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for (status, cards) in cols.iter() {
@@ -303,11 +415,8 @@ impl App {
                                 ui.set_min_height((height - 12.0).max(0.0));
                                 ui.spacing_mut().item_spacing.y = gap;
                                 let (lo, hi) = self.lane_pager(ui, *status, cards.len());
-                                if cards.is_empty() {
-                                    ui.label(dim("No tasks"));
-                                }
                                 let w = ui.available_width();
-                                self.lane_cards(ui, &cards[lo..hi], 1, w, gap, lo);
+                                self.lane_cards(ui, &cards[lo..hi], 1, w, gap, lo, &pd.cards);
                             });
                         });
                     }
@@ -316,7 +425,8 @@ impl App {
         } else {
             // Half-width tiles: lanes are stacked as rows, cards flow in a grid; one scroll for everything.
             let per_row = 3; // half width: rows of three, 9 cards (three rows) per page
-            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("board_rows").auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt(("board_rows", filter)).auto_shrink([false, false]).show(ui, |ui| {
+                self.board_details(ui, &pd);
                 let full = ui.available_width();
                 let card_w = ((full - 6.0) - (per_row as f32 - 1.0) * gap) / per_row as f32;
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -326,7 +436,6 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
                             self.lane_header(ui, *status, 0);
-                            ui.label(dim("no tasks"));
                         });
                         continue;
                     }
@@ -334,7 +443,7 @@ impl App {
                         ui.set_width(full - 6.0);
                         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                         let (lo, hi) = self.lane_pager(ui, *status, cards.len());
-                        self.lane_cards(ui, &cards[lo..hi], per_row, card_w, gap, lo);
+                        self.lane_cards(ui, &cards[lo..hi], per_row, card_w, gap, lo, &pd.cards);
                     });
                 }
             });
@@ -344,7 +453,7 @@ impl App {
 
     /// Cards in a grid of `per_row` columns, each `card_w` wide. The cards of one row all get the height
     /// of the tallest one (measured in the previous frame, see `card_ui`).
-    fn lane_cards(&mut self, ui: &mut egui::Ui, cards: &[&TaskCard], per_row: usize, card_w: f32, gap: f32, rank_base: usize) {
+    fn lane_cards(&mut self, ui: &mut egui::Ui, cards: &[&TaskCard], per_row: usize, card_w: f32, gap: f32, rank_base: usize, all: &[TaskCard]) {
         let mut idx = rank_base;
         for row in cards.chunks(per_row) {
             let target = row
@@ -355,17 +464,20 @@ impl App {
                 ui.spacing_mut().item_spacing.x = gap;
                 for c in row {
                     idx += 1;
-                    let rank = idx;
+                    // Filtering must not change the position shown in the actual queue.
+                    let rank = if self.filtering() && matches!(c.task.status, TaskStatus::Backlog | TaskStatus::Ready) {
+                        1 + all.iter().take_while(|a| a.task.id != c.task.id).filter(|a| a.task.status == c.task.status).count()
+                    } else { idx };
                     ui.vertical(|ui| {
                         ui.set_width(card_w);
-                        self.card_ui(ui, c, rank, target);
+                        self.card_ui(ui, c, rank, target, all);
                     });
                 }
             });
         }
     }
 
-    /// Lane header with the block pager (6 cards per page, arrows instead of a scroll area).
+    /// Lane header with the block pager (arrows instead of a scroll area).
     /// Returns the range of cards to show.
     fn lane_pager(&mut self, ui: &mut egui::Ui, status: TaskStatus, n: usize) -> (usize, usize) {
         let pages = n.div_ceil(LANE_PAGE).max(1);
@@ -374,7 +486,7 @@ impl App {
         let mut new_page = page;
         ui.horizontal(|ui| {
             self.lane_header(ui, status, n);
-            if pages > 1 {
+            if pages > 1 && !self.folded(status) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     no_select(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -385,7 +497,8 @@ impl App {
                         if arrow(ui, I_NEXT, ">", page + 1 < pages).clicked() {
                             new_page = page + 1;
                         }
-                        ui.label(dim(format!("{}-{} of {n}", page * LANE_PAGE + 1, ((page + 1) * LANE_PAGE).min(n))));
+                        ui.label(dim(format!("{}–{} / {n}", page * LANE_PAGE + 1, ((page + 1) * LANE_PAGE).min(n))))
+                            .on_hover_text("Page Up / Page Down · List shows all pages");
                         if arrow(ui, I_BACK, "<", page > 0).clicked() {
                             new_page = page - 1;
                         }
@@ -393,19 +506,36 @@ impl App {
                 });
             }
         });
+        if self.folded(status) { return (0, 0); }
         if new_page != page {
+            self.sel_task = None;
+            self.preview_task = None;
+            ui.ctx().request_repaint();
+        }
+        if self.lane_page.get(key).copied().unwrap_or(0) != new_page {
             self.lane_page.insert(key, new_page);
         }
-        (page * LANE_PAGE, ((page + 1) * LANE_PAGE).min(n))
+        (new_page * LANE_PAGE, ((new_page + 1) * LANE_PAGE).min(n))
     }
 
-    fn lane_header(&self, ui: &mut egui::Ui, status: TaskStatus, n: usize) {
-        no_select(ui, |ui| ui.horizontal(|ui| {
+    fn lane_header(&mut self, ui: &mut egui::Ui, status: TaskStatus, n: usize) {
+        let can_fold = n > 0 && !self.filtering();
+        let header = no_select(ui, |ui| ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            dot(ui, task_color(status));
+            if can_fold {
+                ui.colored_label(task_color(status), if self.folded(status) { "▸" } else { "▾" });
+            } else {
+                dot(ui, task_color(status));
+            }
             ui.label(RichText::new(lane_label(status)).family(bold_family()).size(13.5).color(CREAM()));
             ui.label(RichText::new(n.to_string()).color(MUTED()));
         }));
+        if can_fold {
+            let b = ui.interact(header.response.rect, ui.id().with(status), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Collapse or expand this lane · saved for this project");
+            if b.clicked() { self.toggle_lane(status); }
+        }
     }
 
     fn view_overview(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
@@ -423,8 +553,8 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    for (s, col) in [(TaskStatus::Backlog, MUTED()), (TaskStatus::Ready, BLUE()), (TaskStatus::InProgress, AMBER()), (TaskStatus::Review, PURPLE()), (TaskStatus::Blocked, RED()), (TaskStatus::Done, GREEN())] {
-                        stat(ui, pd.cards.iter().filter(|c| c.task.status == s).count(), s.label(), col);
+                    for s in [TaskStatus::Backlog, TaskStatus::Ready, TaskStatus::InProgress, TaskStatus::Review, TaskStatus::Blocked, TaskStatus::Done] {
+                        stat(ui, pd.cards.iter().filter(|c| c.task.status == s).count(), s.label(), task_color(s));
                     }
                 });
                 if pd.usage.runs > 0 {
@@ -558,70 +688,84 @@ impl App {
                 });
     }
 
-    /// "Since you last looked": the raw events after the moment the owner last opened this project, grouped by
-    /// actor and kind. Facts only; nothing here asks for anything.
-    fn board_feed(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
-        if pd.changes.is_empty() {
-            return;
-        }
-        let text = agentboard_core::visibility::render_changes(&self.board, &pd.changes);
-        let header = egui::CollapsingHeader::new(RichText::new(format!("Since you last looked: {} changes", pd.changes.len())).color(MUTED()))
-            .id_salt("feed")
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for line in text.lines() {
-                        ui.add(egui::Label::new(RichText::new(sanitize_display(line)).small().monospace()).selectable(true));
-                    }
-                });
-            });
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("feed_header"), header.header_response.rect));
-        let _ = header;
-    }
-
-    fn board_attention(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+    fn board_status(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+        use BoardFilter::*;
         if let Some(e) = &self.load_error {
             banner(ui, RED(), |ui| ui.label(format!("Could not read: {e}")));
         }
-        self.board_feed(ui, pd);
-        let n_items = pd.needs_you.len() + self.overlaps.len();
-        if n_items == 0 {
+        let decisions = pd.needs_you.iter().filter(|i| i.category == "decision").count();
+        let needs = pd.needs_you.len() + self.overlaps.len();
+        let conflicts = self.overlaps.iter().filter(|o| o.merge_check.as_ref().is_some_and(|m| m.clean == Some(false))).count();
+        let hard_block = pd.cards.iter().any(|c| c.task.status == TaskStatus::Blocked);
+        let counts = [
+            (All, pd.cards.len(), "All", GRAY(), "Show all tasks"),
+            (Needs, needs, "Needs you", if conflicts > 0 || pd.needs_you.iter().any(|i| i.category == "run_problem") { RED() } else { AMBER() }, "All requests, questions, decisions, reviews, problems, new items and file overlaps"),
+            (Decisions, decisions, if decisions == 1 { "decision" } else { "decisions" }, AMBER(), "Open decisions, including project decisions"),
+            (Live, pd.cards.iter().filter(|c| live_card(c)).count(), "live", GREEN(), "Starting, working or waiting for you"),
+            (Missing, pd.cards.iter().filter(|c| c.report_state == ReportState::Missing).count(), "No report", RED(), "Run ended without a final report"),
+            (Blocked, pd.cards.iter().filter(|c| blocked_card(c)).count(), "blocked", if hard_block { RED() } else { ORANGE() }, "Blocked or waiting on unfinished dependencies"),
+            (Changes, pd.changes.len(), if pd.changes.len() == 1 { "change" } else { "changes" }, BLUE(), "Events since you last looked and the affected tasks"),
+        ];
+        let mut next = self.board_filter;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+            for (filter, n, label, color, hint) in counts {
+                let selected = self.board_filter == filter;
+                if filter != All && n == 0 && !selected {
+                    continue;
+                }
+                if filter == Needs && needs == decisions && !selected {
+                    continue;
+                }
+                let text = if matches!(filter, All | Needs | Missing) { format!("{label} {n}") } else { format!("{n} {label}") };
+                let text = RichText::new(text).size(12.5).color(if selected { BG() } else { color });
+                let button = egui::Button::new(text).stroke(egui::Stroke::NONE).corner_radius(egui::CornerRadius::ZERO)
+                    .fill(if selected { color } else { mix(PANEL(), color, 0.10) });
+                let b = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint);
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("filter", filter)), b.rect));
+                if b.clicked() { next = if selected { All } else { filter }; }
+            }
+            if self.navigation.search.is_none() && link_btn(ui, "/ Search").on_hover_text("Search tasks on all pages (/)").clicked() {
+                self.start_search();
+            }
+            if conflicts > 0 {
+                ui.colored_label(RED(), format!("{conflicts} merge conflict(s)"));
+            }
+        });
+        if next != self.board_filter {
+            self.board_filter = next;
+            self.reset_selection();
+        }
+    }
+
+    pub(crate) fn board_details(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+        if self.board_filter == BoardFilter::Changes {
+            caption(ui, "Since you last looked");
+            let text = agentboard_core::visibility::render_changes(&self.board, &pd.changes);
+            for line in text.lines() {
+                copyable(ui, mono(sanitize_display(line)));
+            }
             return;
         }
-        {
-            let conflicts = self.overlaps.iter().filter(|o| o.merge_check.as_ref().and_then(|m| m.clean) == Some(false)).count();
-            let col = if conflicts > 0 { RED() } else { AMBER() };
-            let mut toggle = false;
-            banner(ui, col, |ui| {
-                ui.label(RichText::new(it(I_WARN, "Needs you")).color(col).strong());
-                for cat in ["start_request", "challenge_request", "question", "decision", "review", "run_problem", "message", "agent_new"] {
-                    let n = pd.needs_you.iter().filter(|i| i.category == cat).count();
-                    if n > 0 {
-                        if let Some(first) = pd.needs_you.iter().find(|i| i.category == cat) {
-                            chip(ui, &format!("{n} {}", first.category_label().to_lowercase()), AMBER());
-                        }
-                    }
-                }
-                if conflicts > 0 { chip(ui, &format!("{conflicts} merge conflict"), RED()); }
-                let ov = self.overlaps.len() - conflicts;
-                if ov > 0 { chip(ui, &format!("{ov} same-file"), ORANGE()); }
-                if link_btn(ui, if self.attention_open { "Hide" } else { "Show" }).clicked() {
-                    toggle = true;
-                }
-            });
-            if toggle {
-                self.attention_open = !self.attention_open;
-            }
-            if !self.attention_open {
-                return;
-            }
+        if !matches!(self.board_filter, BoardFilter::Needs | BoardFilter::Decisions) {
+            return;
         }
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             // the same items, order and one-line text as `agentboard needs-you` (derived from the database)
             for item in &pd.needs_you {
-                banner(ui, AMBER(), |ui| {
-                    ui.label(RichText::new(item.category_label()).color(AMBER()).strong());
+                if self.board_filter == BoardFilter::Decisions && item.category != "decision" {
+                    continue;
+                }
+                let color = match item.category.as_str() {
+                    "review" => PURPLE(),
+                    "agent_new" => BLUE(),
+                    "run_problem" => RED(),
+                    _ => AMBER(),
+                };
+                banner(ui, color, |ui| {
+                    ui.label(RichText::new(item.category_label()).color(color).strong());
                     ui.add(egui::Label::new(clip(&one_line(&item.line()[item.category_label().len() + 2..]), 150)).truncate()).on_hover_text(sanitize_display(&item.line()));
                     match item.category.as_str() {
                         "start_request" => {
@@ -667,8 +811,8 @@ impl App {
                     }
                 });
             }
-            let more = self.overlaps.len().saturating_sub(2);
-            for o in self.overlaps.iter().take(2) {
+            if self.board_filter != BoardFilter::Needs { return; }
+            for o in &self.overlaps {
                 let conflict = o.merge_check.as_ref().and_then(|m| m.clean) == Some(false);
                 let col = if conflict { RED() } else { ORANGE() };
                 let title = |id: &str| pd.cards.iter().find(|c| c.task.id == id).map(|c| clip(&one_line(&c.task.title), 28)).unwrap_or_else(|| id.to_string());
@@ -678,61 +822,9 @@ impl App {
                     ui.label(dim(if conflict { "git says these will conflict when merged" } else { "may conflict when you merge both" }));
                 });
             }
-            if more > 0 {
-                ui.label(dim(format!("+ {more} more")));
-            }
         });
     }
 
-    fn handle_board_keys(&mut self, cols: &[(TaskStatus, Vec<&TaskCard>)]) {
-        if self.ctx.wants_keyboard_input() || self.dialog.is_some() {
-            return;
-        }
-        let (left, right, up, down, enter, alt) = self.ctx.input(|i| {
-            (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.modifiers.alt)
-        });
-        let pos = |id: &Option<String>| -> Option<(usize, usize)> {
-            let id = id.as_ref()?;
-            for (ci, (_, cs)) in cols.iter().enumerate() {
-                if let Some(ri) = cs.iter().position(|c| &c.task.id == id) {
-                    return Some((ci, ri));
-                }
-            }
-            None
-        };
-        let cur = pos(&self.sel_task);
-        if alt && (left || right) {
-            if let Some((ci, ri)) = cur {
-                let c = cols[ci].1[ri];
-                let mv = moves(c.task.status);
-                let want = if right { mv.iter().find(|(_, s)| *s != TaskStatus::InProgress || c.task.status != TaskStatus::Review) } else { mv.iter().find(|(l, _)| l.starts_with("Back")) };
-                if let Some((_, to)) = want {
-                    self.card_move(&c.task.id, *to);
-                }
-            }
-            return;
-        }
-        let first = || cols.iter().enumerate().find(|(_, (_, c))| !c.is_empty()).map(|(ci, _)| (ci, 0usize));
-        let next = match (cur, left, right, up, down) {
-            (None, true, _, _, _) | (None, _, true, _, _) | (None, _, _, true, _) | (None, _, _, _, true) => first(),
-            (Some((ci, ri)), true, _, _, _) => (0..ci).rev().find(|k| !cols[*k].1.is_empty()).map(|k| (k, ri.min(cols[k].1.len() - 1))),
-            (Some((ci, ri)), _, true, _, _) => (ci + 1..cols.len()).find(|k| !cols[*k].1.is_empty()).map(|k| (k, ri.min(cols[k].1.len() - 1))),
-            (Some((ci, ri)), _, _, true, _) => Some((ci, ri.saturating_sub(1))),
-            (Some((ci, ri)), _, _, _, true) => Some((ci, (ri + 1).min(cols[ci].1.len().saturating_sub(1)))),
-            _ => None,
-        };
-        if let Some((ci, ri)) = next {
-            if let Some(c) = cols[ci].1.get(ri) {
-                self.sel_task = Some(c.task.id.clone());
-                self.lane_page.insert(cols[ci].0.as_str(), ri / LANE_PAGE);
-            }
-        }
-        if enter && cur.is_some() {
-            if let Some(id) = self.sel_task.clone() {
-                self.acts.push(Action::OpenTask(id));
-            }
-        }
-    }
 
     pub fn card_move(&mut self, id: &str, to: TaskStatus) {
         match to {
@@ -745,7 +837,7 @@ impl App {
 
     /// `row_h`: natural content height of the tallest card of this row (0 = unknown); a shorter card pads
     /// itself above its button row so that the buttons sit at the bottom and all cards of the row are equally tall.
-    fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard, rank: usize, row_h: f32) {
+    fn card_ui(&mut self, ui: &mut egui::Ui, c: &TaskCard, rank: usize, row_h: f32, all: &[TaskCard]) {
         let t = &c.task;
         let selected = self.sel_task.as_deref() == Some(&t.id);
         let idle_queue = matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready);
@@ -754,8 +846,9 @@ impl App {
         // left bar = the most important signal on the card (none for plain idle queue cards)
         let accent = match (&c.run, t.status) {
             (_, TaskStatus::Blocked) => Some(RED()),
+            (Some(r), _) if !r.caged => Some(RED()),
             (Some(r), _) if r.status.is_active() || matches!(r.status, RunStatus::Failed | RunStatus::Interrupted) => Some(run_color(r.status)),
-            _ if c.report_state == ReportState::Missing => Some(RED()),
+            _ if matches!(c.report_state, ReportState::Missing | ReportState::Rejected) => Some(RED()),
             _ if idle_queue => None,
             _ => Some(task_color(t.status)),
         };
@@ -765,17 +858,18 @@ impl App {
             ui.set_width(ui.available_width());
             let top = ui.cursor().top();
             // row 1: type + flags + age
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready) {
-                    ui.label(RichText::new(format!("#{rank}")).size(10.5).family(bold_family()).color(ACCENT())).on_hover_text("place in the queue of this lane (first = next up)");
+                if idle_queue || matches!(t.status, TaskStatus::InProgress | TaskStatus::Blocked) {
+                    let hint = if idle_queue { "Queue position in this lane (first = next up)" } else { "Position in the current In progress view, sorted by attention, not a start queue" };
+                    ui.label(RichText::new(format!("#{rank}")).size(10.5).family(bold_family()).color(GRAY())).on_hover_text(hint);
                 }
                 ui.label(mono(t.task_type.as_str().to_uppercase()).size(10.5));
                 if t.status == TaskStatus::Blocked {
                     chip(ui, "BLOCKED", RED());
                 }
                 if !c.blocked_dependencies.is_empty() {
-                    chip(ui, &it(I_LINK, &format!("waits for {}", c.blocked_dependencies.len())), AMBER());
+                    dependency_chip(ui, c, all);
                 }
                 if let Some(from) = t.unseen_from() {
                     let r = chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}: created or changed by {from} since you last opened it; opening the task clears this"));
@@ -784,42 +878,16 @@ impl App {
                     let _ = r;
                 }
                 if c.open_decisions > 0 {
-                    // same chip as "waits for"; the open question(s) show on hover
                     let tip = if c.decision_titles.is_empty() { "open decision".to_string() } else { c.decision_titles.join("\n") };
                     chip(ui, &it(I_GAVEL, "decision"), AMBER()).on_hover_text(tip);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(dim(ago(&t.status_changed_at))).on_hover_text("time of the last recorded status change");
-                });
+                let age = short_age(&t.status_changed_at);
+                let width = ui.fonts(|f| f.layout_no_wrap(age.clone(), egui::FontId::proportional(12.0), MUTED()).size().x);
+                ui.add_space((ui.available_size_before_wrap().x - width - 1.0).max(0.0));
+                ui.add(egui::Label::new(dim(age)).extend()).on_hover_text(format!("Status changed: {}", t.status_changed_at));
             });
             // title: real content, selectable; click selects the card, double-click opens it
-            ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).selectable(true));
-            // agent / run line: technical status + cage + report
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 1.0);
-                match &c.run {
-                    Some(r) => {
-                        dot(ui, run_color(r.status));
-                        ui.label(RichText::new(format!("{}: {}", r.harness.label(), run_label(r.status))).size(12.5).color(run_color(r.status)));
-                        // caged is the normal case and not shown; only an UNCAGED run is marked
-                        if !r.caged {
-                            chip(ui, &it(I_UNLOCK, "UNCAGED"), RED()).on_hover_text(format!("UNCAGED run: {} is not isolated", r.harness.label()));
-                        }
-                    }
-                    None => {
-                        ui.label(RichText::new(it(I_USER, "no agent")).size(12.5).color(MUTED()));
-                    }
-                }
-                if c.run.is_some() || c.report_state != ReportState::None {
-                    ui.label(RichText::new(match c.report_state {
-                        ReportState::FinalReceived => it(I_FILE, "report sent"),
-                        ReportState::Missing => it(I_WARN, "no report"),
-                        ReportState::Rejected => it(I_WARN, "report invalid"),
-                        ReportState::Pending => it(I_CLOCK, "no report yet"),
-                        ReportState::None => String::new(),
-                    }).size(12.0).color(report_color(c.report_state)));
-                }
-            });
+            ui.add(egui::Label::new(RichText::new(one_line(&t.title)).size(14.5).color(CREAM())).wrap().selectable(true));
             // what needs attention: one line, full text on hover and selectable
             let one = |ui: &mut egui::Ui, text: String, col: egui::Color32| {
                 ui.add(egui::Label::new(RichText::new(text.clone()).size(12.5).color(col)).truncate().selectable(true)).on_hover_text(text);
@@ -831,6 +899,9 @@ impl App {
             }
             if t.status == TaskStatus::Review && !c.issues.is_empty() {
                 one(ui, format!("{} open evidence issue(s)", c.issues.len()), AMBER());
+            }
+            if self.preview_task.as_ref() == Some(&t.id) {
+                self.task_preview(ui, c);
             }
             // Fill up to the height of the row's tallest card, so the button row sits at the card's bottom.
             let ctx = ui.ctx().clone();
@@ -844,7 +915,8 @@ impl App {
                 ui.add_space(pad);
             }
             // actions: contextual ones inline, moves in a menu
-            let row = ui.horizontal(|ui| {
+            let row = ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 // text-style buttons: no border or fill, flush with the card text
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.spacing_mut().button_padding = egui::vec2(0.0, 1.0);
@@ -854,10 +926,25 @@ impl App {
                     w.weak_bg_fill = Color32::TRANSPARENT;
                     w.bg_fill = Color32::TRANSPARENT;
                 }
+                if let Some(r) = &c.run {
+                    ui.label(RichText::new(format!("{}: {}", r.harness.label(), run_label(r.status))).size(12.5).color(run_color(r.status)));
+                    if !r.caged {
+                        chip(ui, &it(I_UNLOCK, "UNCAGED"), RED()).on_hover_text("This run is not isolated");
+                    }
+                }
+                let report = match c.report_state {
+                    ReportState::None => None,
+                    ReportState::Pending => Some("pending"),
+                    ReportState::FinalReceived => Some("report sent"),
+                    ReportState::Missing => Some("no report"),
+                    ReportState::Rejected => Some("report invalid"),
+                };
+                if let Some(text) = report {
+                    ui.label(RichText::new(text).size(12.0).color(report_color(c.report_state))).on_hover_text(c.report_state.label());
+                }
                 let active = c.run.as_ref().map(|r| r.status.is_active()).unwrap_or(false);
                 if t.status == TaskStatus::Backlog {
-                    let label = if ui.available_width() >= 290.0 { "Discuss with orchestrator" } else { "Discuss" };
-                    if link_btn(ui, &it(I_BOLT, label)).on_hover_text("Open this project's orchestrator and name this task, so it starts with it").clicked() {
+                    if link_btn(ui, &it(I_BOLT, "Discuss")).on_hover_text("Open this project's orchestrator and name this task, so it starts with it").clicked() {
                         self.acts.push(Action::OpenOrchestrator(t.project_id.clone(), Some(t.id.clone())));
                     }
                 }
@@ -865,8 +952,12 @@ impl App {
                     match c.run.as_ref().filter(|r| !r.status.is_active()) {
                         // the latest run ended: continuing it is the main action, a fresh conversation the smaller one
                         Some(r) => {
+                            // Keep the three text actions together if the status leaves too little room.
+                            if ui.available_size_before_wrap().x < 148.0 {
+                                ui.end_row();
+                            }
                             self.resume_button(ui, r, false);
-                            if link_btn(ui, &it(I_PLUS, "New run")).on_hover_text("A fresh conversation in a new workspace: preview the start and permissions, then start").clicked() {
+                            if link_btn(ui, "New run").on_hover_text("A fresh conversation in a new workspace: preview the start and permissions, then start").clicked() {
                                 self.acts.push(Action::QuickStart(t.id.clone()));
                             }
                         }
@@ -885,7 +976,8 @@ impl App {
                 let mv = moves(t.status);
                 let queued = matches!(t.status, TaskStatus::Backlog | TaskStatus::Ready);
                 if !mv.is_empty() || queued {
-                    ui.menu_button(RichText::new(it(I_NEXT, "Move")).size(12.5).color(GRAY()), |ui| {
+                    let label = if c.run.is_some() { RichText::new("Move") } else { RichText::new(it(I_NEXT, "Move")) };
+                    ui.menu_button(label.size(12.5).color(GRAY()), |ui| {
                         for (label, to) in mv {
                             if ui.button(label).clicked() {
                                 self.card_move(&t.id, to);
@@ -920,11 +1012,16 @@ impl App {
         });
         #[cfg(test)]
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("card_rect", t.id.clone())), resp.response.rect));
+        if selected && self.reveal_selection {
+            resp.response.scroll_to_me(None);
+            self.reveal_selection = false;
+        }
         // the whole card is the click target: click selects, double-click opens (buttons keep their own clicks)
-        if !resp.inner && ui.rect_contains_pointer(resp.response.rect) {
+        if self.palette.is_none() && self.dialog.is_none() && !resp.inner && ui.rect_contains_pointer(resp.response.rect) {
             if ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
                 self.acts.push(Action::OpenTask(t.id.clone()));
             } else if ui.input(|i| i.pointer.primary_clicked()) {
+                if !selected { self.preview_task = None; }
                 self.sel_task = Some(t.id.clone());
             }
         }
@@ -946,6 +1043,7 @@ impl App {
         self.usage_header(ui);
         ui.add_space(3.0);
         let runs = self.board.list_runs(None, false).unwrap_or_default();
+        self.agent_metrics.refresh(&self.cfg, &runs, self.show_done, &self.jobs, ui.ctx());
         let reqs = self.board.list_start_requests(None, true).unwrap_or_default();
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
             if reqs.len() > 1 {
@@ -1008,25 +1106,16 @@ impl App {
                     card_frame().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            chip(ui, a.kind.as_str(), PURPLE());
-                            let col = if a.status.is_active() { GREEN() } else { MUTED() };
-                            ui.label(RichText::new(a.status.as_str().replace('_', " ")).color(col));
+                            chip(ui, a.kind.as_str(), GRAY());
+                            Self::advisory_status(ui, a.status);
                             ui.label(RichText::new(one_line(&proj)).color(CREAM()));
                             copyable(ui, mono(&a.id));
-                            ui.label(dim(format!("started {}  |  last activity {}", a.started_at.as_deref().map(ago).unwrap_or_else(|| "-".into()), a.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()))));
-                            if a.status.is_active() && primary(ui, &it(I_TERM, "Terminal")).clicked() {
-                                self.acts.push(Action::OpenAdvisoryTerminal(a.id.clone()));
-                            }
+                            ui.label(dim(a.model.as_deref().unwrap_or("default model")));
+                            let active = a.status.is_active() && a.status != AdvisoryStatus::Unknown;
+                            let duration = session_time(a.started_at.as_deref(), a.ended_at.as_deref(), active);
+                            ui.label(dim(format!("duration {duration}  |  last event {}", a.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()))));
+                            self.advisory_buttons(ui, a);
                             if !a.status.is_active() {
-                                if a.kind == AdvisoryKind::Challenge {
-                                    self.chat_button(ui, agentboard_core::chat::ChatSource::Challenge(a.id.clone()));
-                                }
-                                let tr = link_btn(ui, "Transcript").on_hover_text("The conversation of this session, read from disk (no model, no cage)");
-                                #[cfg(test)]
-                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("adv_transcript", a.id.clone())), tr.rect));
-                                if tr.clicked() {
-                                    self.acts.push(Action::ShowTranscript(TranscriptTarget::Advisory(a.id.clone())));
-                                }
                                 if leftover.contains(&a.tmux_session) {
                                     let cl = link_btn(ui, &it(I_CROSS, "Close")).on_hover_text("This ended session left a tmux window behind: remove it (the conversation stays on disk)");
                                     #[cfg(test)]
@@ -1098,77 +1187,82 @@ impl App {
     }
 
     fn run_row(&mut self, ui: &mut egui::Ui, r: &Run) {
-        let narrow = width_class(ui.ctx()) == Width::Narrow;
+        let live = r.status.is_active();
         let task = self.board.get_task(&r.task_id).ok();
         let proj = self.board.get_project(&r.project_id).map(|p| p.name).unwrap_or_default();
         let resp = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(task.as_ref().map(|t| one_line(&t.title)).unwrap_or_default()).size(15.0).color(CREAM()));
-                        ui.label(dim(format!("in {}", clip(&one_line(&proj), 30))));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        dot(ui, run_color(r.status));
-                        ui.label(RichText::new(run_label(r.status)).color(run_color(r.status)));
-                        ui.label(dim("|"));
-                        if r.caged {
-                            ui.label(RichText::new(it(I_LOCK, "caged")).color(GRAY()).size(12.5));
-                        } else {
-                            ui.label(RichText::new(it(I_UNLOCK, "UNCAGED")).color(RED()).size(12.5));
-                        }
-                        if r.permissions["network"] == serde_json::json!(true) {
-                            ui.label(RichText::new(it(I_NET, "network")).color(GRAY()).size(12.5));
-                        }
-                        ui.label(dim("|"));
-                        copyable(ui, mono(&r.id));
-                        ui.label(dim(r.model.clone().unwrap_or_else(|| "default model".into())));
-                    });
-                    ui.label(dim(format!(
-                        "started {}  |  last activity {}{}",
-                        r.started_at.as_deref().map(ago).unwrap_or_else(|| "-".into()),
-                        r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()),
-                        r.exit_code.map(|c| format!("  |  exit code {c}")).unwrap_or_default(),
-                    )));
-                    if !r.status_note.is_empty() {
-                        ui.label(RichText::new(clip(&one_line(&legacy_note(&r.status_note)), 150)).size(12.5).color(if r.status.is_active() { GRAY() } else { MUTED() }));
+            ui.horizontal_wrapped(|ui| {
+                dot(ui, run_color(r.status));
+                ui.label(RichText::new(run_label(r.status)).color(run_color(r.status)));
+                if live {
+                    if primary(ui, &it(I_TERM, "Terminal")).on_hover_text("Focus the open window or open a new one attached to the run").clicked() {
+                        self.acts.push(Action::OpenTerminal(r.id.clone()));
                     }
-                });
-                if narrow {
-                    return;
+                } else {
+                    self.ended_run_buttons(ui, r);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if r.status.is_active() {
-                        if primary(ui, &it(I_TERM, "Terminal")).on_hover_text("Focus the open window or open a new one attached to the run").clicked() {
-                            self.acts.push(Action::OpenTerminal(r.id.clone()));
-                        }
-                    } else {
-                        self.ended_run_buttons(ui, r);
-                    }
-                    if ghost(ui, "Task").clicked() {
-                        self.acts.push(Action::OpenTask(r.task_id.clone()));
-                    }
-                    ui.menu_button(RichText::new("...").color(GRAY()), |ui| {
-                        self.run_controls(ui, r);
-                    });
-                });
+                if ghost(ui, "Task").clicked() {
+                    self.acts.push(Action::OpenTask(r.task_id.clone()));
+                }
+                ui.menu_button(RichText::new("...").color(GRAY()), |ui| self.run_controls(ui, r));
+                ui.label(dim(one_line(&proj)));
+                copyable(ui, mono(&r.id));
             });
-            if narrow {
+            copyable(ui, RichText::new(task.as_ref().map(|t| one_line(&t.title)).unwrap_or_else(|| r.task_id.clone())).size(15.0).color(CREAM()));
+            ui.horizontal_wrapped(|ui| {
+                if r.caged {
+                    ui.label(RichText::new(it(I_LOCK, "caged")).color(GRAY()).size(12.5));
+                } else {
+                    chip(ui, &it(I_UNLOCK, "UNCAGED"), RED());
+                }
+                if r.permissions["network"] == true {
+                    ui.label(RichText::new(it(I_NET, "network")).color(GRAY()).size(12.5));
+                }
+                copyable(ui, mono(r.model.as_deref().unwrap_or("default model")));
+                let duration = session_time(r.started_at.as_deref(), r.ended_at.as_deref(), live && r.status != RunStatus::Unknown);
+                ui.label(dim(it(I_CLOCK, &format!("duration {duration}")))).on_hover_text(format!("Started: {}\nEnded: {}", r.started_at.as_deref().unwrap_or("unknown"), r.ended_at.as_deref().unwrap_or("—")));
+                ui.label(dim(format!("last event {}", r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none".into()))));
+                if let Some(code) = r.exit_code {
+                    ui.colored_label(if code == 0 { MUTED() } else { RED() }, format!("exit {code}"));
+                }
+            });
+            if let Some(metrics) = self.agent_metrics.rows.get(&r.id) {
+                let u = &metrics.usage;
                 ui.horizontal_wrapped(|ui| {
-                    if r.status.is_active() {
-                        if primary(ui, &it(I_TERM, "Terminal")).clicked() {
-                            self.acts.push(Action::OpenTerminal(r.id.clone()));
+                    let text = match &u.unknown {
+                        Some(reason) => format!("tokens unknown ({reason})"),
+                        None => format!("Session tokens: {}", agentboard_core::usage::tokens_text(&u.total)),
+                    };
+                    ui.label(dim(text)).on_hover_ui(|ui| {
+                        ui.label(agentboard_core::usage::run_usage_text(u));
+                        for (model, tokens) in &u.by_model {
+                            ui.label(format!("{model}: {}", agentboard_core::usage::tokens_text(tokens)));
                         }
-                    } else {
-                        self.ended_run_buttons(ui, r);
+                    });
+                    if u.unreadable_lines > 0 {
+                        ui.label(dim(format!("{} unreadable lines excluded", u.unreadable_lines)));
                     }
-                    if ghost(ui, "Task").clicked() {
-                        self.acts.push(Action::OpenTask(r.task_id.clone()));
+                    if let Some(cost) = &u.cost {
+                        let partial = if cost.unpriced_models.is_empty() { "" } else { " (partial)" };
+                        ui.label(dim(format!("est. cost {:.4}{partial}", cost.amount))).on_hover_text(agentboard_core::usage::cost_text(cost));
                     }
-                    ui.menu_button(RichText::new("...").color(GRAY()), |ui| self.run_controls(ui, r));
+                    if live {
+                        match &metrics.files {
+                            Some(Ok(n)) => { ui.label(dim(format!("{n} changed file{}", if *n == 1 { "" } else { "s" }))).on_hover_text("Current worktree vs. base, including untracked files"); }
+                            Some(Err(e)) => { ui.label(dim("changed files unknown")).on_hover_text(e); }
+                            None => {}
+                        }
+                    }
                 });
+                if let Some((at, tool)) = &u.last_tool {
+                    ui.label(dim(format!("Last tool: {} · {}", sanitize_display(tool), ago(&at.to_rfc3339()))));
+                }
+            } else {
+                ui.label(dim("Reading session log…"));
+            }
+            if !r.status_note.is_empty() {
+                copyable(ui, dim(one_line(&legacy_note(&r.status_note))));
             }
             self.permissions_ui(ui, r);
         });
@@ -1189,7 +1283,7 @@ impl App {
                 let b = if big {
                     primary(ui, &it(I_PLAY, "Resume")).on_hover_text(tip)
                 } else {
-                    ui.add(egui::Button::new(RichText::new(it(I_PLAY, "Resume")).size(12.5).strong().color(ACCENT())).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small())
+                    ui.add(egui::Button::new(RichText::new("Resume").size(12.5).strong().color(ACCENT())).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small())
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(tip)
                 };
@@ -1200,12 +1294,41 @@ impl App {
                 }
             }
             Ok(ResumeAvailability::Disabled(why)) => {
-                let b = ui.add_enabled(false, egui::Button::new(RichText::new(it(I_PLAY, "Resume")).size(if big { 14.0 } else { 12.5 })).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small()).on_disabled_hover_text(format!("Cannot resume: {why}"));
+                let text = if big { RichText::new(it(I_PLAY, "Resume")).size(14.0) } else { RichText::new("Resume").size(12.5) };
+                let b = ui.add_enabled(false, egui::Button::new(text).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small()).on_disabled_hover_text(format!("Cannot resume: {why}"));
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("resume_disabled", key.clone())), b.rect));
                 let _ = b;
             }
             Err(_) => {}
+        }
+    }
+
+    pub(super) fn advisory_status(ui: &mut egui::Ui, status: AdvisoryStatus) {
+        let col = match status {
+            AdvisoryStatus::Starting | AdvisoryStatus::Running => GREEN(),
+            AdvisoryStatus::WaitingForUser => AMBER(),
+            AdvisoryStatus::Failed | AdvisoryStatus::Interrupted | AdvisoryStatus::Unknown => RED(),
+            _ => MUTED(),
+        };
+        ui.label(RichText::new(status.as_str().replace('_', " ")).color(col));
+    }
+
+    pub(super) fn advisory_buttons(&mut self, ui: &mut egui::Ui, a: &AdvisoryRun) {
+        if a.status.is_active() {
+            if primary(ui, &it(I_TERM, "Terminal")).clicked() {
+                self.acts.push(Action::OpenAdvisoryTerminal(a.id.clone()));
+            }
+        } else {
+            if a.kind == AdvisoryKind::Challenge {
+                self.chat_button(ui, agentboard_core::chat::ChatSource::Challenge(a.id.clone()));
+            }
+            let tr = link_btn(ui, "Transcript").on_hover_text("The conversation of this session, read from disk (no model, no cage)");
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("adv_transcript", a.id.clone())), tr.rect));
+            if tr.clicked() {
+                self.acts.push(Action::ShowTranscript(TranscriptTarget::Advisory(a.id.clone())));
+            }
         }
     }
 
@@ -1218,7 +1341,12 @@ impl App {
         match av {
             Ok(ChatAvailability::Open) | Ok(ChatAvailability::Live(_)) => {
                 let live = matches!(av, Ok(ChatAvailability::Live(_)));
-                let b = link_btn(ui, &it(I_BOLT, if live { "Chat (open)" } else { "Open chat" })).on_hover_text("Continue the old conversation in a new cage. Nothing is sent when it opens; it waits for you");
+                let (label, tip) = if live {
+                    ("Join chat", "Focus or reconnect to the already open chat")
+                } else {
+                    ("Open chat", "Continue the old conversation in a new cage. Nothing is sent when it opens; it waits for you")
+                };
+                let b = link_btn(ui, &it(I_BOLT, label)).on_hover_text(tip);
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("open_chat", key.clone())), b.rect));
                 if b.clicked() {

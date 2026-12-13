@@ -628,21 +628,31 @@ impl App {
                         ui.label("A task board for working with AI coding agents (omp) without losing control. You create tasks, the agent works on them in a terminal window you can watch and talk to, and nothing counts as done until you say so.");
                         h(ui, "The lanes");
                         ui.label("Ideas: rough thoughts, not defined well enough to start yet.\nReady: well defined (what to do + how to check it) and can be started. The board refuses Ready without those two; the orchestrator can help you define an idea (\"Discuss with orchestrator\"), or you fill it in via Edit.\nIn progress: an agent (omp), or you, is working on it. A red BLOCKED flag means it waits for something.\nReview: the agent says it is finished; you check it.\nDone: only after YOU approve. Done does not mean merged.\nA lane with more than 9 cards shows 9 at a time: use the arrows in its header.");
+                        ui.label("Click a counter to filter the board, then click it again or choose All to reset. Changes lists events since your last visit. Decisions includes project decisions. Blocked also includes tasks waiting on dependencies: hover ↳ for titles and states.");
                         h(ui, "What the labels on a card mean");
                         ui.label("Agent working = omp is busy right now.\nAgent idle = it answered and waits for your next message in its terminal.\nAgent exited = its program ended normally (this does not mean the task is finished).\nAgent interrupted / failed = it stopped unexpectedly; the work stays in the branch.\nreport sent = the agent sent its final report (a claim, not proof).\nno report = the agent stopped before reporting: check manually.\ncaged = the agent runs isolated; red UNCAGED = no isolation at all.");
                         h(ui, "Orchestrator, messages, Challenge");
                         ui.label("Each project has one orchestrator: an omp session you talk to in a terminal (button \"Orchestrator\" on the board). It continues where it stopped and gets the current board state when it first opens and only what changed when it opens again. It creates ideas (it cannot mark a task ready), orders tasks, opens decisions, asks for worker starts and messages running workers; it cannot decide, start, approve or register folders, that stays with you. What agents created or changed shows the chip \"new\" (hover: who) until you open it. Several start requests can be ticked in the Agents view and started with one click. A message to a worker is shown on its run: queued, delivered or delivery unknown. \"Challenge a claim\" starts a fresh read-only session that sees only one claim and its evidence; its answer is stored as a draft note, never as a verdict.");
                         h(ui, "Same file / merge conflict");
                         ui.label("Each run works on its own copy of the repo. If two tasks edit the same file, AgentBoard warns you, because merging both may conflict. It never merges for you.");
+                        h(ui, "Task chats");
+                        ui.label("Double-click a card or list row to see its Chats. Terminal connects to a live agent. Join chat returns to an already reopened conversation. Open chat previews a restart; Transcript only reads the log.");
                         h(ui, "Closing the window");
                         ui.label("Closing the terminal window of an idle agent (waiting for your message) ends it, and nothing stays behind: an ended session leaves no tmux window. To carry on where you stopped (you quit omp, closed the window, or the run ended), use Resume on the task card or in the task view: it starts a NEW run of the same task that continues the same conversation in the same workspace, loads the task brief and the report tool, and sends nothing (the agent waits for you), so its reports keep arriving on the task; New run starts a fresh conversation in a new workspace instead. To only talk about a finished run, use Open chat on the run (omp continues the old session in a new cage, nothing is sent when it opens, nothing is reported), or Transcript to read it without any model. Escape in omp stops the current turn: the card then says idle (omp waits for you). \"Discuss with orchestrator\" on an already open orchestrator sends it a message (shown as queued, delivered or delivery unknown). An agent that is working keeps running in the background, and ends once it is idle and no window is open. Reopen a window with Terminal on the card or under Agents; \"...\" > Stop run ends a run by hand.");
                         h(ui, "Keyboard");
-                        for (k, v) in [("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"), ("Arrows + Enter", "select / open a card"), ("Esc", "close dialog / back")] {
+                        for (k, v) in [
+                            ("Ctrl+K", "commands, projects, tasks and terminals"),
+                            ("1 2 3 4", "Projects / Board / Agents / Settings"), ("R", "refresh"), ("N", "new project or task"),
+                            ("/", "search tasks across all pages"), ("F / L", "toggle Needs you / live agents"),
+                            ("Arrows + Enter", "select / open a task"), ("Page Up / Down", "previous / next nine tasks"),
+                            ("Space / T", "preview / focus terminal"), ("Esc", "close search, preview, filter or dialog / back"),
+                        ] {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(k).strong().monospace());
                                 ui.label(v);
                             });
                         }
+                        ui.label("Click a lane heading to fold it for this project. Filters and searches temporarily show matches in folded lanes. List shows all matching tasks; click a heading to sort, double-click a row to open it. Numbers in Ideas and Ready are queue positions; In progress is ranked by attention.");
                         ui.add_space(4.0);
                         if primary(ui, "Got it").clicked() {
                             outcome = Outcome::Cancel;

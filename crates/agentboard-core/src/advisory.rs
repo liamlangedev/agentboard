@@ -198,6 +198,16 @@ impl Board {
         Ok(v)
     }
 
+    /// Started Challenges and chat reopenings belonging to this task, oldest first.
+    pub fn task_sessions(&self, task_id: &str) -> AbResult<Vec<AdvisoryRun>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM advisory_runs WHERE task_id=? AND kind IN ('challenge','chat')
+             AND status NOT IN ('requested','rejected') ORDER BY created_at, id",
+        )?;
+        let rows = st.query_map([task_id], row_advisory)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// The live orchestrator session of a project, if any.
     pub fn live_orchestrator(&self, project_id: &str) -> AbResult<Option<AdvisoryRun>> {
         let sql = format!("SELECT * FROM advisory_runs WHERE project_id=? AND kind='orchestrator' AND status IN {}", AdvisoryStatus::ACTIVE_SQL);

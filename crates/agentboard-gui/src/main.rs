@@ -5,6 +5,9 @@ mod app;
 mod dialogs;
 #[cfg(test)]
 mod gui_tests;
+mod list;
+mod navigation;
+mod palette;
 mod state;
 mod taskview;
 mod theme;
@@ -71,6 +74,7 @@ impl App {
         });
 
         self.show_dialog(ctx);
+        self.show_palette(ctx);
 
         let acts = std::mem::take(&mut self.acts);
         for a in acts {
@@ -81,7 +85,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|overview:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -92,6 +96,11 @@ impl App {
                     "agents" => self.acts.push(Action::Go(View::Agents)),
                     "settings" => self.acts.push(Action::Go(View::Settings)),
                     "projects" => {}
+                    "palette" => self.open_palette(),
+                    s if s.starts_with("list:") => {
+                        self.list_mode = true;
+                        self.acts.push(Action::OpenProject(s[5..].to_string()));
+                    }
                     // Display only: these open a dialog for a screenshot. Nothing can be started from here.
                     s if s.starts_with("start:") => self.acts.push(Action::PrepareStart { task_id: s[6..].to_string(), request: None }),
                     s if s.starts_with("approve:") => {
@@ -135,7 +144,17 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() || self.dialog.is_some() {
+        if self.dialog.is_some() || self.palette.is_some() || ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K)) {
+            self.open_palette();
+            return;
+        }
+        if self.view == View::Board && self.proj_tab == 0 {
+            self.board_shortcuts(ctx);
+        }
+        if ctx.wants_keyboard_input() {
             return;
         }
         let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.any());

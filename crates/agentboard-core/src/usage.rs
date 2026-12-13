@@ -243,6 +243,9 @@ pub struct RunUsage {
     pub unreadable_lines: usize,
     /// Cost estimate from configured prices; None when no price is configured for any model used.
     pub cost: Option<CostEstimate>,
+    /// Latest recorded tool start, not a claim that the tool is still running. Never retain arguments.
+    #[serde(skip)]
+    pub last_tool: Option<(chrono::DateTime<chrono::FixedOffset>, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -290,6 +293,16 @@ pub fn read_journals(sessions_dir: &Path) -> RunUsage {
                 u.unreadable_lines += 1;
                 continue;
             };
+            if j.get("customType").and_then(Value::as_str) == Some("tool_execution_start") {
+                let at = j.get("timestamp").and_then(Value::as_str).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                let name = j.pointer("/data/toolName").and_then(Value::as_str);
+                if let (Some(at), Some(name)) = (at, name) {
+                    if u.last_tool.as_ref().is_none_or(|(prev, _)| at >= *prev) {
+                        u.last_tool = Some((at, crate::util::clip(&crate::util::one_line(name), 48)));
+                    }
+                }
+                continue;
+            }
             let Some(m) = j.get("message").filter(|m| m.is_object()) else { continue };
             if m.get("role").and_then(|r| r.as_str()) != Some("assistant") {
                 continue;

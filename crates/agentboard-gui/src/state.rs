@@ -4,6 +4,8 @@ use agentboard_core::model::*;
 use agentboard_core::overview::{self, TaskCard};
 use agentboard_core::review::{self, Overlap, ReviewInfo};
 use agentboard_core::{AbResult, Board, Config};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub struct ProjectSummary {
@@ -37,6 +39,9 @@ pub struct ProjectData {
 pub struct TaskData {
     pub task: Task,
     pub runs: Vec<Run>,
+    pub challenges: Vec<AdvisoryRun>,
+    /// Each reopening continues the source log, not a separate conversation.
+    pub reopened: HashMap<String, Vec<AdvisoryRun>>,
     pub reports: Vec<Report>,
     pub issues: Vec<String>,
     pub report_state: overview::ReportState,
@@ -97,7 +102,18 @@ pub fn load_task(b: &Board, id: &str) -> AbResult<TaskData> {
     for r in &runs {
         messages.extend(b.list_run_messages(&r.id)?);
     }
+    let mut challenges = Vec::new();
+    let mut reopened = HashMap::<String, Vec<AdvisoryRun>>::new();
+    for session in b.task_sessions(id)? {
+        if session.kind == AdvisoryKind::Challenge {
+            challenges.push(session);
+        } else if let Some(source) = session.source_run_id.as_ref().or(session.source_advisory_id.as_ref()) {
+            reopened.entry(source.clone()).or_default().push(session);
+        }
+    }
     Ok(TaskData {
+        challenges,
+        reopened,
         messages,
         notes: b.list_task_notes(id)?,
         report_state: overview::report_state(b, &task, &runs)?,
@@ -115,6 +131,70 @@ pub enum JobResult {
     Overlaps(String, AbResult<Vec<Overlap>>),
     Review(String, AbResult<ReviewInfo>),
     Diff(String, AbResult<(String, bool)>),
+    Metrics(Vec<(String, RunMetrics)>),
+}
+
+pub struct RunMetrics {
+    pub usage: agentboard_core::usage::RunUsage,
+    pub files: Option<Result<usize, String>>,
+    live: bool,
+}
+
+#[derive(Default)]
+pub struct AgentMetrics {
+    pub rows: HashMap<String, RunMetrics>,
+    loading: bool,
+    refreshed: Option<Instant>,
+}
+
+impl AgentMetrics {
+    pub fn update(&mut self, rows: Vec<(String, RunMetrics)>) {
+        self.rows.extend(rows);
+        self.loading = false;
+        self.refreshed = Some(Instant::now());
+    }
+
+    /// Read logs and worktrees off the paint path. Refresh once more when a live run ends.
+    pub fn refresh(&mut self, cfg: &Config, runs: &[Run], show_done: bool, jobs: &Jobs, ctx: &eframe::egui::Context) {
+        const INTERVAL: Duration = Duration::from_secs(5);
+        if self.loading {
+            return;
+        }
+        let due = self.refreshed.is_none_or(|t| t.elapsed() >= INTERVAL);
+        let mut pending = Vec::new();
+        for r in runs {
+            let live = r.status.is_active();
+            if !live && !show_done {
+                continue;
+            }
+            if live {
+                ctx.request_repaint_after(INTERVAL);
+            }
+            if self.rows.get(&r.id).is_some_and(|row| row.live == live && !(live && due)) {
+                continue;
+            }
+            // A resumed run can reuse the workspace. Its current diff is not a historical snapshot.
+            let git = if live { r.worktree_path.clone().zip(r.base_commit.clone()) } else { None };
+            pending.push((r.id.clone(), live, git));
+        }
+        if pending.is_empty() {
+            return;
+        }
+        self.loading = true;
+        let (cfg, tx, ctx) = (cfg.clone(), jobs.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let rows = pending.into_iter().map(|(id, live, git)| {
+                let usage = agentboard_core::usage::run_usage(&cfg, &id);
+                let files = git.map(|(path, base)| {
+                    agentboard_core::git::changed_files(std::path::Path::new(&path), &base)
+                        .map(|files| files.len()).map_err(|e| e.to_string())
+                });
+                (id, RunMetrics { usage, files, live })
+            }).collect();
+            let _ = tx.send(JobResult::Metrics(rows));
+            ctx.request_repaint();
+        });
+    }
 }
 
 /// Runs slow git work off the UI thread. Each job opens its own database connection.
