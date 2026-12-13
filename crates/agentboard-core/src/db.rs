@@ -398,6 +398,73 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX source_claims_task ON source_claims(task_id, created_at);
     "#,
+    // v9: reopened chats. An ended worker run or Challenge can be opened again as a "chat" (omp continues
+    // the old session in a new cage, nothing starts by itself). A chat is a row of `advisory_runs` with the
+    // kind `chat`; it points to its source (`source_run_id` or `source_advisory_id`) and records the
+    // workspace it got. SQLite cannot widen a CHECK, so the table is rebuilt with the same columns, every
+    // existing row copied, and its indexes recreated; nothing is dropped from the data.
+    r#"
+    CREATE TABLE advisory_runs_v9 (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        kind TEXT NOT NULL CHECK (kind IN ('orchestrator','challenge','chat')),
+        status TEXT NOT NULL CHECK (status IN ('requested','rejected','starting','running','waiting_for_user','exited','failed','interrupted','unknown')),
+        status_note TEXT NOT NULL DEFAULT '',
+        task_id TEXT REFERENCES tasks(id),
+        report_id TEXT,
+        claim TEXT NOT NULL DEFAULT '',
+        requested_by TEXT,
+        tmux_session TEXT NOT NULL,
+        dir TEXT NOT NULL,
+        model TEXT,
+        permissions TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT,
+        exit_code INTEGER,
+        runner_pid INTEGER,
+        runner_starttime INTEGER,
+        agent_pid INTEGER,
+        agent_starttime INTEGER,
+        boot_id TEXT,
+        activity TEXT NOT NULL DEFAULT 'unknown',
+        activity_at TEXT,
+        last_event_at TEXT,
+        events_offset INTEGER NOT NULL DEFAULT 0,
+        opens INTEGER NOT NULL DEFAULT 1,
+        source_run_id TEXT REFERENCES runs(id),
+        source_advisory_id TEXT,
+        workspace TEXT NOT NULL DEFAULT '',
+        workspace_mode TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO advisory_runs_v9 (id,project_id,kind,status,status_note,task_id,report_id,claim,requested_by,tmux_session,dir,model,permissions,created_by,created_at,started_at,ended_at,exit_code,runner_pid,runner_starttime,agent_pid,agent_starttime,boot_id,activity,activity_at,last_event_at,events_offset,opens)
+        SELECT id,project_id,kind,status,status_note,task_id,report_id,claim,requested_by,tmux_session,dir,model,permissions,created_by,created_at,started_at,ended_at,exit_code,runner_pid,runner_starttime,agent_pid,agent_starttime,boot_id,activity,activity_at,last_event_at,events_offset,opens FROM advisory_runs;
+    DROP TABLE advisory_runs;
+    ALTER TABLE advisory_runs_v9 RENAME TO advisory_runs;
+    CREATE INDEX advisory_project ON advisory_runs(project_id, kind);
+    CREATE UNIQUE INDEX advisory_one_live_orchestrator ON advisory_runs(project_id)
+        WHERE kind = 'orchestrator' AND status IN ('starting','running','waiting_for_user','unknown');
+    -- one live chat per source: a second open attaches to it
+    CREATE UNIQUE INDEX advisory_one_live_chat ON advisory_runs(COALESCE(source_run_id, source_advisory_id))
+        WHERE kind = 'chat' AND status IN ('starting','running','waiting_for_user','unknown');
+    CREATE INDEX advisory_chat_source ON advisory_runs(source_run_id) WHERE source_run_id IS NOT NULL;
+    -- messages from the owner (through the board) to a LIVE advisory session, with the receipts of its extension
+    CREATE TABLE advisory_messages (
+        id TEXT PRIMARY KEY,
+        advisory_id TEXT NOT NULL,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        task_id TEXT REFERENCES tasks(id),
+        seq INTEGER NOT NULL,
+        sender TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        delivered_at TEXT,
+        acknowledged_at TEXT,
+        delivery TEXT,
+        UNIQUE(advisory_id, seq)
+    );
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

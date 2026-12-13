@@ -105,23 +105,8 @@ fn m(host: impl AsRef<Path>, inside: impl Into<String>, writable: bool, why: &st
     }
 }
 
-pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
-    let cfg = inp.cfg;
-    let mut mounts = vec![];
-    let mut warnings = vec![];
-    mounts.push(m("/usr", "/usr", false, "system programs and libraries"));
-    for p in &cfg.cage.etc_paths {
-        let mut mm = m(p, p.clone(), false, "system configuration (DNS, TLS certificates, users)");
-        mm.optional = true;
-        mounts.push(mm);
-    }
-    if inp.harness != Harness::Omp {
-        return Err(AbError::Invalid(format!("the {} agent program was removed; omp is the only one", inp.harness.as_str())));
-    }
-    let bin = inp.agent.as_ref().and_then(|a| a.binary.as_ref()).ok_or_else(|| AbError::Environment("omp binary identity missing from the plan".into()))?;
-    mounts.push(m(&bin.path, omp::BIN_INSIDE, false, &format!("omp program (read-only; {})", bin.short())));
-    mounts.push(m(inp.workdir, inp.workdir.display().to_string(), true, "task workspace"));
-    if let Some(g) = &inp.git {
+/// Mounts (and warnings) for the git metadata of a worktree, according to `cage.git_metadata`.
+fn git_mounts(cfg: &Config, g: &GitMounts, mounts: &mut Vec<Mount>, warnings: &mut Vec<String>) -> AbResult<()> {
         match cfg.cage.git_metadata.as_str() {
             "hidden" => warnings.push("git metadata hidden: git commands inside the cage will fail".into()),
             "readonly" => {
@@ -150,6 +135,27 @@ pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
                 warnings.push("repository uses extensions.worktreeConfig: the agent can write per-worktree git config (e.g. core.hooksPath) that may affect git commands YOU run in this worktree later".into());
             }
         }
+    Ok(())
+}
+
+pub fn plan(inp: &PlanInput) -> AbResult<CagePlan> {
+    let cfg = inp.cfg;
+    let mut mounts = vec![];
+    let mut warnings = vec![];
+    mounts.push(m("/usr", "/usr", false, "system programs and libraries"));
+    for p in &cfg.cage.etc_paths {
+        let mut mm = m(p, p.clone(), false, "system configuration (DNS, TLS certificates, users)");
+        mm.optional = true;
+        mounts.push(mm);
+    }
+    if inp.harness != Harness::Omp {
+        return Err(AbError::Invalid(format!("the {} agent program was removed; omp is the only one", inp.harness.as_str())));
+    }
+    let bin = inp.agent.as_ref().and_then(|a| a.binary.as_ref()).ok_or_else(|| AbError::Environment("omp binary identity missing from the plan".into()))?;
+    mounts.push(m(&bin.path, omp::BIN_INSIDE, false, &format!("omp program (read-only; {})", bin.short())));
+    mounts.push(m(inp.workdir, inp.workdir.display().to_string(), true, "task workspace"));
+    if let Some(g) = &inp.git {
+        git_mounts(cfg, g, &mut mounts, &mut warnings)?;
     }
     mounts.push(m(inp.run_dir.join("input"), IN_DIR, false, "task brief (read-only)"));
     mounts.push(m(inp.run_dir.join("output"), OUT_DIR, true, "reports and lifecycle events of this run only"));
@@ -255,6 +261,11 @@ pub struct AdvisoryPlanInput<'a> {
     pub bridge: bool,
     /// Read-only mounts: (host path, path inside, why, optional).
     pub ro: Vec<(String, String, String, bool)>,
+    /// Reopened chat: the session directory of the old run or Challenge (instead of the role's own).
+    pub sessions_host: Option<&'a Path>,
+    /// Reopened chat of a worker run: its workspace (writable, at the same path inside) and git metadata.
+    pub workspace: Option<&'a Path>,
+    pub git: Option<GitMounts>,
 }
 
 pub const SCRATCH_DIR: &str = "/agentboard/scratch";
@@ -278,7 +289,10 @@ pub fn advisory_plan(inp: &AdvisoryPlanInput) -> AbResult<CagePlan> {
     mounts.push(m(inp.dir.join("output"), OUT_DIR, true, "lifecycle events and answers of this session"));
     mounts.push(m(inp.dir.join("omp-agent"), omp::AGENT_DIR_INSIDE, true, "omp's own config, databases and caches for this session (no login, no extensions)"));
     mounts.push(m(inp.dir.join("omp-logs"), home().join(".omp/logs").display().to_string(), true, "omp log files of this session"));
-    mounts.push(m(inp.dir.join("sessions"), SESSIONS_DIR, true, "omp session log (the orchestrator continues it at the next open)"));
+    match inp.sessions_host {
+        Some(sd) => mounts.push(m(sd, SESSIONS_DIR, true, "the omp session log of the old run, which this chat continues")),
+        None => mounts.push(m(inp.dir.join("sessions"), SESSIONS_DIR, true, "omp session log (the orchestrator continues it at the next open)")),
+    }
     mounts.push(m(inp.extension_host_path, omp::ADVISOR_EXT_INSIDE, false, "AgentBoard omp extension (advisory role)"));
     if let (Some(p), Some(_)) = (&inp.agent.credential_provider, &inp.agent.credential_env) {
         let mut mm = m(inp.dir.join("credentials/token"), omp::CRED_INSIDE, false, &format!("login of provider {p}: one access token for this session (read-only; deleted when it ends)"));
@@ -295,6 +309,14 @@ pub fn advisory_plan(inp: &AdvisoryPlanInput) -> AbResult<CagePlan> {
         mounts.push(mm);
     }
     let mut warnings = vec![];
+    let mut workdir = SCRATCH_DIR.to_string();
+    if let Some(w) = inp.workspace {
+        workdir = w.display().to_string();
+        mounts.push(m(w, workdir.clone(), true, "workspace of the old run (writable)"));
+        if let Some(g) = &inp.git {
+            git_mounts(cfg, g, &mut mounts, &mut warnings)?;
+        }
+    }
     if cfg.cage.network {
         warnings.push("network is enabled: anything readable inside the cage (including the omp login token and the read-only project files) could be sent out".into());
     }
@@ -306,9 +328,9 @@ pub fn advisory_plan(inp: &AdvisoryPlanInput) -> AbResult<CagePlan> {
     Ok(CagePlan {
         caged: true,
         network: cfg.cage.network,
-        workdir: SCRATCH_DIR.into(),
+        workdir,
         mounts,
-        git_metadata: "none (read-only files only)".into(),
+        git_metadata: if inp.git.is_some() { cfg.cage.git_metadata.clone() } else { "none (read-only files only)".into() },
         devices: "none: advisory sessions get no hardware".into(),
         processes: "may start processes inside the cage (own PID namespace); all are killed when the session ends".into(),
         env_passed: {

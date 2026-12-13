@@ -647,8 +647,9 @@ pub fn command(run_dir: &Path, caged: bool, ext_host: &Path, bin_host: &Path, mo
 
 /// argv of an advisory session (always caged): the same pinned flags as workers, the session directory
 /// of the role, `--continue` when the orchestrator has a session to go on with, and the opening message
-/// (`/agentboard/in/opening.md`) as the first message. The login is read by the same launcher.
-pub fn advisory_command(plan: &AgentPlan, model: &str, resume: bool, _orchestrator: bool) -> Vec<String> {
+/// (`/agentboard/in/opening.md`) as the first message unless `opening` is false (a reopened chat: nothing is
+/// sent, the agent waits for the owner). The login is read by the same launcher.
+pub fn advisory_command(plan: &AgentPlan, model: &str, resume: bool, opening: bool) -> Vec<String> {
     let mut args: Vec<String> = vec![BIN_INSIDE.to_string()];
     let brief = format!("{}/brief.md", cage::IN_DIR);
     for a in [
@@ -663,7 +664,9 @@ pub fn advisory_command(plan: &AgentPlan, model: &str, resume: bool, _orchestrat
     if resume {
         args.push("--continue".into());
     }
-    args.push(format!("@{}/opening.md", cage::IN_DIR));
+    if opening {
+        args.push(format!("@{}/opening.md", cage::IN_DIR));
+    }
     match &plan.credential_env {
         Some(env) => {
             let mut v: Vec<String> = vec!["/bin/sh".into(), "-c".into(), LAUNCHER.into(), "agentboard-launch".into(), CRED_INSIDE.to_string(), env.clone()];

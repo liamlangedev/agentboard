@@ -437,6 +437,38 @@ pub fn notes(v: &[TaskNote]) -> String {
     s
 }
 
+pub fn chat_preview(p: &agentboard_core::advisory::AdvisoryPreview) -> String {
+    let mut s = format!("── chat preview: project {} ──\n", p.project_name);
+    if let Some(b) = &p.binary {
+        s.push_str(&format!("program:    {}\n            {}\n", b.path, b.short()));
+    }
+    s.push_str(&format!("model:      {}\n", p.model.clone().unwrap_or_else(|| "omp default".into())));
+    s.push_str(&format!("workspace:  {}\n", p.workspace));
+    s.push_str(&format!("access:     {}\n", p.access));
+    s.push_str("mounts:\n");
+    for m in &p.plan.mounts {
+        s.push_str(&format!("  {} {}{}  ({})\n", if m.writable { "rw" } else { "ro" }, m.inside, if m.credential { "  [CREDENTIALS]" } else { "" }, m.why));
+    }
+    for w in &p.warnings {
+        s.push_str(&format!("warning: {w}\n"));
+    }
+    for b in &p.blockers {
+        s.push_str(&format!("BLOCKED: {b}\n"));
+    }
+    s
+}
+
+pub fn chats(v: &[AdvisoryRun]) -> String {
+    if v.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("chats reopened:\n");
+    for c in v {
+        s.push_str(&format!("  {}  {:<17} opened {}{}  workspace: {}{}\n", c.id, c.status.as_str(), c.created_at, c.ended_at.as_ref().map(|e| format!(", ended {e}")).unwrap_or_default(), if c.workspace.is_empty() { "none".to_string() } else { c.workspace.clone() }, if c.status_note.is_empty() { String::new() } else { format!("  — {}", one_line(&c.status_note)) }));
+    }
+    s
+}
+
 pub fn advisory(v: &[AdvisoryRun]) -> String {
     if v.is_empty() {
         return "none\n".into();

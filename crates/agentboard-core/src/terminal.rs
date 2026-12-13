@@ -73,7 +73,7 @@ pub fn open_session(cfg: &Config, id: &str, name: &str, title: &str) -> AbResult
     let name = name.to_string();
     if !tmux::has_session(cfg, &name) {
         return Err(AbError::NotFound(format!(
-            "tmux session {name} does not exist anymore (it ended, tmux was restarted, or the machine rebooted). AgentBoard does not resume runs automatically; look at the run's reports and worktree instead."
+            "this session has ended (nothing is running any more, tmux has no session {name}). Use Open chat to continue the conversation, or Transcript to read it."
         )));
     }
     let instance = window_instance(id);

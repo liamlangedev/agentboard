@@ -263,6 +263,25 @@ enum OrchestratorCmd {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Remove the left-over tmux window of an ENDED advisory session (orchestrator, Challenge or chat; user
+    /// only). A live session is closed by closing its window while it is idle.
+    Close { session: String },
+    /// Send a message to the LIVE orchestrator of a project (user only): handed to omp steered into the
+    /// running turn, or for its next turn when it is idle, labelled as from the owner via the board.
+    Message {
+        project: String,
+        text: String,
+        /// The task this is about.
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// The omp session log of the project's orchestrator (or of one session id), readable.
+    Transcript {
+        /// A project id (its orchestrator session) or an advisory session id (o-...).
+        id: String,
+        #[arg(long)]
+        full: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -290,6 +309,22 @@ enum ChallengesCmd {
     },
     /// One Challenge with its answer notes.
     Show { id: String },
+    /// Open the conversation of an ENDED Challenge again (user only), read-only on the evidence as before.
+    Chat {
+        id: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        no_terminal: bool,
+    },
+    /// The omp session log of a Challenge, readable.
+    Transcript {
+        id: String,
+        #[arg(long)]
+        full: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -578,6 +613,26 @@ enum RunCmd {
         id: String,
         #[arg(long)]
         print: bool,
+    },
+    /// Open the conversation of an ENDED run again (user only): omp continues the old session in a new cage
+    /// on the run's workspace (writable only while it still exists). Nothing is sent to the agent when it
+    /// opens, the task and the run are not changed. A live chat is only attached to. Use `run terminal` for a live run.
+    Chat {
+        id: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Print what it would do (the preview) and stop.
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        no_terminal: bool,
+    },
+    /// The omp session log of a run, readable: user, assistant and tool messages in order. Needs no model and
+    /// no cage. Long tool output is clipped with a visible marker; --full shows everything.
+    Transcript {
+        id: String,
+        #[arg(long)]
+        full: bool,
     },
     /// Ask the runner to stop the agent (user only).
     Stop { id: String },
@@ -1258,7 +1313,9 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let session = agentboard_core::tmux::has_session(&b.cfg, &r.tmux_session);
             let messages = b.list_run_messages(&id)?;
             let usage = agentboard_core::usage::run_usage(&b.cfg, &id);
-            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages, "usage": usage}), || render::run_detail(&r, session, has_final, reports.len()) + &agentboard_core::usage::run_usage_text(&usage) + "\n" + &render::messages(&messages));
+            let chats = b.list_chats(&agentboard_core::chat::ChatSource::Run(id.clone()))?;
+            let chat = b.chat_availability(&agentboard_core::chat::ChatSource::Run(id.clone()))?;
+            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages, "usage": usage, "chats": chats, "chat": chat}), || render::run_detail(&r, session, has_final, reports.len()) + &agentboard_core::usage::run_usage_text(&usage) + "\n" + &render::messages(&messages) + &render::chats(&chats));
         }
         RunCmd::Terminal { id, print } => {
             if print {
@@ -1268,6 +1325,11 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
                 let o = b.open_run_terminal(&id)?;
                 emit(ctx, serde_json::to_value(&o)?, || format!("{o:?}\n"));
             }
+        }
+        RunCmd::Chat { id, model, preview, no_terminal } => chat_cmd(ctx, agentboard_core::chat::ChatSource::Run(id), model, preview, no_terminal)?,
+        RunCmd::Transcript { id, full } => {
+            let t = b.run_transcript(&id, full)?;
+            emit(ctx, serde_json::to_value(&t)?, || agentboard_core::transcript::render_text(&t));
         }
         RunCmd::Stop { id } => {
             let m = b.stop_run(&ctx.actor, &id)?;
@@ -1408,6 +1470,9 @@ fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
             let o = b.open_orchestrator(&ctx.actor, &project, model.as_deref(), task.as_deref())?;
             if o.attached && !ctx.json {
                 println!("the orchestrator of this project is already open: attaching to it");
+                if let Some(m) = &o.message {
+                    println!("it was told about the task in message {} (it reads it with your next message when idle, at once when busy)", m.id);
+                }
             }
             advisory_started(ctx, &o.run, !no_terminal)
         }
@@ -1416,12 +1481,42 @@ fn orchestrator(ctx: &Ctx, c: OrchestratorCmd) -> AbResult<()> {
             let o = b.open_orchestrator(&ctx.actor, &p.id, model.as_deref(), None)?;
             advisory_started(ctx, &o.run, !no_terminal)
         }
+        OrchestratorCmd::Close { session } => {
+            let removed = b.close_advisory(&ctx.actor, &session)?;
+            emit(ctx, json!({"closed": session, "removed": removed}), || if removed { format!("removed the tmux window of {session}\n") } else { format!("{session} had no tmux window left\n") });
+            Ok(())
+        }
+        OrchestratorCmd::Message { project, text, task } => {
+            let m = b.send_orchestrator_message(&ctx.actor, &project, &text, task.as_deref())?;
+            emit(ctx, serde_json::to_value(&m)?, || format!("message {} queued for the live orchestrator ({}); the board shows queued, delivered or delivery unknown\n", m.id, m.state));
+            Ok(())
+        }
+        OrchestratorCmd::Transcript { id, full } => {
+            let sid = if id.starts_with("o-") { id } else { b.list_advisory(Some(&id), Some(AdvisoryKind::Orchestrator))?.last().map(|a| a.id.clone()).ok_or_else(|| AbError::NotFound(format!("orchestrator session of project {id}")))? };
+            let t = b.advisory_transcript(&sid, full)?;
+            emit(ctx, serde_json::to_value(&t)?, || agentboard_core::transcript::render_text(&t));
+            Ok(())
+        }
         OrchestratorCmd::List { project } => {
             let v = b.list_advisory(project.as_deref(), Some(AdvisoryKind::Orchestrator))?;
             emit(ctx, serde_json::to_value(&v)?, || render::advisory(&v));
             Ok(())
         }
     }
+}
+
+fn chat_cmd(ctx: &Ctx, source: agentboard_core::chat::ChatSource, model: Option<String>, preview: bool, no_terminal: bool) -> AbResult<()> {
+    let b = &ctx.board;
+    if preview {
+        let p = b.chat_preview(&source, model.as_deref())?;
+        emit(ctx, serde_json::to_value(&p)?, || render::chat_preview(&p));
+        return Ok(());
+    }
+    let o = b.open_chat(&ctx.actor, &source, model.as_deref())?;
+    if o.attached && !ctx.json {
+        println!("a chat of {} is already open: attaching to it", source.id());
+    }
+    advisory_started(ctx, &o.run, !no_terminal)
 }
 
 /// Start a requested Challenge.
@@ -1444,6 +1539,11 @@ fn challenges(ctx: &Ctx, c: ChallengesCmd) -> AbResult<()> {
         ChallengesCmd::Reject { id, note } => {
             b.reject_challenge(&ctx.actor, &id, &note)?;
             emit(ctx, json!({"challenge": id, "status": "rejected"}), || format!("rejected {id}\n"));
+        }
+        ChallengesCmd::Chat { id, model, preview, no_terminal } => chat_cmd(ctx, agentboard_core::chat::ChatSource::Challenge(id), model, preview, no_terminal)?,
+        ChallengesCmd::Transcript { id, full } => {
+            let t = b.advisory_transcript(&id, full)?;
+            emit(ctx, serde_json::to_value(&t)?, || agentboard_core::transcript::render_text(&t));
         }
         ChallengesCmd::Show { id } => {
             let a = b.get_advisory(&id)?;

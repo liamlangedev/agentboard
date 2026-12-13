@@ -93,7 +93,9 @@ fn approve_and_run_are_the_owners_actions_and_need_no_agent() {
     assert_eq!(code(&o), 0, "{}", text(&o));
     let t = text(&o);
     assert!(t.contains("network none, devices none") && t.contains("5 of 6 cases ok, 1 failed, 0 missing"), "{t}");
-    assert!(t.find("c4").unwrap() < t.find("c1  ").unwrap_or(usize::MAX), "the failing case is listed first:\n{t}");
+    // line-based on the case table: a line is a case row when its first word is the case id (the text also holds random hashes)
+    let row = |case: &str| t.lines().position(|l| l.split_whitespace().next() == Some(case));
+    assert!(row("c4").expect("row of c4") < row("c1").expect("row of c1"), "the failing case is listed first:\n{t}");
     // the task's review shows the attempt as raw material
     let o = as_actor(&x.s, "script", &["review", "show", &x.task]);
     assert!(text(&o).contains("Recipe attempts") && text(&o).contains("5 of 6 cases ok"), "{}", text(&o));

@@ -437,3 +437,215 @@ fn a_message_sent_in_the_middle_of_a_multi_tool_turn_reaches_the_model_request_b
     let t = std::fs::read_to_string(&events).unwrap();
     assert_eq!(count(&t, "message_delivered"), 1, "{t}");
 }
+
+/// A scripted model for a reopened chat: it records what the continued session holds.
+const FAKE_CHAT: &str = r#"
+import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import * as fs from "node:fs";
+const log = (o: any) => { try { fs.appendFileSync("/agentboard/scratch/probe.jsonl", JSON.stringify(o) + "\n"); } catch {} };
+export default function (pi: any) {
+  const mock = createMockModel({
+    id: "scripted", provider: "agentboard-fake",
+    handler: (ctx: any) => {
+      const all = JSON.stringify(ctx.messages);
+      log({ n: ctx.messages.length, earlier_answer: all.includes("worker answers"), earlier_prompt: all.includes("Carry on."), new_prompt: all.includes("what did we decide"), reopened_note: JSON.stringify(ctx.systemPrompt ?? "").includes("This session was reopened") });
+      return { content: ["chat answers"] };
+    },
+  });
+  pi.registerProvider("agentboard-fake", {
+    baseUrl: "https://fake.invalid/", apiKey: "unused", api: "agentboard-fake-api",
+    streamSimple: (model: any, context: any, options: any) => mock.stream(model, context, options),
+    models: [{ id: "scripted", name: "Scripted", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 8000 }],
+  });
+}
+"#;
+
+#[test]
+fn open_chat_on_a_finished_worker_run_continues_its_real_omp_session_and_starts_nothing_by_itself() {
+    let Some(bin) = real_omp() else {
+        eprintln!("SKIPPED: omp is not installed");
+        return;
+    };
+    let s = scratch("chatreal", &bin);
+    // a worker run with a real omp session on disk: one scripted turn
+    let (b, run, events, kill_turn, socket) = start_scripted_worker(&s, FAKE_WORKER);
+    for _ in 0..3 {
+        Command::new("tmux").args(["-L", &socket, "send-keys", "-t", "turn", "Carry on.", "Enter"]).output().unwrap();
+        if wait_until(15, || std::fs::read_to_string(&events).map(|t| count(&t, "agent_settled") >= 1).unwrap_or(false)) {
+            break;
+        }
+    }
+    assert!(wait_until(60, || std::fs::read_to_string(s.run_dir(&run).join("artifacts/probe.jsonl")).map(|t| !t.is_empty()).unwrap_or(false)));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let _ = Command::new("tmux").args(["-L", &socket, "kill-session", "-t", "turn"]).output();
+    drop(kill_turn);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    b.conn.execute("UPDATE runs SET status='exited', ended_at='2026-01-01T01:00:00.000Z' WHERE id=?", [&run]).unwrap();
+    let t = s.json(&["run", "transcript", &run]);
+    assert!(t["items"].as_array().unwrap().iter().any(|i| i["kind"] == "assistant" && i["text"] == "worker answers"), "the transcript shows the worker's turn without any model: {t}");
+
+    // production "Open chat": real omp, cage, pinned flags, fake login, no network; it settles at the prompt
+    let o = s.detached(&["--json", "--actor", "user", "run", "chat", &run, "--no-terminal"]);
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let chat = serde_json::from_slice::<Value>(&o.stdout).unwrap()["session"]["id"].as_str().unwrap().to_owned();
+    let cdir = s.path().join("data/chats").join(&chat);
+    assert!(wait_until(60, || count(&events_of(&cdir), "session_start") >= 1), "the real omp never reported a session start: {}", s.json(&["run", "status", &run]));
+    let ev = events_of(&cdir);
+    assert!(ev.contains("\"role\":\"chat\""), "{ev}");
+    assert!(ev.contains("\"tools\":[]"), "a chat has no board tools: {ev}");
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert_eq!(count(&events_of(&cdir), "agent_start"), 0, "nothing starts by itself: {}", events_of(&cdir));
+    let adv = b.get_advisory(&chat).unwrap();
+    assert_eq!(adv.source_run_id.as_deref(), Some(run.as_str()));
+    assert_eq!(b.get_run(&run).unwrap().status, RunStatus::Exited, "the run keeps its state");
+    // ending the window ends the chat and removes its tmux session and its login
+    let _ = s.tmux(&["kill-session", "-t", &format!("=ab-{chat}")]);
+    assert!(wait_until(30, || !b.get_advisory(&chat).unwrap().status.is_active()));
+    assert!(wait_until(10, || !String::from_utf8_lossy(&s.tmux(&["ls", "-F", "#{session_name}"]).stdout).contains(&chat)));
+    assert!(!cdir.join("credentials/token").exists());
+
+    // the same cage and command line with the scripted provider: omp really continues the OLD session
+    let plan: CagePlan = serde_json::from_value(adv.permissions.clone()).unwrap();
+    let fixture = s.path().join("fixture-chat");
+    std::fs::create_dir_all(&fixture).unwrap();
+    std::fs::write(fixture.join("fake.ts"), FAKE_CHAT).unwrap();
+    let mut agent = plan.agent.clone().unwrap();
+    agent.credential_env = None;
+    let mut argv = omp::advisory_command(&agent, "agentboard-fake/scripted", true, false);
+    assert!(!argv.iter().any(|a| a.contains("opening.md")), "{argv:?}");
+    let e = argv.iter().position(|a| a == omp::ADVISOR_EXT_INSIDE).unwrap();
+    argv.splice(e + 1..e + 1, ["-e".to_string(), "/opt/fixture/fake.ts".to_string()]);
+    let mut cmd: Vec<String> = vec![b.cfg.cage.bwrap.display().to_string()];
+    cmd.extend(b.advisory_cage_args(&adv, &plan).iter().map(|a| a.to_string_lossy().to_string()));
+    cmd.extend(["--ro-bind".into(), fixture.display().to_string(), "/opt/fixture".into()]);
+    cmd.extend(argv);
+    let quoted: Vec<String> = cmd.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    let _kill = Kill(socket.clone());
+    let before = count(&events_of(&cdir), "session_start");
+    let started = Command::new("tmux").args(["-L", &socket, "new-session", "-d", "-x", "120", "-y", "40", "-s", "chat", &quoted.join(" ")]).output().unwrap();
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    assert!(wait_until(60, || count(&events_of(&cdir), "session_start") > before), "scripted chat omp did not start");
+    let probe = cdir.join("scratch/probe.jsonl");
+    for _ in 0..3 {
+        Command::new("tmux").args(["-L", &socket, "send-keys", "-t", "chat", "what did we decide", "Enter"]).output().unwrap();
+        if wait_until(20, || std::fs::read_to_string(&probe).map(|t| !t.is_empty()).unwrap_or(false)) {
+            break;
+        }
+    }
+    let first: Value = serde_json::from_str(std::fs::read_to_string(&probe).expect("the scripted model was never asked").lines().next().unwrap()).unwrap();
+    assert_eq!((first["earlier_answer"] == true, first["earlier_prompt"] == true, first["new_prompt"] == true), (true, true, true), "the chat holds the old conversation and the new question: {first}");
+    assert_eq!(first["reopened_note"], true, "the system prompt carries the reopened note: {first}");
+    // the transcript of the run is unchanged by the chat's new turn? No: the chat continues the same journal
+    let t = s.json(&["run", "transcript", &run]);
+    assert!(wait_until(20, || s.json(&["run", "transcript", &run])["items"].as_array().unwrap().iter().any(|i| i["text"] == "chat answers")), "the new turn is part of the same session log: {t}");
+}
+
+/// A scripted orchestrator that records which owner messages its requests contain; with slow steps so a
+/// message can arrive in the middle of a turn.
+const FAKE_MESSAGE_ORCH: &str = r#"
+import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import * as fs from "node:fs";
+const log = (o: any) => { try { fs.appendFileSync("/agentboard/scratch/probe.jsonl", JSON.stringify(o) + "\n"); } catch {} };
+export default function (pi: any) {
+  const mock = createMockModel({
+    id: "scripted", provider: "agentboard-fake",
+    handler: (ctx: any) => {
+      const all = JSON.stringify(ctx.messages);
+      let lastUser = -1;
+      ctx.messages.forEach((m: any, i: number) => { if (m.role === "user") lastUser = i; });
+      const step = ctx.messages.slice(lastUser + 1).filter((m: any) => m.role === "toolResult").length;
+      log({ step, one: all.includes("MSG-ONE"), two: all.includes("MSG-TWO"), owner: all.includes("from the OWNER"), typed: all.includes("It was not typed in this terminal") });
+      if (all.includes("Start the slow turn") && step < 3) return { content: [{ type: "toolCall", name: "bash", arguments: { i: "working", command: "echo step > /agentboard/scratch/at-step; sleep 4" } }] };
+      return { content: ["orchestrator answers"] };
+    },
+  });
+  pi.registerProvider("agentboard-fake", {
+    baseUrl: "https://fake.invalid/", apiKey: "unused", api: "agentboard-fake-api",
+    streamSimple: (model: any, context: any, options: any) => mock.stream(model, context, options),
+    models: [{ id: "scripted", name: "Scripted", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 8000 }],
+  });
+}
+"#;
+
+#[test]
+fn a_message_to_a_live_real_omp_orchestrator_is_delivered_for_the_next_turn_when_idle_and_steered_when_busy_labelled_as_the_owners() {
+    let Some(bin) = real_omp() else {
+        eprintln!("SKIPPED: omp is not installed");
+        return;
+    };
+    let s = scratch("orchmsgreal", &bin);
+    let socket = format!("{}-turn", s.socket);
+    let _kill = Kill(socket.clone());
+    let project = s.create(&["project", "create", "Nora"])["id"].as_str().unwrap().to_owned();
+    let task = s.create(&["task", "create", &project, "An existing idea"])["id"].as_str().unwrap().to_owned();
+    let id = open_orchestrator(&s, &project);
+    let dir = s.path().join("data/orchestrators").join(&project);
+    assert!(wait_until(60, || count(&events_of(&dir), "session_start") >= 1));
+    end_session(&s, &id);
+    let b = s.board();
+    let adv = b.get_advisory(&id).unwrap();
+    let plan: CagePlan = serde_json::from_value(adv.permissions.clone()).unwrap();
+    let fixture = s.path().join("fixture-msg");
+    std::fs::create_dir_all(&fixture).unwrap();
+    std::fs::write(fixture.join("fake.ts"), FAKE_MESSAGE_ORCH).unwrap();
+    let mut agent = plan.agent.clone().unwrap();
+    agent.credential_env = None;
+    let mut argv = omp::advisory_command(&agent, "agentboard-fake/scripted", true, false);
+    let e = argv.iter().position(|a| a == omp::ADVISOR_EXT_INSIDE).unwrap();
+    argv.splice(e + 1..e + 1, ["-e".to_string(), "/opt/fixture/fake.ts".to_string()]);
+    let mut cmd: Vec<String> = vec![b.cfg.cage.bwrap.display().to_string()];
+    cmd.extend(b.advisory_cage_args(&adv, &plan).iter().map(|a| a.to_string_lossy().to_string()));
+    cmd.extend(["--ro-bind".into(), fixture.display().to_string(), "/opt/fixture".into()]);
+    cmd.extend(argv);
+    let quoted: Vec<String> = cmd.iter().map(|a| format!("'{}'", a.replace('\'', "'\\''"))).collect();
+    // the production session ended; for this test the scripted omp is the live orchestrator of the project
+    b.conn.execute("UPDATE advisory_runs SET status='waiting_for_user', ended_at=NULL WHERE id=?", [&id]).unwrap();
+    let _ = std::fs::remove_file(dir.join("output/events.jsonl"));
+    let _ = std::fs::remove_dir_all(dir.join("input/messages"));
+    b.conn.execute("UPDATE advisory_runs SET events_offset=0 WHERE id=?", [&id]).unwrap();
+    let started = Command::new("tmux").args(["-L", &socket, "new-session", "-d", "-x", "120", "-y", "40", "-s", "turn", &quoted.join(" ")]).output().unwrap();
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    assert!(wait_until(60, || count(&events_of(&dir), "session_start") >= 1), "scripted omp did not start");
+    let probe = dir.join("scratch/probe.jsonl");
+    let requests = |p: &Path| -> Vec<Value> { std::fs::read_to_string(p).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect() };
+
+    // idle: "Discuss with orchestrator" on a live session hands the message over for the next turn
+    let owner = Actor::user("test");
+    let m1 = b.send_orchestrator_message(&owner, &project, "MSG-ONE: please look at this task", Some(&task)).unwrap();
+    assert_eq!(m1.state, "queued");
+    assert!(wait_until(30, || events_of(&dir).contains("message_delivered")), "never delivered: {}", events_of(&dir));
+    assert!(events_of(&dir).contains("\"delivery\":\"nextTurn\""), "{}", events_of(&dir));
+    assert_eq!(count(&events_of(&dir), "message_acknowledged"), 0);
+    assert!(requests(&probe).is_empty(), "a hand-over must not start a turn by itself");
+    b.ingest_advisory_output(&b.get_advisory(&id).unwrap()).unwrap();
+    let m = b.get_orchestrator_message(&m1.id).unwrap();
+    assert_eq!((m.state.as_str(), m.acknowledged_at.is_none(), m.delivery.as_deref()), ("delivered", true, Some("nextTurn")));
+
+    // the owner types: the first request contains the message, labelled as the owner's, not as typed
+    for _ in 0..3 {
+        Command::new("tmux").args(["-L", &socket, "send-keys", "-t", "turn", "Start the slow turn", "Enter"]).output().unwrap();
+        if wait_until(15, || !requests(&probe).is_empty()) {
+            break;
+        }
+    }
+    let first = requests(&probe)[0].clone();
+    assert_eq!((first["one"] == true, first["owner"] == true, first["typed"] == true), (true, true, true), "{first}");
+    assert!(wait_until(30, || dir.join("scratch/at-step").exists()), "the slow turn never started");
+    // busy: a second message is steered into the running turn
+    let settled = count(&events_of(&dir), "agent_settled");
+    let m2 = b.send_orchestrator_message(&owner, &project, "MSG-TWO: and this one too", None).unwrap();
+    assert!(wait_until(30, || events_of(&dir).contains(&m2.id)), "the second message was not delivered: {}", events_of(&dir));
+    let t = events_of(&dir);
+    assert!(t.lines().any(|l| l.contains(&m2.id) && l.contains("\"delivery\":\"steer\"")), "{t}");
+    assert_eq!(count(&t, "agent_settled"), settled, "the turn is still running at the hand-over: {t}");
+    assert!(wait_until(60, || count(&events_of(&dir), "agent_settled") > settled), "{:?}", requests(&probe));
+    let reqs = requests(&probe);
+    assert!(reqs.iter().any(|r| r["two"] == true), "no request of the running turn contained the steered message: {reqs:?}");
+    assert!(wait_until(30, || count(&events_of(&dir), "message_acknowledged") == 2), "{}", events_of(&dir));
+    b.ingest_advisory_output(&b.get_advisory(&id).unwrap()).unwrap();
+    for m in b.list_orchestrator_messages(&project).unwrap() {
+        assert!(m.delivered_at.is_some() && m.acknowledged_at.is_some(), "{m:?}");
+    }
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(count(&events_of(&dir), "message_delivered"), 2, "never delivered twice: {}", events_of(&dir));
+}

@@ -16,6 +16,13 @@
 // 3. Role "challenge": the tool `challenge_answer`, which writes the answer as a file the host turns into
 //    a draft note on the task (labelled agent output, never a verdict).
 //
+// 4. Role "orchestrator": messages from the owner. When the owner opens a task's discussion while this session
+//    is already running, the host puts a small file into the read-only directory `/agentboard/in/messages`.
+//    The extension polls it and hands each new message to omp (`pi.sendMessage` with `deliverAs: "steer"`
+//    while the main agent is working, `"nextTurn"` while it is idle), labelled as coming from the owner
+//    through the board, and writes the receipts `message_delivered` and, when the next model turn starts,
+//    `message_acknowledged`. A message is never delivered twice and never retried.
+//
 // omp's own sub-agents load extensions too: they get none of these tools.
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
@@ -53,6 +60,53 @@ function isMain(ctx: unknown): boolean {
 }
 
 let openPrompts = 0;
+
+// ---- messages from the owner (orchestrator role)
+const messagesDir = outDir === "/agentboard/out" ? "/agentboard/in/messages" : path.join(path.dirname(outDir), "input", "messages");
+const handled = new Set<string>();
+let awaitingTurn: string[] = [];
+let pollTimer: unknown = null;
+let mainCtx: { isIdle?: () => boolean } | undefined;
+const MAX_MESSAGE_BYTES = 256 * 1024;
+
+function mainIsIdle(): boolean {
+  try {
+    return typeof mainCtx?.isIdle === "function" ? mainCtx.isIdle() : false;
+  } catch {
+    return false;
+  }
+}
+
+function pollMessages(pi: ExtensionAPI): void {
+  let names: string[];
+  try {
+    names = fs.readdirSync(messagesDir).filter((n) => n.endsWith(".json") && !n.startsWith(".")).sort();
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const file = path.join(messagesDir, n);
+    let msg: any;
+    try {
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || st.size > MAX_MESSAGE_BYTES) continue;
+      msg = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      continue; // half written: look again next time
+    }
+    if (msg?.schema !== "agentboard.message.v1" || msg.advisory_id !== runId || typeof msg.text !== "string" || typeof msg.id !== "string" || !/^m-[0-9a-z]{10}$/.test(msg.id) || handled.has(msg.id)) continue;
+    handled.add(msg.id); // before sending: a failure must never lead to a second delivery
+    const label = `[AgentBoard: message #${Number(msg.seq) || 0} from the OWNER (the person you work for), sent through the board at ${String(msg.created_at ?? "")}. It was not typed in this terminal.]\n\n`;
+    const idle = mainIsIdle();
+    try {
+      pi.sendMessage({ customType: "agentboard-owner-message", content: label + msg.text, display: true, attribution: "user" } as any, { deliverAs: idle ? "nextTurn" : "steer" } as any);
+      writeEvent("message_delivered", { message_id: msg.id, delivery: idle ? "nextTurn" : "steer" });
+      awaitingTurn.push(msg.id);
+    } catch {
+      writeEvent("message_failed", { message_id: msg.id });
+    }
+  }
+}
 
 /** One request to the bridge; resolves with the parsed answer line. */
 function call(op: string, args: Record<string, unknown>): Promise<any> {
@@ -205,10 +259,19 @@ export default function (pi: ExtensionAPI) {
       }
       return;
     }
+    if (role === "orchestrator" && pollTimer === null) {
+      mainCtx = ctx as typeof mainCtx;
+      pollTimer = (ctx as any).setInterval(() => pollMessages(pi), 1000);
+    }
     writeEvent("session_start", { agent: "main", role, task_tool: active.includes("task"), tools: active.filter((n) => registered.includes(n)) });
   });
   pi.on("agent_start", async (_event: unknown, ctx: unknown) => {
     if (isMain(ctx)) writeEvent("agent_start");
+  });
+  pi.on("turn_start", async (_event: unknown, ctx: unknown) => {
+    if (!isMain(ctx)) return;
+    for (const id of awaitingTurn) writeEvent("message_acknowledged", { message_id: id });
+    awaitingTurn = [];
   });
   pi.on("session_stop", async (event: unknown, ctx: unknown) => {
     if (!isMain(ctx)) return;

@@ -68,10 +68,12 @@ impl Harness {
     }
 }
 
-// Orchestrator (one per project, resumable) or Challenge (one claim, read-only).
+// Orchestrator (one per project, resumable), Challenge (one claim, read-only) or Chat (an ended worker
+// run or Challenge opened again: omp continues its old session, nothing starts by itself).
 str_enum!(AdvisoryKind {
     Orchestrator = "orchestrator",
     Challenge = "challenge",
+    Chat = "chat",
 });
 
 // `requested` (a Challenge the orchestrator asked for, waiting for the owner) and `rejected` exist
@@ -513,6 +515,36 @@ pub struct AdvisoryRun {
     pub last_event_at: Option<String>,
     pub events_offset: i64,
     pub opens: i64,
+    /// Chat of an ended worker run: that run.
+    #[serde(default)]
+    pub source_run_id: Option<String>,
+    /// Chat of an ended Challenge: that Challenge.
+    #[serde(default)]
+    pub source_advisory_id: Option<String>,
+    /// Chat: the workspace path it was given ("" when it had none) and how (`read-write` | `none`).
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub workspace_mode: String,
+}
+
+/// A message from the owner (through the board) to a live advisory session.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdvisoryMessage {
+    pub id: String,
+    pub advisory_id: String,
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub seq: i64,
+    pub sender: String,
+    pub text: String,
+    pub created_at: String,
+    pub delivered_at: Option<String>,
+    pub acknowledged_at: Option<String>,
+    /// `steer` (the session was busy) or `nextTurn` (idle), as the extension reported it.
+    pub delivery: Option<String>,
+    /// `queued` | `delivered` | `delivery unknown` (derived).
+    pub state: String,
 }
 
 /// A text kept on a task that is not a report: for now the answers of Challenge sessions.
