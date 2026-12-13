@@ -1168,6 +1168,7 @@ impl App {
     /// "Open chat" (or a disabled one with its reason) for an ended run or Challenge.
     pub fn chat_button(&mut self, ui: &mut egui::Ui, source: agentboard_core::chat::ChatSource) {
         use agentboard_core::chat::ChatAvailability;
+        #[cfg(test)]
         let key = source.id().to_string();
         let av = self.board.chat_availability(&source);
         match av {

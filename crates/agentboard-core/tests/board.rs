@@ -344,7 +344,7 @@ fn migration_gives_existing_tasks_their_creation_order() {
     new_task(&b, &p.id, "A");
     new_task(&b, &p.id, "B");
     // simulate a pre-queue (v1) database, then reopen so the migration runs
-    b.conn.execute_batch("DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 1).unwrap();
     drop(b);
@@ -362,7 +362,7 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v3 database: the schema before runs had a harness
-    b.conn.execute_batch("DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 3).unwrap();
     drop(b);
@@ -388,7 +388,7 @@ fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v4 database: before messages, advisory sessions and notes existed
-    b.conn.execute_batch("DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 4).unwrap();
     drop(b);
@@ -504,7 +504,7 @@ fn migration_v7_drops_the_nonce_table_adds_the_seen_markers_and_keeps_all_data()
     let theirs = b.create_task(&orchestrator, &NewTask { project_id: p.id.clone(), title: "theirs".into(), ..Default::default() }).unwrap();
     let dec = b.add_decision(&orchestrator, &p.id, None, "Q", "", None).unwrap();
     insert_run(&b, &mine, "r-aaaaaaaaa1", "exited").unwrap();
-    b.conn.execute_batch("DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims;").unwrap();
     // a v6 database: the nonce table still exists, none of the v7 columns do
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.execute_batch("CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL); INSERT INTO consumed_confirmations VALUES ('n', 'x');").unwrap();
@@ -616,4 +616,37 @@ fn the_change_feed_lists_raw_events_since_the_last_look_by_project_actor_and_kin
     // looking again moves the marker
     b.mark_looked(&p.id).unwrap();
     assert!(b.changes_since_last_look(&p.id).unwrap().is_empty());
+}
+
+#[test]
+fn migration_v9_keeps_advisory_sessions_and_allows_chats() {
+    let d = tempfile::tempdir().unwrap();
+    let b = board(d.path());
+    let p = b.create_project(&user(), "P", "", "").unwrap();
+    // a v8 database: advisory_runs without the chat columns and kind, no advisory_messages
+    b.conn.execute_batch(
+        "DROP TABLE advisory_messages;
+         CREATE TABLE advisory_old (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL CHECK (kind IN ('orchestrator','challenge')), status TEXT NOT NULL, status_note TEXT NOT NULL DEFAULT '', task_id TEXT, report_id TEXT, claim TEXT NOT NULL DEFAULT '', requested_by TEXT, tmux_session TEXT NOT NULL, dir TEXT NOT NULL, model TEXT, permissions TEXT NOT NULL DEFAULT '{}', created_by TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT, exit_code INTEGER, runner_pid INTEGER, runner_starttime INTEGER, agent_pid INTEGER, agent_starttime INTEGER, boot_id TEXT, activity TEXT NOT NULL DEFAULT 'unknown', activity_at TEXT, last_event_at TEXT, events_offset INTEGER NOT NULL DEFAULT 0, opens INTEGER NOT NULL DEFAULT 1);
+         DROP TABLE advisory_runs; ALTER TABLE advisory_old RENAME TO advisory_runs;
+         CREATE UNIQUE INDEX advisory_one_live_orchestrator ON advisory_runs(project_id) WHERE kind = 'orchestrator' AND status IN ('starting','running','waiting_for_user','unknown');",
+    ).unwrap();
+    for (id, kind, status) in [("o-aaaaaaaaa1", "orchestrator", "exited"), ("o-aaaaaaaaa2", "challenge", "failed"), ("o-aaaaaaaaa3", "orchestrator", "running")] {
+        b.conn.execute("INSERT INTO advisory_runs (id,project_id,kind,status,tmux_session,dir,created_by,created_at,opens) VALUES (?,?,?,?,'ab-x','/tmp/x','test','2026-01-01T00:00:00.000Z',3)", [id, &p.id, kind, status]).unwrap();
+    }
+    b.conn.pragma_update(None, "user_version", 8).unwrap();
+    drop(b);
+    let b = board(d.path());
+    let all = b.list_advisory(None, None).unwrap();
+    assert_eq!(all.iter().map(|a| (a.id.as_str(), a.kind.as_str(), a.status.as_str(), a.opens)).collect::<Vec<_>>(), vec![("o-aaaaaaaaa1", "orchestrator", "exited", 3), ("o-aaaaaaaaa2", "challenge", "failed", 3), ("o-aaaaaaaaa3", "orchestrator", "running", 3)]);
+    assert!(all.iter().all(|a| a.source_run_id.is_none() && a.workspace.is_empty()));
+    // the one-live-orchestrator rule survived the rebuild
+    assert!(b.conn.execute("INSERT INTO advisory_runs (id,project_id,kind,status,tmux_session,dir,created_by,created_at) VALUES ('o-aaaaaaaaa4',?,'orchestrator','starting','ab-y','/tmp/y','test','2026-01-01T00:00:00.000Z')", [&p.id]).is_err());
+    // a chat of a run can be recorded, and only one may be live per source
+    let t = new_task(&b, &p.id, "T");
+    insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
+    let chat = |id: &str| b.conn.execute("INSERT INTO advisory_runs (id,project_id,kind,status,tmux_session,dir,created_by,created_at,source_run_id) VALUES (?,?,'chat','starting','ab-c','/tmp/c','test','2026-01-01T00:00:00.000Z','r-aaaaaaaaa1')", [id, &p.id]);
+    chat("o-bbbbbbbbb1").unwrap();
+    assert!(chat("o-bbbbbbbbb2").is_err(), "one live chat per source");
+    b.conn.execute("UPDATE advisory_runs SET status='exited' WHERE id='o-bbbbbbbbb1'", []).unwrap();
+    chat("o-bbbbbbbbb2").unwrap();
 }

@@ -47,9 +47,9 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-fn clip(text: &str, full: bool, always_full: bool) -> (String, bool) {
+fn clip(text: &str, no_clip: bool) -> (String, bool) {
     let n = text.chars().count();
-    if full || always_full || n <= CLIP_CHARS {
+    if no_clip || n <= CLIP_CHARS {
         return (text.to_string(), false);
     }
     let head: String = text.chars().take(CLIP_CHARS).collect();
@@ -72,9 +72,9 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-fn push(items: &mut Vec<TranscriptItem>, file: usize, ts: Option<String>, kind: &str, tool: Option<String>, text: String, full: bool, always_full: bool) {
+fn push(items: &mut Vec<TranscriptItem>, file: usize, ts: Option<String>, kind: &str, tool: Option<String>, text: String, no_clip: bool) {
     let full_chars = text.chars().count();
-    let (text, clipped) = clip(&text, full, always_full);
+    let (text, clipped) = clip(&text, no_clip);
     items.push(TranscriptItem { file, ts, kind: kind.into(), tool, text, clipped, full_chars });
 }
 
@@ -111,48 +111,48 @@ pub fn read_transcript(sessions_dir: &Path, full: bool) -> Transcript {
                 Some("session") => {
                     recognised += 1;
                     let cwd = obj.get("cwd").and_then(Value::as_str).unwrap_or("");
-                    push(&mut t.items, file, ts, "note", None, format!("session started{}", if cwd.is_empty() { String::new() } else { format!(" in {cwd}") }), true, true);
+                    push(&mut t.items, file, ts, "note", None, format!("session started{}", if cwd.is_empty() { String::new() } else { format!(" in {cwd}") }), true);
                 }
                 Some("model_change") => {
                     recognised += 1;
                     let m = obj.get("model").and_then(Value::as_str).unwrap_or("?");
-                    push(&mut t.items, file, ts, "note", None, format!("model: {m}"), true, true);
+                    push(&mut t.items, file, ts, "note", None, format!("model: {m}"), true);
                 }
                 Some("compaction") | Some("branch_summary") => {
                     recognised += 1;
                     let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
                     let s = obj.get("summary").and_then(Value::as_str).unwrap_or("");
-                    push(&mut t.items, file, ts, "note", None, format!("{kind}: {s}"), full, false);
+                    push(&mut t.items, file, ts, "note", None, format!("{kind}: {s}"), full);
                 }
                 Some("custom") if obj.get("customType").and_then(Value::as_str) == Some("session_exit") => {
                     recognised += 1;
-                    push(&mut t.items, file, ts, "note", None, "session ended".into(), true, true);
+                    push(&mut t.items, file, ts, "note", None, "session ended".into(), true);
                 }
                 Some("message") => {
                     let Some(m) = obj.get("message").filter(|m| m.is_object()) else { continue };
                     recognised += 1;
                     let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
                     match role {
-                        "user" | "developer" => push(&mut t.items, file, ts, role, None, text_of(&m["content"]), full, true),
+                        "user" | "developer" => push(&mut t.items, file, ts, role, None, text_of(&m["content"]), true),
                         "assistant" => {
                             let parts = m.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
                             if parts.is_empty() {
-                                push(&mut t.items, file, ts.clone(), "assistant", None, text_of(&m["content"]), full, true);
+                                push(&mut t.items, file, ts.clone(), "assistant", None, text_of(&m["content"]), true);
                             }
                             for p in parts {
                                 match p.get("type").and_then(Value::as_str) {
-                                    Some("text") => push(&mut t.items, file, ts.clone(), "assistant", None, p.get("text").and_then(Value::as_str).unwrap_or("").to_string(), full, true),
-                                    Some("thinking") => push(&mut t.items, file, ts.clone(), "thinking", None, p.get("thinking").and_then(Value::as_str).or_else(|| p.get("text").and_then(Value::as_str)).unwrap_or("").to_string(), full, true),
+                                    Some("text") => push(&mut t.items, file, ts.clone(), "assistant", None, p.get("text").and_then(Value::as_str).unwrap_or("").to_string(), true),
+                                    Some("thinking") => push(&mut t.items, file, ts.clone(), "thinking", None, p.get("thinking").and_then(Value::as_str).or_else(|| p.get("text").and_then(Value::as_str)).unwrap_or("").to_string(), true),
                                     Some("toolCall") => {
                                         let args = serde_json::to_string_pretty(p.get("arguments").unwrap_or(&Value::Null)).unwrap_or_default();
-                                        push(&mut t.items, file, ts.clone(), "tool call", p.get("name").and_then(Value::as_str).map(str::to_string), args, full, false);
+                                        push(&mut t.items, file, ts.clone(), "tool call", p.get("name").and_then(Value::as_str).map(str::to_string), args, full);
                                     }
-                                    _ => push(&mut t.items, file, ts.clone(), "assistant", None, p.to_string(), full, false),
+                                    _ => push(&mut t.items, file, ts.clone(), "assistant", None, p.to_string(), full),
                                 }
                             }
                         }
-                        "toolResult" => push(&mut t.items, file, ts, "tool result", m.get("toolName").and_then(Value::as_str).map(str::to_string), text_of(&m["content"]), full, false),
-                        other => push(&mut t.items, file, ts, other, m.get("toolName").and_then(Value::as_str).map(str::to_string), { let c = text_of(&m["content"]); if c.is_empty() { m.to_string() } else { c } }, full, false),
+                        "toolResult" => push(&mut t.items, file, ts, "tool result", m.get("toolName").and_then(Value::as_str).map(str::to_string), text_of(&m["content"]), full),
+                        other => push(&mut t.items, file, ts, other, m.get("toolName").and_then(Value::as_str).map(str::to_string), { let c = text_of(&m["content"]); if c.is_empty() { m.to_string() } else { c } }, full),
                     }
                 }
                 _ => {}

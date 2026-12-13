@@ -83,9 +83,16 @@ output = 6.0
 
 Token totals come from the runs' session logs (`data/runs/<id>/sessions`); deleting a run directory makes its usage unknown.
 
+## Going back into an old conversation (step 8)
+
+Sessions stay on disk: `<data>/runs/<run>/sessions` (workers), `<data>/orchestrators/<project>/sessions`, `<data>/challenges/<id>/sessions`. No process exists for an ended session, so nothing runs and nothing is kept in tmux.
+- Read it: GUI "Transcript" on an ended run (task view and Agents view) or `agentboard run transcript <run> [--full]`. No model, no cage.
+- Continue it: GUI "Open chat" (shows the preview first) or `agentboard run chat <run>`. omp starts again in a new cage on that session; nothing is sent to it. The chat directory `<data>/chats/<id>` holds only its own scratch, lifecycle events and brief. Its login token lives in `<data>/chats/<id>/credentials/token` while it runs and is deleted when it ends (also swept by `reconcile`).
+- Real-omp check for the owner (no model needed to see the start): `agentboard run chat <run> --preview`, then `agentboard run chat <run> --no-terminal`, `tmux -L agentboard attach -t =ab-<chat id>`: omp shows the old conversation and waits; type nothing and close the window, it ends about three seconds later and `agentboard run status <run>` lists the chat.
+
 ## Backup and restore
 
-- `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) to `<data>/backups/` and never overwrites.
+- `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) of the database only to `<data>/backups/` and never overwrites. It does **not** include `<data>/evidence`, `<data>/recipe-runs`, `<data>/recipes`, the run directories or the session logs: copy those yourself if you need them (the owner decided in step 8 not to extend the backup).
 - Restore: stop GUI/CLI, copy the backup over `board.sqlite3` (delete `-wal`/`-shm` files first).
 - Exports (`agentboard export <p>`) are readable snapshots (JSON + Markdown), not a second source of truth.
 
@@ -108,7 +115,8 @@ Schema v8 (step 5) adds `recipe_pins`, `recipe_attempts`, `recipe_cases`, `evide
 | situation | what happens |
 |---|---|
 | GUI closed while the agent runs | nothing; the run keeps going in tmux. Reopen the GUI and it reconciles. |
-| the agent (omp) exits | the runner records the exit code and cause and deletes the login token; the pane stays open (`remain-on-exit`) until you close it. |
+| an orchestrator, Challenge or chat session ends | its tmux session is removed (at once when no window is attached; otherwise when the last window goes away); the conversation stays on disk. A left-over window: `agentboard orchestrator close <session>` or "Close" in the Agents view. |
+| the agent (omp) of a worker run exits | the runner records the exit code and cause and deletes the login token; the pane stays open (`remain-on-exit`) until you close it. |
 | runner or agent killed | reconcile marks the run `interrupted` (both verifiably gone) or `unknown` (agent still alive), and deletes a leftover login token. |
 | tmux server killed / machine rebooted | `interrupted`; no automatic resume. The worktree, branch, reports and the session log stay. |
 | orchestrator or Challenge session killed / runner gone | `reconcile` marks it `interrupted` (or `unknown` if omp still seems alive) and deletes its login token; the omp session directory stays and the next open continues it. |

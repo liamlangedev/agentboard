@@ -873,7 +873,7 @@ const CHAT_LOG: &str = concat!(
 );
 
 fn gui_with_ended_runs() -> (Gui, String, String, String) {
-    let mut g = Gui::with_config(|cfg, dir| {
+    let g = Gui::with_config(|cfg, dir| {
         write_standin_omp(&dir.join("bin/omp"));
         cfg.omp.binary = Some(dir.join("bin/omp"));
         cfg.omp.model = Some("stand/model".into());
@@ -965,6 +965,10 @@ struct KillTmux(String);
 impl Drop for KillTmux {
     fn drop(&mut self) {
         let _ = std::process::Command::new("tmux").args(["-L", &self.0, "kill-server"]).output();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // the socket file a killed server leaves behind
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        let _ = std::fs::remove_file(std::path::PathBuf::from(std::env::var("TMUX_TMPDIR").unwrap_or_else(|_| "/tmp".into())).join(format!("tmux-{uid}")).join(&self.0));
     }
 }
 
