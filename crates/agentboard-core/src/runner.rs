@@ -40,6 +40,9 @@ fn banner(run: &Run, plan: &CagePlan, task: &Task, run_dir: &std::path::Path) {
     if let Some(b) = &run.branch {
         println!("branch:    {}  (base {})", b, run.base_commit.clone().unwrap_or_default());
     }
+    if let Some(from) = &run.resumed_from {
+        println!("resumed:   the conversation and workspace of run {from} continue here; nothing was sent, the agent waits for you");
+    }
     println!("closing this window ends {} when it is idle; while it is working it keeps running. Detach with Ctrl-b d.", run.harness.label());
     println!();
 }

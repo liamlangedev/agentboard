@@ -474,6 +474,10 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS evidence_blobs;
     DROP TABLE IF EXISTS source_claims;
     "#,
+    // v11: a run can resume an earlier run of the same task (same conversation and workspace).
+    r#"
+    ALTER TABLE runs ADD COLUMN resumed_from TEXT;
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

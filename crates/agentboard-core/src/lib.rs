@@ -28,6 +28,7 @@ pub mod procinfo;
 pub mod proposals;
 pub mod reports;
 pub mod review;
+pub mod resume;
 pub mod runner;
 pub mod runs;
 pub mod sha256;

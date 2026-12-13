@@ -358,6 +358,8 @@ pub struct Run {
     pub boot_id: Option<String>,
     /// Agent program of this run (`pi` for every run created before omp existed).
     pub harness: Harness,
+    /// The earlier run of the same task whose conversation and workspace this run continues ("Resume").
+    pub resumed_from: Option<String>,
     /// Last explicit signal from the agent extension: working | idle | ui_prompt | unknown.
     pub activity: String,
     pub activity_at: Option<String>,

@@ -218,6 +218,7 @@ pub(crate) fn row_run(r: &Row) -> rusqlite::Result<Run> {
         pi_starttime: r.get("pi_starttime")?,
         boot_id: r.get("boot_id")?,
         harness: parse_enum(r.get("harness")?, Harness::parse)?,
+        resumed_from: r.get("resumed_from")?,
         activity: r.get("activity")?,
         activity_at: r.get("activity_at")?,
         last_event_at: r.get("last_event_at")?,

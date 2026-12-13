@@ -179,12 +179,7 @@ impl Board {
                         match self.get_repository(rid).ok().and_then(|repo| git::common_dir(Path::new(&repo.path)).ok()) {
                             Some(common) => {
                                 let c = common.display().to_string();
-                                let gm = GitMounts {
-                                    common_dir: c.clone(),
-                                    worktree_git_dir: format!("{c}/worktrees/{r}"),
-                                    run_ref_dir: format!("{c}/refs/heads/ab/{r}"),
-                                    run_log_dir: format!("{c}/logs/refs/heads/ab/{r}"),
-                                };
+                                let gm = self.worktree_git_mounts(&run, &c);
                                 if Path::new(&gm.worktree_git_dir).is_dir() && Path::new(&gm.run_ref_dir).is_dir() {
                                     git_mounts = Some(gm);
                                 } else {

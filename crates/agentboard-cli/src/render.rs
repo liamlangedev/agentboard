@@ -188,7 +188,13 @@ pub fn events(v: &[Event]) -> String {
 }
 
 pub fn preview(p: &StartPreview) -> String {
-    let mut s = format!("── start preview: task {} \"{}\" ──\n", p.task_id, clip(&one_line(&p.task_title), 60));
+    let mut s = format!("── {} preview: task {} \"{}\" ──\n", if p.resumed_from.is_some() { "RESUME" } else { "start" }, p.task_id, clip(&one_line(&p.task_title), 60));
+    if let Some(r) = &p.resumed_from {
+        s.push_str(&format!(
+            "resumes:    run {} (a NEW run of this task continues its conversation; the old run is not changed)\nconversation: {} session log file(s) copied from {}\nworkspace:  {} ({}; used as it is, writable)\nnothing is sent to the agent when it opens: it waits for you\n",
+            r.run_id, r.session_files, r.session_dir, r.workspace, if r.workspace_exists { "exists" } else { "MISSING" }
+        ));
+    }
     s.push_str(&format!("agent:      {}\n", p.harness.label()));
     if let Some(b) = &p.binary {
         s.push_str(&format!("program:    {}\n            {}\n", b.path, b.short()));
@@ -231,6 +237,14 @@ pub fn requests(v: &[StartRequest]) -> String {
     v.iter().map(|r| format!("{}  task {}  {}  by {}  {}\n", r.id, r.task_id, r.status, r.requested_by, ago(&r.requested_at))).collect()
 }
 
+pub fn resume_line(a: &agentboard_core::resume::ResumeAvailability) -> String {
+    use agentboard_core::resume::ResumeAvailability::*;
+    match a {
+        Open => "resume: possible (agentboard run resume <id> --preview shows what it would do)\n".into(),
+        Disabled(why) => format!("resume: not possible: {why}\n"),
+    }
+}
+
 pub fn runs(v: &[Run]) -> String {
     if v.is_empty() {
         return "no runs\n".into();
@@ -238,6 +252,9 @@ pub fn runs(v: &[Run]) -> String {
     let mut s = String::new();
     for r in v {
         s.push_str(&format!("{}  task {}  {:<4} {:<17} {:<7} last event: {}{}\n", r.id, r.task_id, r.harness.as_str(), r.status.as_str(), if r.caged { "caged" } else { "UNCAGED" }, r.last_event_at.as_deref().map(ago).unwrap_or_else(|| "none recorded".into()), if r.status_note.is_empty() { String::new() } else { format!("  — {}", clip(&one_line(&r.status_note), 80)) }));
+        if let Some(from) = &r.resumed_from {
+            s.push_str(&format!("    resumed from {from}\n"));
+        }
     }
     s
 }
@@ -246,6 +263,9 @@ pub fn run_detail(r: &Run, session: bool, has_final: bool, n_reports: usize) -> 
     let mut s = format!("run {} for task {} [{}]\n", r.id, r.task_id, r.status);
     if !r.status_note.is_empty() {
         s.push_str(&format!("note: {}\n", one_line(&r.status_note)));
+    }
+    if let Some(from) = &r.resumed_from {
+        s.push_str(&format!("resumed from run {from}: its conversation and workspace continue here\n"));
     }
     s.push_str(&format!("agent: {}   cage: {}   model: {}\n", r.harness.label(), if r.caged { "active" } else { "NONE (uncaged run)" }, r.model.clone().unwrap_or_else(|| format!("{} default", r.harness.label()))));
     s.push_str(&format!("tmux session: {} ({})\n", r.tmux_session, if session { "exists" } else { "not found" }));

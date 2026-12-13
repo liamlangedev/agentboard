@@ -43,6 +43,8 @@ pub struct StartOpts {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StartPreview {
+    /// Set when this start RESUMES an earlier run (see `resume.rs`); otherwise it is a new run.
+    pub resumed_from: Option<ResumeInfo>,
     pub task_id: String,
     pub task_title: String,
     pub harness: Harness,
@@ -61,6 +63,18 @@ pub struct StartPreview {
     pub warnings: Vec<String>,
     /// Reasons the start is impossible right now.
     pub blockers: Vec<String>,
+}
+
+/// What a resumed start continues, shown in its preview.
+#[derive(Clone, Debug, Serialize)]
+pub struct ResumeInfo {
+    pub run_id: String,
+    /// Session log directory of the old run (a copy of it goes to the new run).
+    pub session_dir: String,
+    pub session_files: usize,
+    /// The workspace of the old run exists on disk (a start is refused when it does not).
+    pub workspace_exists: bool,
+    pub workspace: String,
 }
 
 /// Program argument vector and extra environment variables of an agent process.
@@ -90,7 +104,7 @@ pub fn removed_harness_message(h: Harness) -> String {
     format!("the agent program '{}' was removed from AgentBoard; omp is the only one (old runs stay readable)", h.as_str())
 }
 
-fn with_run_id(mut p: StartPreview, run_id: &str) -> StartPreview {
+pub(crate) fn with_run_id(mut p: StartPreview, run_id: &str) -> StartPreview {
     let swap = |s: &str| s.replace("r-0000000000", run_id);
     p.branch = p.branch.map(|b| swap(&b));
     p.worktree_path = p.worktree_path.map(|b| swap(&b));
@@ -144,7 +158,7 @@ fn git_identity(repo: Option<&Path>) -> (String, String) {
 
 /// `.env*` files at the top of the future workspace (a committed file of the base commit, or a file of
 /// the registered folder). omp loads project `.env` files into its own environment.
-fn dotenv_files(b: &Board, task: &Task, workdir: &Path, base_commit: Option<&str>) -> Vec<String> {
+pub(crate) fn dotenv_files(b: &Board, task: &Task, workdir: &Path, base_commit: Option<&str>) -> Vec<String> {
     let names: Vec<String> = match (&task.repository_id, base_commit) {
         (Some(rid), Some(c)) => match b.get_repository(rid) {
             Ok(r) => git::root_files(Path::new(&r.path), c),
@@ -163,10 +177,55 @@ fn safe_component(s: &str) -> bool {
 }
 
 impl Board {
-    fn paths_for_run(&self, task: &Task, run_id: &str) -> (PathBuf, PathBuf) {
+    pub(crate) fn paths_for_run(&self, task: &Task, run_id: &str) -> (PathBuf, PathBuf) {
         let run_dir = self.cfg.run_dir(run_id);
         let wt = self.cfg.worktree_root().join(&task.project_id).join(&task.id).join(run_id);
         (run_dir, wt)
+    }
+
+    /// What every omp start shows and needs from omp itself: the exact program, the model as it will be
+    /// passed (`--model`), and the login hand-over. Problems go into `blockers`.
+    pub(crate) fn omp_agent_part(&self, chosen_model: Option<&str>, blockers: &mut Vec<String>, warnings: &mut Vec<String>) -> (Option<BinaryIdentity>, Option<String>, Option<AgentPlan>) {
+        let mut binary: Option<BinaryIdentity> = None;
+        let mut agent: Option<AgentPlan> = None;
+        let mut model_shown: Option<String> = None;
+        match omp::identity(&self.cfg) {
+            Err(e) => blockers.push(e.to_string()),
+            Ok((id, missing)) => {
+                if !missing.is_empty() {
+                    blockers.push(format!("this omp ({}) lacks required capabilities, so no run is started: {}", id.version, missing.join(", ")));
+                }
+                if !id.version.contains(omp::TESTED_VERSION) {
+                    warnings.push(format!("omp version {} was not tested with this AgentBoard (tested: {}); its flags and settings are verified at every start", id.version, omp::TESTED_VERSION));
+                }
+                binary = Some(id);
+            }
+        }
+        match omp::effective_model(&self.cfg, chosen_model) {
+            Err(e) => blockers.push(e.to_string()),
+            Ok(m) => {
+                model_shown = Some(m.clone());
+                match omp::credential_plan(&self.cfg, &m) {
+                    Err(e) => blockers.push(e.to_string()),
+                    Ok(cp) => {
+                        agent = Some(AgentPlan {
+                            harness: "omp".into(),
+                            binary: binary.clone(),
+                            credential_provider: cp.as_ref().map(|c| c.0.clone()),
+                            credential_env: cp.map(|c| c.1),
+                            thinking: omp::effective_thinking(&self.cfg).unwrap_or_else(|e| {
+                                blockers.push(e.to_string());
+                                None
+                            }),
+                        });
+                    }
+                }
+            }
+        }
+        if agent.is_none() && binary.is_some() {
+            agent = Some(AgentPlan { harness: "omp".into(), binary: binary.clone(), credential_provider: None, credential_env: None, thinking: None });
+        }
+        (binary, model_shown, agent)
     }
 
     /// Everything a human must see before a run starts. Read-only.
@@ -203,43 +262,7 @@ impl Board {
         let mut agent: Option<AgentPlan> = None;
         let mut model_shown: Option<String> = opts.model.clone();
         if harness == Harness::Omp {
-            model_shown = None;
-            match omp::identity(&self.cfg) {
-                Err(e) => blockers.push(e.to_string()),
-                Ok((id, missing)) => {
-                    if !missing.is_empty() {
-                        blockers.push(format!("this omp ({}) lacks required capabilities, so no run is started: {}", id.version, missing.join(", ")));
-                    }
-                    if !id.version.contains(omp::TESTED_VERSION) {
-                        warnings.push(format!("omp version {} was not tested with this AgentBoard (tested: {}); its flags and settings are verified at every start", id.version, omp::TESTED_VERSION));
-                    }
-                    binary = Some(id);
-                }
-            }
-            match omp::effective_model(&self.cfg, opts.model.as_deref()) {
-                Err(e) => blockers.push(e.to_string()),
-                Ok(m) => {
-                    model_shown = Some(m.clone());
-                    match omp::credential_plan(&self.cfg, &m) {
-                        Err(e) => blockers.push(e.to_string()),
-                        Ok(cp) => {
-                            agent = Some(AgentPlan {
-                                harness: "omp".into(),
-                                binary: binary.clone(),
-                                credential_provider: cp.as_ref().map(|c| c.0.clone()),
-                                credential_env: cp.map(|c| c.1),
-                                thinking: omp::effective_thinking(&self.cfg).unwrap_or_else(|e| {
-                                    blockers.push(e.to_string());
-                                    None
-                                }),
-                            });
-                        }
-                    }
-                }
-            }
-            if agent.is_none() && binary.is_some() {
-                agent = Some(AgentPlan { harness: "omp".into(), binary: binary.clone(), credential_provider: None, credential_env: None, thinking: None });
-            }
+            (binary, model_shown, agent) = self.omp_agent_part(opts.model.as_deref(), &mut blockers, &mut warnings);
         }
         let caged = !opts.uncaged;
         if opts.uncaged && self.cfg.cage.required {
@@ -353,6 +376,7 @@ impl Board {
         let _ = who;
         let _ = repo_path;
         Ok(StartPreview {
+            resumed_from: None,
             task_id: task.id.clone(),
             task_title: task.title.clone(),
             harness,
@@ -447,7 +471,7 @@ impl Board {
 
     /// Inside the reservation transaction: the start request (if any), the run row, the task move.
     #[allow(clippy::too_many_arguments)]
-    fn reserve_run(&self, c: &rusqlite::Connection, actor: &Actor, task: &Task, preview: &StartPreview, request_id: Option<&str>, run_id: &str, tmux_name: &str) -> AbResult<()> {
+    pub(crate) fn reserve_run(&self, c: &rusqlite::Connection, actor: &Actor, task: &Task, preview: &StartPreview, request_id: Option<&str>, run_id: &str, tmux_name: &str) -> AbResult<()> {
         let task_id = task.id.as_str();
         let ts = now();
         let model = preview.model.clone();
@@ -471,12 +495,12 @@ impl Board {
             return Err(conflict!("task {task_id} already has an active run"));
         }
         c.execute(
-            "INSERT INTO runs (id,task_id,project_id,status,status_note,caged,permissions,tmux_session,workdir,repository_id,worktree_path,branch,base_ref,base_commit,model,created_by,created_at,boot_id,harness)
-             VALUES (?,?,?,'starting','preparing',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO runs (id,task_id,project_id,status,status_note,caged,permissions,tmux_session,workdir,repository_id,worktree_path,branch,base_ref,base_commit,model,created_by,created_at,boot_id,harness,resumed_from)
+             VALUES (?,?,?,'starting','preparing',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 run_id, task_id, task.project_id, preview.caged as i64, permissions.to_string(), tmux_name,
                 preview.workdir, task.repository_id, preview.worktree_path, preview.branch, preview.base_ref,
-                preview.base_commit, model, actor.label(), ts, procinfo::boot_id(), preview.harness.as_str()
+                preview.base_commit, model, actor.label(), ts, procinfo::boot_id(), preview.harness.as_str(), preview.resumed_from.as_ref().map(|r| r.run_id.clone())
             ],
         )?;
         if task.status == TaskStatus::Ready {
@@ -487,15 +511,20 @@ impl Board {
         }
         log_event(
             c, &actor.label(), Some(&task.project_id), Some(task_id), Some(run_id), "run.created",
-            &format!("{} {} run", if preview.caged { "caged" } else { "UNCAGED" }, preview.harness.label()),
-            json!({"caged": preview.caged, "harness": preview.harness.as_str(), "binary": preview.binary, "base_ref": preview.base_ref, "base_commit": preview.base_commit, "branch": preview.branch, "worktree": preview.worktree_path, "model": model}),
-        )
+            &format!("{} {} run{}", if preview.caged { "caged" } else { "UNCAGED" }, preview.harness.label(), preview.resumed_from.as_ref().map(|r| format!(", resumed from {}", r.run_id)).unwrap_or_default()),
+            json!({"caged": preview.caged, "harness": preview.harness.as_str(), "binary": preview.binary, "base_ref": preview.base_ref, "base_commit": preview.base_commit, "branch": preview.branch, "worktree": preview.worktree_path, "model": model, "resumed_from": preview.resumed_from.as_ref().map(|r| r.run_id.clone())}),
+        )?;
+        if let Some(r) = &preview.resumed_from {
+            // the old run itself is not changed; only its history learns that it was continued
+            log_event(c, &actor.label(), Some(&task.project_id), Some(task_id), Some(&r.run_id), "run.resumed", &format!("continued as run {run_id}"), json!({"resumed_as": run_id}))?;
+        }
+        Ok(())
     }
 
     /// After the reservation: prepare the run's files and the cage, then spawn the runner in tmux. Any
     /// failure marks this run failed (nothing is deleted) and returns the error.
     #[allow(clippy::too_many_arguments)]
-    fn launch_run(&self, actor: &Actor, task: &Task, run_id: &str, tmux_name: &str, preview: &StartPreview, opts: &StartOpts, was_ready: bool) -> AbResult<Run> {
+    pub(crate) fn launch_run(&self, actor: &Actor, task: &Task, run_id: &str, tmux_name: &str, preview: &StartPreview, opts: &StartOpts, was_ready: bool) -> AbResult<Run> {
         let task_id = task.id.as_str();
         let (run_dir, wt) = self.paths_for_run(task, run_id);
         let workdir = PathBuf::from(&preview.workdir);
@@ -573,7 +602,14 @@ impl Board {
             let _ = std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700));
         }
         // Workspace
-        if let Some(rid) = &task.repository_id {
+        if let Some(r) = &pv.resumed_from {
+            // Resume: the old workspace is used as it is (checked at the preview and again here), and the
+            // old session log is copied, so the old run stays exactly as it ended.
+            if !Path::new(&r.workspace).is_dir() {
+                return Err(envfail!("the workspace {} of run {} is gone; nothing was started", r.workspace, r.run_id));
+            }
+            copy_session_log(Path::new(&r.session_dir), &run_dir.join("sessions"))?;
+        } else if let Some(rid) = &task.repository_id {
             let repo = PathBuf::from(self.get_repository(rid)?.path);
             let branch = pv.branch.clone().ok_or_else(|| envfail!("no branch computed"))?;
             let base = pv.base_commit.clone().ok_or_else(|| envfail!("no base commit"))?;
@@ -636,6 +672,12 @@ impl Board {
             s.push_str(&format!("- git branch: {} (base {} = {})\n", b, pv.base_ref.clone().unwrap_or_default(), pv.base_commit.clone().unwrap_or_default()));
         }
         s.push('\n');
+        if let Some(r) = &pv.resumed_from {
+            s.push_str(&format!(
+                "## This is a RESUMED run\nYour earlier conversation on this task (run {}) continues in this session; its messages are above. The workspace is the same one, and it can have changed since your last turn (the owner may have edited it). Nothing was sent to you when this session opened: do not start working on your own, wait for the owner's first message here. Reports from now on belong to this run ({}).\n\n",
+                r.run_id, run_id
+            ));
+        }
         let mut sec = |t: &str, v: &str| {
             if !v.trim().is_empty() {
                 s.push_str(&format!("## {t}\n{}\n\n", v.trim()));
@@ -690,7 +732,7 @@ impl Board {
                 let agent = plan.agent.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no agent section".into()))?;
                 let bin = agent.binary.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no omp binary identity".into()))?;
                 let model = run.model.clone().ok_or_else(|| AbError::Invalid("omp run without a model".into()))?;
-                Ok(omp::command(&self.cfg.run_dir(&run.id), plan.caged, &self.omp_extension_host_path(), Path::new(&bin.path), &model, agent, self.cfg.omp.autostart))
+                Ok(omp::command(&self.cfg.run_dir(&run.id), plan.caged, &self.omp_extension_host_path(), Path::new(&bin.path), &model, agent, self.cfg.omp.autostart, run.resumed_from.is_some()))
             }
         }
     }
@@ -897,6 +939,24 @@ pub fn assert_safe_component(s: &str) -> AbResult<()> {
 #[allow(dead_code)]
 fn _unused(_: &Config) {}
 
+/// Copy the plain files of an old session log directory (never links, no lock files).
+pub(crate) fn copy_session_log(from: &Path, to: &Path) -> AbResult<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let name = e.file_name();
+        if name.to_string_lossy().contains(".lock") {
+            continue;
+        }
+        let ft = e.file_type()?;
+        if ft.is_dir() {
+            copy_session_log(&e.path(), &to.join(&name))?;
+        } else if ft.is_file() {
+            std::fs::copy(e.path(), to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
 impl Board {
     /// Show what a caged run can see and write (uses the run's stored cage plan).
     pub fn cage_inspect(&self, run_id: &str, extra_hidden: &[String]) -> AbResult<String> {
@@ -915,6 +975,6 @@ impl Board {
 }
 
 /// Starting a run is the owner's action (the actor `user`).
-fn require_start_actor(actor: &Actor) -> AbResult<()> {
+pub(crate) fn require_start_actor(actor: &Actor) -> AbResult<()> {
     require_user(actor, "starting a run")
 }

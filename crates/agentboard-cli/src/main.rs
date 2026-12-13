@@ -527,6 +527,29 @@ enum RunCmd {
         #[arg(long)]
         print: bool,
     },
+    /// Resume an ENDED run (user only): a NEW run of the same task that continues the old conversation (omp's
+    /// session log is copied and continued) in the same workspace (it must still exist, and no other live run
+    /// may use it). The worker extension and the task brief are loaded, so reports keep arriving on the task;
+    /// nothing is sent to the agent when it opens, it waits for you. The old run is not changed.
+    /// `--preview` prints what would happen and stops. Use `run start` for a fresh conversation.
+    Resume {
+        id: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Resume WITHOUT cage (full access as your user; shown in the preview and flagged forever).
+        #[arg(long)]
+        uncaged: bool,
+        /// Extra read-only path inside the cage (the old run's extra paths are not granted again).
+        #[arg(long = "ro")]
+        extra_ro: Vec<PathBuf>,
+        /// Extra WRITABLE path inside the cage.
+        #[arg(long = "rw")]
+        extra_rw: Vec<PathBuf>,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        no_terminal: bool,
+    },
     /// Open the conversation of an ENDED run again (user only): omp continues the old session in a new cage
     /// on the run's workspace (writable only while it still exists). Nothing is sent to the agent when it
     /// opens, the task and the run are not changed. A live chat is only attached to. Use `run terminal` for a live run.
@@ -1115,6 +1138,16 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let r = b.start_run(&ctx.actor, &task, &opts, None)?;
             started(ctx, &r, !no_terminal)?;
         }
+        RunCmd::Resume { id, model, uncaged, extra_ro, extra_rw, preview, no_terminal } => {
+            let opts = StartOpts { uncaged, extra_ro, extra_rw, model, ..Default::default() };
+            if preview {
+                let p = b.resume_preview(&id, &opts)?;
+                emit(ctx, serde_json::to_value(&p)?, || render::preview(&p));
+                return Ok(());
+            }
+            let r = b.resume_run(&ctx.actor, &id, &opts)?;
+            started(ctx, &r, !no_terminal)?;
+        }
         RunCmd::Request { task, o, note } => {
             let opts = start_opts(&o)?;
             let req = b.create_start_request(&ctx.actor, &task, serde_json::to_value(&opts)?, &note)?;
@@ -1158,7 +1191,8 @@ fn run(ctx: &Ctx, c: RunCmd) -> AbResult<()> {
             let usage = agentboard_core::usage::run_usage(&b.cfg, &id);
             let chats = b.list_chats(&agentboard_core::chat::ChatSource::Run(id.clone()))?;
             let chat = b.chat_availability(&agentboard_core::chat::ChatSource::Run(id.clone()))?;
-            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages, "usage": usage, "chats": chats, "chat": chat}), || render::run_detail(&r, session, has_final, reports.len()) + &agentboard_core::usage::run_usage_text(&usage) + "\n" + &render::messages(&messages) + &render::chats(&chats));
+            let resume = b.resume_availability(&id)?;
+            emit(ctx, json!({"run": r, "tmux_session_exists": session, "final_report": if has_final {"received"} else if r.status.is_active() {"pending"} else {"missing"}, "reports": reports.len(), "messages": messages, "usage": usage, "chats": chats, "chat": chat, "resume": resume}), || render::run_detail(&r, session, has_final, reports.len()) + &agentboard_core::usage::run_usage_text(&usage) + "\n" + &render::messages(&messages) + &render::chats(&chats) + &render::resume_line(&resume));
         }
         RunCmd::Terminal { id, print } => {
             if print {
