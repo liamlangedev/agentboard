@@ -133,7 +133,6 @@ fn no_hermes_or_pi_worker_code_path_remains() {
         "crates/agentboard-core/tests/cutover.rs",      // this test
         "crates/agentboard-core/src/config.rs",         // LEGACY_SECTIONS: old [pi]/[hermes] keys are ignored
         "crates/agentboard-core/src/cage.rs",           // ~/.pi/agent and ~/.hermes stay hidden from every cage
-        "crates/agentboard-core/tests/fixtures/recipes/probe/probe.py", // the recipe probe checks the same paths are hidden
         "crates/agentboard-cli/tests/omp_real.rs",      // checks ~/.pi is hidden in the real cage
         "docs/acceptance.md", "docs/operations.md", "docs/security.md", "README.md", // historical notes / removal notes
         "docs/handoff/ui-compact-rework.md",

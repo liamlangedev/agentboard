@@ -62,13 +62,10 @@ allow_noninteractive_start = false   # legacy, ignored: only the actor `user` st
 4. What it asks for appears as start requests (Agents view / `run requests`); tick several and start them with one click. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
 5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session and sends it only what changed since its last open (the first open sends the full state). The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
 
-## Recipe evidence (step 5)
+## Leftover recipe data
 
-- `<data>/recipes/<name>/` is where `recipe <name>` looks for a recipe given by name; any other directory works with its path.
-- `<data>/recipe-runs/<attempt id>/` holds the staged recipe copy, `params.json` and the raw output of an attempt (kept as audit material; delete a directory only for attempts you no longer need).
-- `<data>/evidence/<aa>/<sha256>` holds the artifacts (plots, tables) of attempts, content addressed.
-- `agentboard backup` copies the database only. The evidence files and attempt directories are **not** in a backup yet: copy `<data>/evidence` and `<data>/recipe-runs` yourself if you need them after a restore. A missing blob is reported when it is read (`stored artifact file ... not found`), the case row and its hash stay.
-- Host prerequisites for recipes: `bwrap` as for runs, plus whatever interpreter the recipe's entry names (`python3` for the examples; Matplotlib is used by the plot example when present).
+The removed recipe feature may have left `<data>/recipes`, `<data>/recipe-runs` or `<data>/evidence` on disk. `agentboard doctor` reports these directories and their sizes. They are never automatically deleted; delete them by hand if no longer needed.
+
 
 ## Usage display and prices (step 6)
 
@@ -92,17 +89,17 @@ Sessions stay on disk: `<data>/runs/<run>/sessions` (workers), `<data>/orchestra
 
 ## Backup and restore
 
-- `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) of the database only to `<data>/backups/` and never overwrites. It does **not** include `<data>/evidence`, `<data>/recipe-runs`, `<data>/recipes`, the run directories or the session logs: copy those yourself if you need them (the owner decided in step 8 not to extend the backup).
+- `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) of the database only to `<data>/backups/` and never overwrites. It does not include run directories or session logs: copy those yourself if needed.
 - Restore: stop GUI/CLI, copy the backup over `board.sqlite3` (delete `-wal`/`-shm` files first).
 - Exports (`agentboard export <p>`) are readable snapshots (JSON + Markdown), not a second source of truth.
 
 ## Migrations
 
-Schema version lives in `PRAGMA user_version`. New versions only add migrations; data is never deleted by an update. A database written by a newer AgentBoard is refused, not modified.
+Schema version lives in `PRAGMA user_version`. A database written by a newer AgentBoard is refused, not modified. Migrations preserve unrelated board data.
 
 Schema v6 (step 4) adds `reports.raw_body`, `candidates` and `proposal_decisions`; old reports keep their order and are read as report schema 1; history from before it reads as unbound in a review.
 
-Schema v8 (step 5) adds `recipe_pins`, `recipe_attempts`, `recipe_cases`, `evidence_blobs`, `test_links` and `source_claims`; nothing existing changes.
+Schema v10 removes the obsolete recipe and source-claim tables; their files on disk are left untouched.
 
 ## After the cutover: Hermes and Pi are gone
 

@@ -344,7 +344,7 @@ fn migration_gives_existing_tasks_their_creation_order() {
     new_task(&b, &p.id, "A");
     new_task(&b, &p.id, "B");
     // simulate a pre-queue (v1) database, then reopen so the migration runs
-    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP INDEX tasks_order; ALTER TABLE tasks DROP COLUMN position; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 1).unwrap();
     drop(b);
@@ -362,7 +362,7 @@ fn migration_v4_adds_the_harness_and_old_runs_read_as_pi() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v3 database: the schema before runs had a harness
-    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; ALTER TABLE runs DROP COLUMN harness; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 3).unwrap();
     drop(b);
@@ -388,7 +388,7 @@ fn migration_v5_adds_messages_sessions_and_notes_and_leaves_old_data_alone() {
     let t = new_task(&b, &p.id, "T");
     insert_run(&b, &t, "r-aaaaaaaaa1", "exited").unwrap();
     // a v4 database: before messages, advisory sessions and notes existed
-    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE candidates; DROP TABLE proposal_decisions; ALTER TABLE reports DROP COLUMN raw_body; DROP TABLE run_messages; DROP TABLE advisory_runs; DROP TABLE task_notes;").unwrap();
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.pragma_update(None, "user_version", 4).unwrap();
     drop(b);
@@ -504,7 +504,7 @@ fn migration_v7_drops_the_nonce_table_adds_the_seen_markers_and_keeps_all_data()
     let theirs = b.create_task(&orchestrator, &NewTask { project_id: p.id.clone(), title: "theirs".into(), ..Default::default() }).unwrap();
     let dec = b.add_decision(&orchestrator, &p.id, None, "Q", "", None).unwrap();
     insert_run(&b, &mine, "r-aaaaaaaaa1", "exited").unwrap();
-    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE test_links; DROP TABLE recipe_cases; DROP TABLE recipe_attempts; DROP TABLE recipe_pins; DROP TABLE evidence_blobs; DROP TABLE source_claims;").unwrap();
+    b.conn.execute_batch("DROP TABLE advisory_messages; DROP TABLE IF EXISTS test_links; DROP TABLE IF EXISTS recipe_cases; DROP TABLE IF EXISTS recipe_attempts; DROP TABLE IF EXISTS recipe_pins; DROP TABLE IF EXISTS evidence_blobs; DROP TABLE IF EXISTS source_claims;").unwrap();
     // a v6 database: the nonce table still exists, none of the v7 columns do
     b.conn.execute_batch(BEFORE_V7).unwrap();
     b.conn.execute_batch("CREATE TABLE consumed_confirmations (nonce TEXT PRIMARY KEY, consumed_at TEXT NOT NULL); INSERT INTO consumed_confirmations VALUES ('n', 'x');").unwrap();

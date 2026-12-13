@@ -31,6 +31,30 @@ fn sysctl(path: &str) -> Option<String> {
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
+fn directory_size(path: &std::path::Path) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        total += if metadata.is_dir() { directory_size(&entry.path())? } else { metadata.len() };
+    }
+    Ok(total)
+}
+
+fn leftover_checks(data: &std::path::Path) -> Vec<Check> {
+    ["evidence", "recipe-runs", "recipes"].iter().filter_map(|name| {
+        let path = data.join(name);
+        if !path.is_dir() {
+            return None;
+        }
+        let size = directory_size(&path).map(|n| format!("{n} bytes")).unwrap_or_else(|_| "size unavailable".into());
+        Some(c("leftover recipe data", "warn", format!("{}, {size}; safe to delete by hand", path.display())))
+    }).collect()
+}
+
 pub fn run_checks(cfg: &Config) -> Vec<Check> {
     let mut v = vec![];
     v.push(c("host", "ok", format!("{} ({})", out("uname", &["-sr"]).unwrap_or_default(), std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown session type".into()))));
@@ -64,6 +88,7 @@ pub fn run_checks(cfg: &Config) -> Vec<Check> {
     v.push(if out("bspc", &["query", "-N", "-n", "focused"]).is_some() { c("bspwm (bspc)", "ok", "bspc reachable; focusing existing windows is possible") } else { c("bspwm (bspc)", "warn", "bspc not reachable; terminals are always opened anew") });
     v.push(if out("xprop", &["-root", "_NET_SUPPORTED"]).is_some() { c("xprop", "ok", "available (used to identify windows)") } else { c("xprop", "warn", "xprop missing/unusable; cannot detect already open windows") });
     let data = cfg.data_dir();
+    v.extend(leftover_checks(&data));
     let free = free_bytes(&data).map(|b| b / 1024 / 1024);
     match free {
         Some(mb) if mb < cfg.paths.min_free_mb => v.push(c("disk", "warn", format!("{mb} MB free at {} (below min_free_mb={})", data.display(), cfg.paths.min_free_mb))),
@@ -149,4 +174,22 @@ fn device_check(cfg: &Config, v: &mut Vec<Check>) {
     let unusable: Vec<&str> = nodes.iter().filter(|n| !n.accessible).map(|n| n.class.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let detail = format!("{} (nodes are passed whether or not your user may open them; group membership decides: serial ports need `dialout`, cameras `video`)", crate::devices::summary(&nodes));
     v.push(c("devices", if nodes.iter().any(|n| n.class == "serial" && !n.accessible) && !nodes.iter().any(|n| n.class == "serial" && n.accessible) { "warn" } else { "ok" }, if unusable.is_empty() { detail } else { format!("{detail}; not usable now: {}", unusable.join(", ")) }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leftovers_are_reported_without_removing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evidence");
+        std::fs::create_dir_all(path.join("nested")).unwrap();
+        std::fs::write(path.join("nested/data"), b"hello").unwrap();
+        let checks = leftover_checks(dir.path());
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].name, "leftover recipe data");
+        assert_eq!(checks[0].detail, format!("{}, 5 bytes; safe to delete by hand", path.display()));
+        assert_eq!(std::fs::read(path.join("nested/data")).unwrap(), b"hello");
+    }
 }

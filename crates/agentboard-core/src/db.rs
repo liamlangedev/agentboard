@@ -465,6 +465,15 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE(advisory_id, seq)
     );
     "#,
+    // v10: retire offline recipe data. Dependent tables must be dropped first with foreign keys enabled.
+    r#"
+    DROP TABLE IF EXISTS test_links;
+    DROP TABLE IF EXISTS recipe_cases;
+    DROP TABLE IF EXISTS recipe_attempts;
+    DROP TABLE IF EXISTS recipe_pins;
+    DROP TABLE IF EXISTS evidence_blobs;
+    DROP TABLE IF EXISTS source_claims;
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -535,5 +544,50 @@ pub fn with_tx<T>(conn: &Connection, f: impl FnOnce(&Connection) -> AbResult<T>)
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_v10_removes_populated_recipe_tables_and_preserves_chat_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS[..9].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1).unwrap();
+        }
+        conn.execute_batch(r#"
+            INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','project','now','now');
+            INSERT INTO tasks(id,project_id,title,type,status,created_at,updated_at,status_changed_at) VALUES('t','p','task','general','backlog','now','now','now');
+            INSERT INTO runs(id,task_id,project_id,status,caged,tmux_session,workdir,created_by,created_at) VALUES('r','t','p','exited',1,'session','work','user','now');
+            INSERT INTO reports(id,run_id,task_id,source,received_at,valid) VALUES('b','r','t','user','now',1);
+            INSERT INTO candidates(id,project_id,task_id,run_id,kind,reason,provisional,root,digest,captured_at) VALUES('c','p','t','r','manifest','review',0,'work','digest','now');
+            INSERT INTO recipe_pins VALUES('digest','name','1','path','entry','now','user');
+            INSERT INTO recipe_attempts(id,project_id,task_id,run_id,candidate_id,candidate_digest,recipe_name,recipe_version,recipe_digest,recipe_path,entry,parameters,inputs,inputs_digest,inventory,inventory_digest,limits,environment,status,dir,started_by,started_at) VALUES('a','p','t','r','c','digest','name','1','digest','path','entry','{}','[]','digest','[]','digest','{}','{}','complete','dir','user','now');
+            INSERT INTO recipe_cases(attempt_id,case_id,seq,status) VALUES('a','case',0,'ok');
+            INSERT INTO evidence_blobs VALUES('blob',5,'text','now');
+            INSERT INTO test_links(report_id,idx,attempt_id,linked_by,linked_at) VALUES('b',0,'a','user','now');
+            INSERT INTO source_claims(id,project_id,task_id,claim,source_type,created_by,created_at) VALUES('s','p','t','claim','book','user','now');
+            INSERT INTO advisory_runs(id,project_id,kind,status,tmux_session,dir,created_by,created_at,source_run_id,workspace,workspace_mode) VALUES('o','p','chat','exited','session','dir','user','now','r','work','read-only');
+            INSERT INTO advisory_messages(id,advisory_id,project_id,task_id,seq,sender,text,created_at) VALUES('m','o','p','t',1,'user','preserve','now');
+        "#).unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+        for table in ["recipe_pins", "recipe_attempts", "recipe_cases", "evidence_blobs", "test_links", "source_claims"] {
+            let count: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1", [table], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        assert_eq!(conn.query_row("SELECT text FROM advisory_messages WHERE id='m'", [], |r| r.get::<_, String>(0)).unwrap(), "preserve");
+        assert_eq!(conn.query_row("SELECT workspace FROM advisory_runs WHERE id='o'", [], |r| r.get::<_, String>(0)).unwrap(), "work");
+        assert_eq!(conn.query_row("SELECT title FROM tasks WHERE id='t'", [], |r| r.get::<_, String>(0)).unwrap(), "task");
+        assert_eq!(conn.query_row("SELECT count(*) FROM candidates WHERE id='c'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM reports WHERE id='b'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 }

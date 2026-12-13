@@ -47,4 +47,6 @@ Conditions: release build, window 1000x560 (floating), projects/board view, one 
 
 ## Step 5: offline recipes and the evidence view
 
+Historical only: the recipe feature and evidence view described below have since been removed.
+
 Automated, no agent and no model: `crates/agentboard-core/tests/recipes.rs` (19 tests: recompute a known pass and a known failure, tampered and worker-written recipes, owner-only approve and run, every contract violation, timeout, output size, process and memory limits, candidate changed during a run, the cage probe from inside the cage, artifact checks, paired and exploratory comparison, links and the review), `crates/agentboard-cli/tests/recipes.rs` (4 tests through the real binary) and one headless GUI test (case table with failing cases first, a stored plot drawn, the exploratory label). Not verified: a recipe with a real simulator or ML workload, recipes on another machine, a hand-clicked GUI.
