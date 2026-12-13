@@ -732,7 +732,7 @@ impl Board {
                 let agent = plan.agent.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no agent section".into()))?;
                 let bin = agent.binary.as_ref().ok_or_else(|| AbError::Invalid("stored cage plan has no omp binary identity".into()))?;
                 let model = run.model.clone().ok_or_else(|| AbError::Invalid("omp run without a model".into()))?;
-                Ok(omp::command(&self.cfg.run_dir(&run.id), plan.caged, &self.omp_extension_host_path(), Path::new(&bin.path), &model, agent, self.cfg.omp.autostart, run.resumed_from.is_some()))
+                Ok(omp::command(&self.cfg.run_dir(&run.id), plan.caged, &self.omp_extension_host_path(), Path::new(&bin.path), &model, agent, if run.resumed_from.is_some() { omp::Launch::Resume } else { omp::Launch::Fresh { autostart: self.cfg.omp.autostart } }))
             }
         }
     }

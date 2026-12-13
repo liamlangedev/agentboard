@@ -605,12 +605,21 @@ pub const AUTOSTART_MESSAGE: &str = "Start working on the task described in the 
 /// `$1` token file, `$2` variable name, the rest is the command.
 const LAUNCHER: &str = r#"T=; if [ -r "$1" ]; then IFS= read -r T < "$1"; fi; if [ -z "$T" ]; then echo "agentboard: the login token file is missing or empty" >&2; exit 70; fi; export "$2=$T"; unset T; shift 2; exec "$@""#;
 
+/// How an omp worker is launched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// A new conversation; `autostart` sends the opening message.
+    Fresh { autostart: bool },
+    /// The conversation of an earlier run continues; nothing is sent.
+    Resume,
+}
+
 /// argv and extra environment for omp. Caged: paths inside the cage. Uncaged: host paths and a
 /// per-run agent directory (the login still arrives through the token file, never through ~/.omp).
 ///
-/// `resume`: the run continues an earlier conversation (`--continue` on the session directory, which holds a
-/// copy of the old session log) and nothing is sent to the agent, whatever `autostart` says: it waits for the owner.
-pub fn command(run_dir: &Path, caged: bool, ext_host: &Path, bin_host: &Path, model: &str, plan: &AgentPlan, autostart: bool, resume: bool) -> (Vec<String>, Vec<(String, String)>) {
+/// A resumed run continues an earlier conversation (`--continue` on the session directory, which holds a
+/// copy of the old session log) and nothing is sent to the agent, whatever `[omp] autostart` says: it waits for the owner.
+pub fn command(run_dir: &Path, caged: bool, ext_host: &Path, bin_host: &Path, model: &str, plan: &AgentPlan, launch: Launch) -> (Vec<String>, Vec<(String, String)>) {
     let (bin, ext, sessions, brief, cred) = if caged {
         (BIN_INSIDE.to_string(), EXT_INSIDE.to_string(), cage::SESSIONS_DIR.to_string(), format!("{}/brief.md", cage::IN_DIR), CRED_INSIDE.to_string())
     } else {
@@ -632,11 +641,10 @@ pub fn command(run_dir: &Path, caged: bool, ext_host: &Path, bin_host: &Path, mo
         args.push("--thinking".into());
         args.push(t.clone());
     }
-    if resume {
-        args.push("--continue".into());
-    }
-    if autostart && !resume {
-        args.push(AUTOSTART_MESSAGE.into());
+    match launch {
+        Launch::Resume => args.push("--continue".into()),
+        Launch::Fresh { autostart: true } => args.push(AUTOSTART_MESSAGE.into()),
+        Launch::Fresh { autostart: false } => {}
     }
     let argv = match &plan.credential_env {
         Some(env) => {
@@ -763,7 +771,7 @@ mod tests {
     #[test]
     fn the_login_is_never_on_the_command_line() {
         let plan = AgentPlan { harness: "omp".into(), binary: None, credential_provider: Some("openai-codex".into()), credential_env: Some("OPENAI_CODEX_OAUTH_TOKEN".into()), thinking: Some("high".into()) };
-        let (argv, env) = command(Path::new("/run"), true, Path::new("/x/ext.ts"), Path::new("/x/omp"), "openai-codex/gpt-6-luna", &plan, true, false);
+        let (argv, env) = command(Path::new("/run"), true, Path::new("/x/ext.ts"), Path::new("/x/omp"), "openai-codex/gpt-6-luna", &plan, Launch::Fresh { autostart: true });
         let line = argv.join(" ");
         assert!(line.contains("--no-spotlight") && line.contains("--no-judge") && line.contains("--no-title") && line.contains("--no-extensions"), "{line}");
         assert!(line.contains("-e /agentboard/ext/agentboard-omp.ts") && line.contains("--append-system-prompt /agentboard/in/brief.md"), "{line}");
@@ -772,7 +780,7 @@ mod tests {
         assert_eq!(&argv[..2], ["/bin/sh", "-c"]);
         assert!(env.is_empty(), "caged: the environment comes from the cage");
         let plan = AgentPlan { credential_env: None, ..plan };
-        let (argv, _) = command(Path::new("/run"), true, Path::new("/x/ext.ts"), Path::new("/x/omp"), "m", &plan, false, false);
+        let (argv, _) = command(Path::new("/run"), true, Path::new("/x/ext.ts"), Path::new("/x/omp"), "m", &plan, Launch::Fresh { autostart: false });
         assert_eq!(argv[0], BIN_INSIDE);
         assert!(!argv.iter().any(|a| a == AUTOSTART_MESSAGE));
     }
@@ -808,7 +816,7 @@ fn the_default_model_comes_from_omps_own_configuration() {
             thinking: Some("high".into()),
         };
 
-        let (argv, env) = command(run_dir, false, ext, bin, "stand/model", &plan, false, false);
+        let (argv, env) = command(run_dir, false, ext, bin, "stand/model", &plan, Launch::Fresh { autostart: false });
 
         assert_eq!(&argv[..6], [
             "/bin/sh",

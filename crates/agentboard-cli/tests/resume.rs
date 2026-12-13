@@ -115,7 +115,7 @@ fn resume_continues_session_and_worktree_of_a_quit_run_as_a_new_run_of_the_same_
     // The old run, byte for byte, before the resume.
     let a_sessions_before = tree(&s.run_dir(&a).join("sessions"));
     assert_eq!(a_sessions_before.len(), 1, "{a_sessions_before:?}");
-    let a_row_json_before = serde_json::to_value(&board.get_run(&a).unwrap()).unwrap();
+    let a_row_json_before = serde_json::to_value(board.get_run(&a).unwrap()).unwrap();
 
     // Resume is possible and says so; only the owner can do it
     let st = s.json(&["run", "status", &a]);
@@ -171,7 +171,7 @@ fn resume_continues_session_and_worktree_of_a_quit_run_as_a_new_run_of_the_same_
     assert!(rep.valid && rep.task_id == task, "{rep:?}");
     assert_eq!(board.get_run(&b).unwrap().activity, "idle");
     // the first run is untouched: the same row, the same session log, its own reports
-    assert_eq!(serde_json::to_value(&board.get_run(&a).unwrap()).unwrap(), a_row_json_before);
+    assert_eq!(serde_json::to_value(board.get_run(&a).unwrap()).unwrap(), a_row_json_before);
     assert_eq!(tree(&s.run_dir(&a).join("sessions")), a_sessions_before);
     assert_eq!(board.list_reports_for_run(&a).unwrap().len(), 1);
     // the continued session log is the new run's own, so its transcript reads whole
