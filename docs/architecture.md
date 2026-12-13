@@ -44,7 +44,7 @@ Standard transitions: backlog→ready, ready→backlog (an idea again; nothing w
 
 Run status (technical): `starting, running, waiting_for_user, exited, failed, interrupted, unknown`.
 
-- `waiting_for_user` only from explicit signals (`agent_settled`, `ui_prompt_start`, `session_start`) delivered by the extension of either agent; silence changes nothing. For omp, `agent_settled` is written from omp's `session_stop` hook (see "omp as a worker").
+- `waiting_for_user` only from explicit signals (`agent_settled`, `ui_prompt_start`, `session_start`) delivered by the extension of either agent; silence changes nothing. For omp, `agent_settled` is written from omp's `session_stop` hook, or, for a turn that Escape aborted (no `session_stop`), from omp's final `agent_end` (see "omp as a worker").
 - `exited` = exit code 0 = process success only.
 - Process identity = (boot id, pid, start time from `/proc/<pid>/stat`). A bare PID is never trusted.
 - `reconcile()` (GUI start, every 5 s while runs are active, most CLI reads): runner verifiably alive → fine; runner gone + agent gone → `interrupted`; runner gone but the agent alive → `unknown`; reboot → `interrupted`; not enough information → `unknown`. Nothing is ever restarted. It also deletes login tokens of runs that are no longer active.
@@ -56,10 +56,21 @@ Run status (technical): `starting, running, waiting_for_user, exited, failed, in
 1. Preview (read-only): **agent (omp: the exact program: path, sha256, version)**, model, status, dependencies, base commit, uncommitted changes in the original checkout (shown, never copied), branch/worktree names, full cage plan (mounts, devices found, the login that would be handed over), blockers.
 2. Start: the owner reads the preview (GUI start dialog, button "Start"; `run preview` in the CLI) and starts with one click or one command; there is no confirmation step after it (see `security.md`). Other actors can only create a **start request**; the owner starts it the same way (`run approve`, or "Review & approve" in the GUI).
 3. Reservation in one transaction (run row `starting` + task `in_progress`).
-4. Worktree `…/worktrees/<project>/<task>/<run>` on new branch `ab/<run>/<task>` from the documented base commit. Existing branches/paths are never reused.
+4. Worktree `…/worktrees/<project>/<task>/<run>` on new branch `ab/<run>/<task>` from the documented base commit. A START never reuses existing branches or paths. A **resume** (below) reuses the old run's workspace on purpose.
 5. Run dir: `input/brief.md` (task, decisions, rules) and `input/matplotlibrc`, then `omp-agent/config.yml` (the pinned settings), `omp-logs/` and `credentials/token`; `output/`, `artifacts/`, `sessions/`.
 6. Capability checks (required flags in `omp --help`, every pinned setting reported back by `omp config list --scope global --json`), then the login token is fetched on the host. Cage preflight (fail-closed), then `tmux -L agentboard new-session … agentboard runner <run>`.
 7. Runner: claims the run (CAS), re-checks the previewed omp program (sha256), re-runs the preflight, starts the agent interactively, ingests reports/events every second, records the exit and its cause, deletes the login token, leaves the pane open for reading (`remain-on-exit`). (Advisory sessions do not: their tmux session is removed when omp ends, see step 8.) Closing the last window of an idle worker ends it (about three seconds later); a working one keeps running.
+
+### Resume (step 10)
+
+"Start" is a new conversation in a new workspace. **Resume** continues the conversation **and** the workspace of an ended omp run, so the owner can pick up after quitting omp, closing the window, or any other end of a run.
+
+- A resumed run is a **new run record** of the same task with `runs.resumed_from` = the old run (migration v11). The old run is not changed (its row, session log and reports stay as they ended; only its event history gains `run.resumed`). Reports, events, the end-of-run candidate capture and the one-live-run-per-task rule work unchanged for the new run; resuming a resumed run chains.
+- Workspace: the old run's worktree (or registered folder, or private workspace) is used as it is, writable, with its old branch `ab/<first run>/<task>`. The "never reused" rule exists so a new run cannot clobber another run's files; here the reuse is explicit, started by the owner and shown in the preview. Refused (with the reason, "New run" stays possible) when the workspace is gone, when the git metadata of the worktree is gone, or when another **live** run uses the same folder. The git mounts of the cage follow the run that created the worktree (`resume.rs::worktree_owner_id`).
+- Conversation: the old run's `sessions/` directory is **copied** into the new run's own `sessions/` and omp starts with `--continue` on it. A copy (instead of mounting the old directory as `run chat` does) keeps the old run pristine, lets a second resume of the same run continue from the same point, and keeps each run's transcript whole. The cost is disk space for the duplicated logs.
+- Nothing is sent when omp opens, whatever `[omp] autostart` says: the agent waits for the owner. The worker extension and the task brief (with a "RESUMED run" section and the new run id) are loaded, so `agentboard_report` works for the new run.
+- Model: the old run's, unless chosen; the program identity, the login hand-over, the cage plan and the mounts are recomputed like for every start. Extra paths the old run was granted are not granted again (the preview says so). The start is the owner's action (`user` only; other actors are refused, there is no request flow for it).
+- Refused with the reason: a run that is still live, a Pi-era run, a run without a session log, a task that is not ready or in progress. `run status` and the GUI show `resume: possible` or the reason.
 
 ## Reports
 
@@ -78,11 +89,12 @@ omp is the only agent program (Pi was removed at the cutover; `--harness pi` and
 |---|---|---|
 | `session_start` | `session_start` (+ `report_tool`, `task_tool`: both tools active) | idle at the prompt |
 | `agent_start` | `agent_start` | working |
-| `session_stop` | `agent_settled` | idle: no turn running **and** no background job (sub-agent) pending |
+| `session_stop` | `agent_settled` (`source: session_stop`) | idle: no turn running **and** no background job (sub-agent) pending |
+| `agent_end` **without** `willContinue`/`awaitingAsyncWork`, when `session_stop` did not fire for the turn | `agent_settled` (`source: agent_end`, `aborted`, `subagents_running` when > 0) | idle after Escape or a provider error |
 | `ask` tool, tool approval, plan review | `ui_prompt_start` / `ui_prompt_end` | the human is asked |
 | `session_shutdown` | `session_shutdown` | omp is ending (also on SIGTERM) |
 
-  Not available from omp, so never inferred: the reason of a session start, "the user is typing", and any success state. `agent_end` is not used as idle: it also fires while a sub-agent still works. In the event log the kinds appear as `omp.<kind>` (`pi.<kind>` for Pi).
+  Not available from omp, so never inferred: the reason of a session start, "the user is typing", and any success state. `agent_end` WITH `willContinue` (or `awaitingAsyncWork`) is not used as idle: omp sends it while a sub-agent still works. **Escape** (verified with the real omp, scripted provider): omp fires no `session_stop` for an aborted turn, but its last `agent_end` carries neither flag, so the extension settles on it, once per turn (during a tool call, during an `ask` prompt, and while waiting for a background sub-agent). If Escape ends the wait for a sub-agent, omp lets the sub-agent run on; the settle event then says `subagents_running: N` (kept in the history) and the board shows idle, because omp itself is waiting for the owner. In the event log the kinds appear as `omp.<kind>` (`pi.<kind>` for Pi).
 - **Report tool.** Registered top-level (`loadMode: "essential"`); otherwise omp mounts extension tools as shell commands that the model must first run with `--help`.
 
 ## Hardware devices and plots

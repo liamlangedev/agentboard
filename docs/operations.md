@@ -24,7 +24,7 @@ Useful settings:
 harness = "omp"             # the only agent program; "pi" is refused when a run is started
 
 [omp]
-model = "openai-codex/gpt-6-luna"           # required for omp runs: there is no default model
+model = "openai-codex/gpt-6-luna"           # optional: without it omp's own default model (modelRoles.default of its global config) is used; the preview shows it
 thinking = "high"                           # optional: off minimal low medium high xhigh max auto
 # binary = "/home/me/.local/bin/omp"        # default: ~/.local/bin/omp, then PATH
 # credential_provider = "openai-codex"      # default: the provider part of the model; "none" = no login
@@ -86,6 +86,12 @@ Sessions stay on disk: `<data>/runs/<run>/sessions` (workers), `<data>/orchestra
 - Read it: GUI "Transcript" on an ended run (task view and Agents view) or `agentboard run transcript <run> [--full]`. No model, no cage.
 - Continue it: GUI "Open chat" (shows the preview first) or `agentboard run chat <run>`. omp starts again in a new cage on that session; nothing is sent to it. The chat directory `<data>/chats/<id>` holds only its own scratch, lifecycle events and brief. Its login token lives in `<data>/chats/<id>/credentials/token` while it runs and is deleted when it ends (also swept by `reconcile`).
 - Real-omp check for the owner (no model needed to see the start): `agentboard run chat <run> --preview`, then `agentboard run chat <run> --no-terminal`, `tmux -L agentboard attach -t =ab-<chat id>`: omp shows the old conversation and waits; type nothing and close the window, it ends about three seconds later and `agentboard run status <run>` lists the chat.
+
+## Carrying on after you quit omp (step 10)
+
+Pressing Escape in omp stops the current turn; the card goes from "working" to "idle" within a few seconds (omp's final `agent_end`, see `architecture.md`). Ctrl+C / closing the window ends the run. To carry on in the same conversation and workspace use **Resume** (task card or task view; `agentboard run resume <run>`): a NEW run of the same task, the old session log copied and continued with `--continue`, the old worktree reused (refused when it is gone or another live run uses it), the worker extension and brief loaded so reports keep arriving on the task, nothing sent when it opens. **New run** (the old "Start") begins a fresh conversation in a new workspace. For a read-only look use Transcript; to talk about the old run without touching the task use Open chat.
+- Preview first: `agentboard run resume <run> --preview` (GUI: the Resume dialog) shows the run it continues, the workspace and whether it exists, the model, the mounts and the login.
+- Real-omp check for the owner: see the end of the step 10 report. In short: `agentboard run resume <run> --preview`, then `agentboard run resume <run>`, attach with `agentboard run terminal <new run>`; omp shows the old conversation and waits.
 
 ## Backup and restore
 

@@ -49,6 +49,7 @@ agentboard orchestrator new "My tool"       # bare project (name only) + its orc
 agentboard orchestrator open p-xxxxxxxxxx   # attach to the live session, or start/continue it
 agentboard run transcript r-xxxxxxxxxx      # read the conversation of an ended run (no model)
 agentboard run chat r-xxxxxxxxxx            # go back into it: omp continues the old session, nothing is sent
+agentboard run resume r-xxxxxxxxxx          # carry on: a new run of the same task, same conversation and workspace, nothing is sent
 agentboard changes p-xxxxxxxxxx            # what agents did since you last looked (raw events)
 agentboard run approve q-aaaaaaaaaa q-bbbbbbbbbb q-cccccccccc   # several start requests, one combined preview and one command
 agentboard challenge t-xxxxxxxxxx "the claim you dispute"       # fresh read-only session for one claim and its evidence
