@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxinerama-dev \
+            libxkbcommon-dev \
+            libxrandr-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches package version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          test "${GITHUB_REF_NAME}" = "v${version}"
+
+      - name: Run deterministic tests (real omp integrations skipped)
+        run: cargo test --workspace --locked -- --skip real_omp --skip real_omp_session --skip real_omp_starts --skip real_omp_worker
+
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked
+
+      - name: Package release
+        shell: bash
+        run: |
+          package="agentboard-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/${package}"
+          cp target/release/agentboard "dist/${package}/"
+          cp target/release/agentboard-gui "dist/${package}/"
+          cp LICENSE README.md "dist/${package}/"
+          tar -C dist -czf "dist/${package}.tar.gz" "${package}"
+          sha256sum "dist/${package}.tar.gz" > "dist/${package}.tar.gz.sha256"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/agentboard-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" \
+            "dist/agentboard-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz.sha256" \
+            --verify-tag \
+            --generate-notes \
+            --title "AgentBoard ${GITHUB_REF_NAME}"

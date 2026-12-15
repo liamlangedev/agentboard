@@ -4,6 +4,8 @@
 
 <br>
 
+[![CI](https://github.com/liamlangedev/agentboard/actions/workflows/ci.yml/badge.svg)](https://github.com/liamlangedev/agentboard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/liamlangedev/agentboard?style=for-the-badge&label=release)](https://github.com/liamlangedev/agentboard/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-stable-dea584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![egui](https://img.shields.io/badge/GUI-egui%200.31-fabd2f?style=for-the-badge)](https://github.com/emilk/egui)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-83a598?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
@@ -16,7 +18,7 @@
 ![human in the loop](https://img.shields.io/badge/human--in--the--loop-you%20approve-282828?style=flat-square)
 ![Rust LOC](https://img.shields.io/badge/Rust-~28k%20lines-282828?style=flat-square)
 
-**[Why](#-why-agentboard)** · **[How it works](#-how-it-works)** · **[Screenshots](#-screenshots)** · **[The cage](#-the-cage)** · **[Install](#-install)** · **[Quick start](#-quick-start)** · **[Docs](#-documentation)**
+**[Why](#-why-agentboard)** · **[How it works](#-how-it-works)** · **[Screenshots](#-screenshots)** · **[The cage](#-the-cage)** · **[Install](#-install)** · **[First task](#-first-task-end-to-end)** · **[Docs](#-documentation)**
 
 <br>
 
@@ -252,10 +254,27 @@ Every run, the orchestrator and every Challenge is started from **explicit bind 
 
 ## 📦 Install
 
-**Requirements:** Rust (stable) · `git` · `tmux` 3.2+ · `bubblewrap` · a terminal emulator (default: Alacritty) · a single `omp` binary (tested: 19.4.11).
+**Requirements:** Linux x86_64 · `git` · `tmux` 3.2+ · `bubblewrap` · a terminal emulator (default: Alacritty) · a single `omp` binary (tested: 19.4.11).
 Optional: `bspc` + `xprop` to focus existing terminal windows.
 
+### Release binary
+
+The tagged release ships both `agentboard` and `agentboard-gui`. The installer downloads the GitHub release archive, verifies its published SHA-256 checksum and installs both binaries into `~/.local/bin` by default.
+
 ```sh
+curl -fsSL https://raw.githubusercontent.com/liamlangedev/agentboard/main/scripts/install.sh | bash
+agentboard doctor
+```
+
+Set `AGENTBOARD_INSTALL_DIR` if you want another destination. Set `AGENTBOARD_VERSION=v0.1.0` to install a specific release.
+
+### Build from source
+
+Requires stable Rust in addition to the runtime dependencies above.
+
+```sh
+git clone https://github.com/liamlangedev/agentboard.git
+cd agentboard
 cargo install --path crates/agentboard-cli   # -> agentboard  (CLI + tmux runner)
 cargo install --path crates/agentboard-gui   # -> agentboard-gui
 agentboard doctor                            # read-only environment check
@@ -263,22 +282,49 @@ agentboard doctor                            # read-only environment check
 
 `agentboard doctor` checks git, tmux, bwrap (with a real smoke test), the AppArmor userns setting, TIOCSTI, the omp binary *inside a test cage*, its flags, pinned settings and extension, devices, terminal, display and disk.
 
+For the complete fresh-install path, see **[Getting started](docs/getting-started.md)**.
+
 <br>
 
-## 🚀 Quick start
+## 🚀 First task, end to end
+
+This is the shortest complete lifecycle: register a real repository, create a task, inspect what will run, start the caged worker, review its result and explicitly approve completion.
 
 ```sh
+# 1. Create the project and register your existing checkout.
 agentboard project create "My tool" --goal "What it should achieve"
-agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main   # only read, never modified
+agentboard project add-repo p-xxxxxxxxxx ~/Projekte/my-tool --base main
+
+# 2. Create one concrete, ready task.
 agentboard task create p-xxxxxxxxxx "Add CSV export" --type code --repo g-xxxxxxxxxx \
-    --goal "Export the table as CSV" --acceptance "unit tests pass" --evidence "test output" --ready
-agentboard run preview t-xxxxxxxxxx         # see the cage, model, login and devices first
-agentboard run start   t-xxxxxxxxxx         # starts it and opens a terminal
-agentboard review show t-xxxxxxxxxx         # diff stats, merge state, overlaps, evidence gaps
-agentboard review approve t-xxxxxxxxxx      # your explicit approval (agents are refused)
+    --goal "Export the table as CSV" --acceptance "targeted tests pass" --evidence "test output" --ready
+
+# 3. Inspect the exact program, model, cage, network and device access first.
+agentboard run preview t-xxxxxxxxxx
+
+# 4. Start it. AgentBoard creates its branch/worktree and opens the real terminal.
+agentboard run start t-xxxxxxxxxx
+
+# 5. Follow work that needs your attention.
+agentboard needs-you
+agentboard changes p-xxxxxxxxxx
+
+# 6. Inspect the result after the worker submits its final report.
+agentboard review show t-xxxxxxxxxx
+
+# 7. You decide whether the task is done.
+agentboard review approve t-xxxxxxxxxx
 ```
 
-Or just run **`agentboard-gui`**. GUI and CLI use the same core library and the same database.
+The registered checkout stays in place. Code work happens in the task worktree. Completion approval records your decision in AgentBoard. Merge and push remain explicit git operations outside AgentBoard.
+
+Or run **`agentboard-gui`**. GUI and CLI use the same core library and the same database, so you can create a task in one and continue in the other.
+
+### Release and CI
+
+`main` is checked on GitHub Actions with clippy, workspace tests, a release build and CLI smoke checks. Tags matching `v*` build the Linux x86_64 binaries, run the workspace tests again, package both binaries, generate a SHA-256 file and publish the GitHub release.
+
+The current release history is in **[CHANGELOG.md](CHANGELOG.md)**.
 
 <details>
 <summary><b>🧭 Orchestrator, chats, resume and Challenges</b></summary>
@@ -364,11 +410,13 @@ flowchart TB
 
 | | |
 |---|---|
+| 🚀 **[Getting started](docs/getting-started.md)** | install, doctor and one complete task lifecycle |
 | 🏛️ **[Architecture](docs/architecture.md)** | components, data model, status model, design decisions, library choices |
 | ⌨️ **[CLI reference](docs/cli.md)** | every command, JSON output, exit codes, actors |
 | 🔒 **[Security](docs/security.md)** | cage design, what is visible inside, threat model and its limits |
 | 🛠️ **[Operations](docs/operations.md)** | data locations, config, backup, migrations, crash recovery, tmux |
 | 🧪 **[Acceptance](docs/acceptance.md)** | acceptance tests with results, measurements, known gaps |
+| 📝 **[Changelog](CHANGELOG.md)** | user-visible release history |
 
 <br>
 
