@@ -556,8 +556,15 @@ fn agent_changes_are_marked_until_the_owner_opens_them_and_show_in_needs_you() {
     assert!(b.get_task(&theirs.id).unwrap().unseen_from().is_none());
     assert_eq!(needs_you(&b, Some(&p.id)).unwrap().iter().find(|i| i.category == "agent_new").unwrap().title, "new from agents: 1 tasks, 1 decisions");
     // a later change by an agent marks it again
+    // Even an equal or later seen timestamp must not hide a subsequent agent change.
+    b.conn.execute("UPDATE tasks SET seen_by_owner_at='9999-01-01T00:00:00.000Z' WHERE id=?", [&theirs.id]).unwrap();
     b.update_task(&orchestrator, &theirs.id, &TaskUpdate { goal: Some("again".into()), ..Default::default() }, None).unwrap();
     assert!(b.get_task(&theirs.id).unwrap().unseen_from().is_some());
+    b.mark_decision_seen(&dec.id).unwrap();
+    b.conn.execute("UPDATE decisions SET seen_by_owner_at='9999-01-01T00:00:00.000Z' WHERE id=?", [&dec.id]).unwrap();
+    b.conn.execute("UPDATE decisions SET agent_touched_at=seen_by_owner_at WHERE id=?", [&dec.id]).unwrap();
+    agentboard_core::board::log_event(&b.conn, "orchestrator@bridge", Some(&p.id), None, None, "decision.updated", "updated", serde_json::json!({"decision_id": dec.id})).unwrap();
+    assert!(b.get_decision(&dec.id).unwrap().unseen_from().is_some());
     // "mark all seen" clears everything, and the group disappears
     assert_eq!(b.mark_all_seen(Some(&p.id)).unwrap(), 3);
     assert!(needs_you(&b, Some(&p.id)).unwrap().iter().all(|i| i.category != "agent_new"));

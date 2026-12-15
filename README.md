@@ -266,7 +266,7 @@ curl -fsSL https://raw.githubusercontent.com/liamlangedev/agentboard/main/script
 agentboard doctor
 ```
 
-Set `AGENTBOARD_INSTALL_DIR` if you want another destination. Set `AGENTBOARD_VERSION=v0.1.0` to install a specific release.
+Set `AGENTBOARD_INSTALL_DIR` if you want another destination. Set `AGENTBOARD_VERSION=v0.1.1` to install a specific release.
 
 ### Build from source
 
@@ -309,7 +309,8 @@ agentboard run start t-xxxxxxxxxx
 agentboard needs-you
 agentboard changes p-xxxxxxxxxx
 
-# 6. Inspect the result after the worker submits its final report.
+# 6. After the worker exits with a final report, request and inspect the review.
+agentboard review request t-xxxxxxxxxx
 agentboard review show t-xxxxxxxxxx
 
 # 7. You decide whether the task is done.
@@ -322,7 +323,9 @@ Or run **`agentboard-gui`**. GUI and CLI use the same core library and the same 
 
 ### Release and CI
 
-`main` is checked on GitHub Actions with clippy, workspace tests, a release build and CLI smoke checks. Tags matching `v*` build the Linux x86_64 binaries, run the workspace tests again, package both binaries, generate a SHA-256 file and publish the GitHub release.
+[GitHub Actions](https://github.com/liamlangedev/agentboard/actions/workflows/ci.yml) runs the [first-task scenario](crates/agentboard-cli/tests/first_task.rs) as a named step: a temporary Git checkout, a real bubblewrap cage and tmux runner, a change with a final report and evidence, and explicit owner approval. The worker is a local stand-in; no model or login is needed. The test verifies that the original checkout remains unchanged.
+
+CI also runs Clippy, the remaining workspace tests, a release build, and CLI and GUI smoke checks against the archive. Version tags repeat the workspace and package checks before publishing the Linux x86_64 archive and its SHA-256 checksum.
 
 The current release history is in **[CHANGELOG.md](CHANGELOG.md)**.
 

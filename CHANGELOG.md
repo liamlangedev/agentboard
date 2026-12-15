@@ -2,10 +2,13 @@
 
 All notable user-visible changes are documented here.
 
+## 0.1.1
+
+First published binary release. Adds a CI first-task scenario from Git checkout through owner approval and verifies that the packaged GUI renders before publication. An agent edit marks a task or decision as new again even when it occurs in the same millisecond as the owner's last look.
+
 ## 0.1.0
 
-First public release of AgentBoard.
-The `v0.1.0` tag is the first published release; this entry describes the scope of that release.
+Initial release candidate. The `v0.1.0` tag did not publish a binary release.
 
 ### Included
 

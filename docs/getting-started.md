@@ -83,9 +83,10 @@ agentboard run list
 
 ## Review the result
 
-When the worker submits a final report:
+After the worker exits with a final report, move the task to review and inspect the result:
 
 ```sh
+agentboard review request t-xxxxxxxxxx
 agentboard review show t-xxxxxxxxxx
 ```
 

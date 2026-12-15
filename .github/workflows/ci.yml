@@ -43,8 +43,11 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked
 
-      - name: Test workspace without an installed omp
-        run: cargo test --workspace --locked
+      - name: Test first-task lifecycle without a model
+        run: cargo test -p agentboard-cli --test first_task --locked
+
+      - name: Test the remaining workspace without an installed omp
+        run: cargo test --workspace --locked -- --skip first_task_goes_from_checkout_to_owner_approval
 
       - name: Build release binaries
         run: cargo build --workspace --release --locked
@@ -52,5 +55,5 @@ jobs:
       - name: Smoke-test installed CLI and GUI
         run: |
           version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
-          bash scripts/package-release.sh "v$version" "$RUNNER_TEMP/dist"
-          bash scripts/smoke-release.sh "$RUNNER_TEMP/dist/agentboard-v$version-x86_64-unknown-linux-gnu.tar.gz"
+          archive="$(bash scripts/package-release.sh "v$version" "$RUNNER_TEMP/dist")"
+          bash scripts/smoke-release.sh "$archive"

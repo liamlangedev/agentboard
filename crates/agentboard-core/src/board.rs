@@ -296,11 +296,11 @@ pub fn log_event(
     let actor_kind = actor.split('@').next().unwrap_or(actor);
     if !matches!(actor_kind, "user" | "runner") {
         if let (Some(t), true) = (task_id, kind.starts_with("task.")) {
-            conn.execute("UPDATE tasks SET agent_touched_by=?, agent_touched_at=? WHERE id=?", params![actor_kind, ts, t])?;
+            conn.execute("UPDATE tasks SET agent_touched_by=?, agent_touched_at=?, seen_by_owner_at=NULL WHERE id=?", params![actor_kind, ts, t])?;
         }
         if kind.starts_with("decision.") {
             if let Some(d) = data.get("decision_id").and_then(|v| v.as_str()) {
-                conn.execute("UPDATE decisions SET agent_touched_by=?, agent_touched_at=? WHERE id=?", params![actor_kind, ts, d])?;
+                conn.execute("UPDATE decisions SET agent_touched_by=?, agent_touched_at=?, seen_by_owner_at=NULL WHERE id=?", params![actor_kind, ts, d])?;
             }
         }
     }
