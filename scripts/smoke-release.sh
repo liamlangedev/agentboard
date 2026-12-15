@@ -14,4 +14,10 @@ version="${name#agentboard-}"
 version="${version%%-*}"
 test "$("$root/agentboard" --version)" = "agentboard ${version#v}"
 "$root/agentboard" --help >/dev/null
-"$root/agentboard-gui" --help >/dev/null
+timeout 30s xvfb-run -a env \
+  AGENTBOARD_CONFIG="$tmp/absent.toml" \
+  AGENTBOARD_DATA_DIR="$tmp/data" \
+  AGENTBOARD_GUI_SHOT="$tmp/gui.png" \
+  AGENTBOARD_GUI_SIZE=800x600 \
+  "$root/agentboard-gui"
+test -s "$tmp/gui.png"
