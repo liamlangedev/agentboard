@@ -22,7 +22,7 @@ jobs:
       - name: Install Linux release dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes bubblewrap tmux xvfb xauth libgl1-mesa-dev libxkbcommon-dev python3-matplotlib
+          sudo apt-get install --yes bubblewrap tmux xvfb xauth libgl1-mesa-dev libgl1-mesa-dri libxkbcommon-dev libxkbcommon-x11-0 python3-matplotlib
           if ! bwrap --unshare-all --ro-bind / / /bin/true; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi

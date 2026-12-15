@@ -261,6 +261,8 @@ Optional: `bspc` + `xprop` to focus existing terminal windows.
 
 The tagged release ships both `agentboard` and `agentboard-gui`. The installer downloads the GitHub release archive, verifies its published SHA-256 checksum and installs both binaries into `~/.local/bin` by default.
 
+On Ubuntu 24.04, install the GUI runtime libraries with `sudo apt install libgl1-mesa-dri libxkbcommon-x11-0`. The CLI does not require X11.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/liamlangedev/agentboard/main/scripts/install.sh | bash
 agentboard doctor

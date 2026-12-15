@@ -12,6 +12,8 @@ curl -fsSL https://raw.githubusercontent.com/liamlangedev/agentboard/main/script
 
 The installer verifies the release archive against its published SHA-256 file and installs `agentboard` and `agentboard-gui` into `~/.local/bin` by default. Set `AGENTBOARD_INSTALL_DIR` to choose another destination.
 
+The GUI needs X11 and OpenGL. On Ubuntu 24.04, install its runtime libraries with `sudo apt install libgl1-mesa-dri libxkbcommon-x11-0`.
+
 From a source checkout:
 
 ```sh
