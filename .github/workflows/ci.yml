@@ -16,7 +16,8 @@ concurrency:
 jobs:
   check:
     name: clippy, tests, release build
-    runs-on: ubuntu-24.04
+    env:
+      RUST_TEST_THREADS: 1
 
     steps:
       - name: Checkout

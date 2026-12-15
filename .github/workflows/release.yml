@@ -11,7 +11,8 @@ permissions:
 jobs:
   linux-x86_64:
     name: Linux x86_64 release
-    runs-on: ubuntu-24.04
+    env:
+      RUST_TEST_THREADS: 1
 
     steps:
       - name: Checkout
