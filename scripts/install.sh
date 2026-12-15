@@ -15,27 +15,28 @@ case "$(uname -s):$(uname -m)" in
 esac
 
 if [ "$version" = "latest" ]; then
-  version="$(curl -fsSL "https://api.github.com/repos/${repo}/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
-  [ -n "$version" ] || { echo "install: could not determine latest release" >&2; exit 1; }
+  version="$(curl -fsSLo /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")"
+  version="${version##*/}"
 fi
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "install: expected a published version like v0.1.0" >&2; exit 2; }
 
 asset="agentboard-${version}-${target}.tar.gz"
 base="https://github.com/${repo}/releases/download/${version}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fL "${base}/${asset}" -o "$tmp/$asset"
-curl -fL "${base}/${asset}.sha256" -o "$tmp/$asset.sha256"
+curl -fsSL "${base}/${asset}" -o "$tmp/$asset"
+curl -fsSL "${base}/${asset}.sha256" -o "$tmp/$asset.sha256"
 (
   cd "$tmp"
-  sha256sum -c "$asset.sha256"
-  tar -xzf "$asset"
+  read -r digest listed extra < "$asset.sha256"
+  [[ "$digest" =~ ^[[:xdigit:]]{64}$ && "$listed" == "$asset" && -z "$extra" ]] || { echo 'install: invalid checksum file' >&2; exit 1; }
+  printf '%s  %s\n' "$digest" "$asset" | sha256sum --strict -c -
+  tar -xzf "$asset" -- "${asset%.tar.gz}/agentboard" "${asset%.tar.gz}/agentboard-gui"
 )
 
 mkdir -p "$install_dir"
-cp "$tmp/${asset%.tar.gz}/agentboard" "$install_dir/agentboard"
-cp "$tmp/${asset%.tar.gz}/agentboard-gui" "$install_dir/agentboard-gui"
-chmod 0755 "$install_dir/agentboard" "$install_dir/agentboard-gui"
+install -m 0755 -- "$tmp/${asset%.tar.gz}/agentboard" "$tmp/${asset%.tar.gz}/agentboard-gui" "$install_dir/"
 
 printf 'Installed AgentBoard %s to %s\n' "$version" "$install_dir"
 printf 'Run: %s/agentboard doctor\n' "$install_dir"

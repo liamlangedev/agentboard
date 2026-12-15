@@ -10,49 +10,48 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    name: clippy, tests, release build
+    name: Clippy, tests and release smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       RUST_TEST_THREADS: 1
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Install Linux build dependencies
+      - name: Install Linux test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes \
-            libgl1-mesa-dev \
-            libx11-dev \
-            libxcursor-dev \
-            libxi-dev \
-            libxinerama-dev \
-            libxkbcommon-dev \
-            libxrandr-dev
+          sudo apt-get install --yes bubblewrap tmux xvfb xauth libgl1-mesa-dev libxkbcommon-dev
+          # The disposable runner has no user data. Allow the real sandbox tests
+          # to create namespaces if Ubuntu's default AppArmor policy blocks them.
+          if ! bwrap --unshare-all --ro-bind / / /bin/true; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --unshare-all --ro-bind / / /bin/true
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy,rustfmt
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run clippy
+      - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked
 
-      - name: Run deterministic tests (real omp integrations skipped)
-        run: cargo test --workspace --locked -- --skip real_omp --skip real_omp_session --skip real_omp_starts --skip real_omp_worker
+      - name: Test workspace without an installed omp
+        run: cargo test --workspace --locked
 
       - name: Build release binaries
         run: cargo build --workspace --release --locked
 
-      - name: Smoke-test CLI metadata
+      - name: Smoke-test installed CLI and GUI
         run: |
-          ./target/release/agentboard --version
-          ./target/release/agentboard --help >/dev/null
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          bash scripts/package-release.sh "v$version" "$RUNNER_TEMP/dist"
+          bash scripts/smoke-release.sh "$RUNNER_TEMP/dist/agentboard-v$version-x86_64-unknown-linux-gnu.tar.gz"
