@@ -69,6 +69,7 @@ pub fn load_summaries(b: &Board) -> AbResult<Vec<ProjectSummary>> {
             project: p,
         });
     }
+    v.sort_by_cached_key(|s| s.project.name.to_lowercase());
     Ok(v)
 }
 

@@ -8,7 +8,8 @@ Every command accepts `--json` (machine-readable output on stdout, errors as JSO
 |---|---|---|
 | `user` | default in an interactive terminal (stdin+stdout are TTYs), or `--actor user` / `AGENTBOARD_ACTOR=user` | everything, with one command and no prompt, with or without a terminal |
 | `script` | default when not interactive | read, create ideas and tasks, standard transitions, request starts |
-| `orchestrator`, `agent`, other names | `--actor <name>` | same as `script` |
+| `orchestrator` | `--actor orchestrator` | same as `script`, plus propose project knowledge |
+| `agent`, other names | `--actor <name>` | same as `script` |
 
 Only `user` decides (also recording a decision with `--outcome`), supersedes decisions, forces a transition (`--force`), approves completion, writes a report as the owner (`report submit`), registers repositories and folders, starts runs (`run start`, `run approve`, combined starts), starts or opens an orchestrator and starts Challenges, rejects start requests and stops, marks or closes runs. Every other actor is refused with exit code 5 (`run start` by a non-user actor creates a start request instead and exits 5). There is no prompt and no confirmation flag: the actions of `user` just run. Things you read before them are separate commands: `run preview`, `review show`.
 
@@ -34,9 +35,18 @@ What agents created or changed is shown as `[new]` in `task list`, `task show` a
 
 ```
 project list | show <p> | create <name> [--description --goal]
+        archive <p> | archived | restore <p>
         update <p> [--name --description --goal --architecture --version]
         add-repo <p> <path> [--label --base]       # read-only registration; the owner's command
         add-folder <p> <path> [--label]            # the owner's command
+knowledge create <p> <kind> <title> [--body --status --source --task]
+          list <p> [--kind --status --limit --offset] | search <p> <query> [same filters]
+          show <p> <k> | history <p> <k> | review <p>
+          update <p> <k> --version <revision> [--kind --title --body --status --source --task]
+          link <p> <from> <relation> <to> | unlink <p> <from> <relation> <to> | edges <p> <k>
+          import <p> <path> [--title --task --status] | export <p> [--output <file>]
+          context <p> [--task <t> --role <role>] | snapshots <p> <session>
+          profile <p> <t> <role> [--budget <bytes>]
 decision add <p> <title> [--body --task --outcome] | list <p> [--open]
          decide <d> <outcome> | supersede <d> [--note]
 task create <p> <title> [--type --description --goal --inputs --constraints --acceptance
@@ -78,9 +88,63 @@ reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--proj
 
 `--harness omp` is accepted and changes nothing: omp is the only agent program (`--harness pi`, the removed Pi, is refused with a message, exit 2; an old `[run] harness = "pi"` makes every start refuse). The preview (`run preview`, the start dialog), which for omp also shows the exact program (`Agent: omp omp/19.4.11, sha256 …`, `Program: <path>`), the model, the login that is handed over and the devices. `run list` shows the agent of each run. For omp, `--model` overrides `[omp] model`; without either, the model is omp's own default (`modelRoles.default` of its GLOBAL configuration, read with `omp config list --scope global` in a neutral directory, so it is the same wherever AgentBoard was started; a `<cwd>/.omp` project layer never supplies it), shown in the preview exactly as it is passed to `--model`. `doctor` checks omp separately: binary found, `--version` printed inside a bwrap test cage, required flags, pinned settings recognised, and that the real omp loads the AgentBoard extension (no model, no network, no login).
 
+### Archived projects
+
+`project archive <p>` hides an old project from `project list`. `project archived` lists hidden projects; `project restore <p>` puts one back. Only `user` can archive or restore. Archiving **does not delete data or restrict access**: commands that take a project ID still work.
+
+### Project knowledge
+
+Every knowledge command takes the project ID first. A node has a stable `k-…` ID, a revision, a kind, a title, a status, optional text (`--body`), provenance (`--source`) and an optional link to a task (`--task`). `create` defaults to `proposed`. Only `user` and `orchestrator` can create nodes through the CLI; the orchestrator can only propose. Only `user` can promote, edit, import, change links or set task profiles. As elsewhere, pass `--actor user` explicitly when acting as the owner in a pipeline.
+
+```sh
+agentboard --actor orchestrator knowledge create "$p" finding "Cold starts are slower" \
+  --body "Median 65 ms versus 12 ms warm" --source "Benchmark log, run 7" --task "$t"
+agentboard knowledge review "$p"
+agentboard knowledge show "$p" "$k"
+agentboard --actor user knowledge update "$p" "$k" --version 1 --status supported
+agentboard knowledge search "$p" "cold start" --kind finding --limit 10
+agentboard --actor user knowledge link "$p" "$k" supports "$hypothesis"
+agentboard knowledge history "$p" "$k"
+```
+
+- `list` shows recent entries; `search` combines literal word prefixes (all must match). Both can filter by kind and status. Default page size 50, maximum 200; `--offset` skips matches. `show` includes incoming and outgoing links. Links are directional: `A supports B` and `B depends_on A` both say that a change to A may affect B. Remove a link by giving `unlink` the **same** IDs in the **same** order and the same relation.
+- `review` lists proposals, disputed claims and entries made stale by upstream changes. Read the source and links, then use `update` with the revision you inspected (`vN` in text, `revision` in JSON). A conflicting revision fails with exit 4. Unspecified fields stay unchanged. `--task ""` clears a task link. To revalidate an unchanged entry, pass only `--version N`. To retire a claim without losing history, set `--status superseded`. Entries marked `proposed` or `superseded` are left out of automatic context.
+- Kinds: `vision`, `objective`, `requirement`, `constraint`, `question`, `technology`, `hypothesis`, `observation`, `experiment`, `dataset`, `finding`, `decision`, `alternative`, `failure`, `source`, `person`, `component`, `artifact`, `risk`, `unknown`, `summary`.
+- Statuses: `proposed`, `open`, `planned`, `active`, `unverified`, `hypothesis`, `supported`, `observed`, `reproduced`, `disputed`, `refuted`, `superseded`, `closed`, `accepted`.
+- Relations: `relates_to`, `depends_on`, `supports`, `contradicts`, `tests`, `produces`, `informs`, `supersedes`, `derived_from`, `affects`, `answers`.
+
+#### Local documents and portable Markdown
+
+```sh
+agentboard --actor user knowledge import "$p" notes.md --task "$t"
+agentboard --actor user knowledge import "$p" study.pdf --title "Field study"
+agentboard knowledge export "$p" --output knowledge.md
+```
+
+`import` reads a regular UTF-8 text or Markdown file, or extracts text locally from a `.pdf` using `pdftotext` (Poppler, `poppler-utils` on Debian/Ubuntu). Scanned pages need OCR first. There is no upload or model call. The text becomes searchable project data and may later be included in agent context. Use `--status proposed` if you want to review the content first; the import default is `unverified`.
+
+Long documents become numbered `source` nodes, each up to 12,000 bytes. PDF parts retain page numbers. Each records the filename (not the host directory), SHA-256 of the extracted text and part number. Import writes all parts together or none; repeating an import creates new entries. The original file is not copied into the board.
+
+`export` writes a Markdown view of **all current nodes**, grouped by kind with IDs, status, revision, authorship, source, task references and directed links. It prints to stdout unless `--output` names a new file; it never replaces an existing file. Imported text is displayed literally. This is a readable view, not a backup of revision history, sessions or original attachments. Treat it as private project data.
+
+#### Agent context
+
+`knowledge context "$p" --task "$t"` previews the knowledge supplement for a task without starting a session. `--role` previews a specific role: `engineering`, `research`, `hardware`, `ml`, `reviewer`, `architect` or `orchestrator`. `auto` (default) uses the task's profile or task type, or the orchestrator when no task is supplied. The byte budget applies to this supplement, not the whole conversation.
+
+```sh
+agentboard --actor user knowledge profile "$p" "$t" research --budget 32000
+agentboard knowledge context "$p" --task "$t"
+agentboard --actor user knowledge profile "$p" "$t" auto
+agentboard knowledge snapshots "$p" "$session"
+```
+
+A profile sets the task's role and optionally its budget (1,024–256,000 bytes). `auto` without a budget removes the override. `snapshots` shows the recorded text for a run or advisory session ID, not a reconstruction from today's graph.
+
+With `--json`, `create` and `update` return a node, `show` returns `{node, edges}`, and `list`, `search`, `review`, `history`, `edges`, `import` and `snapshots` return arrays. `context` returns `{text}`. `export` returns `{markdown}` or, with `--output`, `{path, nodes, edges}` where nodes and edges are counts.
+
 ### Orchestrator, messages, Challenge
 
-- `orchestrator open <project> [--task <t>]`: one orchestrator per project. `--task` names that task in the opening (or delta) message of a session that starts or continues (the GUI button "Discuss with orchestrator"); If its session is live, nothing new starts: the command attaches, and with `--task` (as the owner) it first **tells the live session** about the task (see `orchestrator message`). Otherwise it starts or continues the omp session of the project (`--continue`); the GUI shows what it gets first (the exact omp program, model, the login that is handed over, what it may read, that it can write only its scratch directory). A **first** open sends it the full board state; a **resumed** session receives only what changed since its last open (the raw events and the full text of the changed tasks, decisions and reports) plus one line saying that `board_overview` returns the full state. `orchestrator new <name>` creates a project with only a name and opens its orchestrator, which runs the start interview. Closing the terminal of an idle orchestrator ends it (about three seconds later); a working one keeps running; the omp session stays on disk.
+- `orchestrator open <project> [--task <t>]`: one orchestrator per project. If the session is live, the command attaches; `--task` first tells it which task to discuss. Otherwise it starts or continues the project's omp session with the current knowledge selection and board state (changes since the last open when resuming). Large boards use a compact index. `board_overview` retrieves the full board. `orchestrator new <name>` creates a project with only a name and opens its orchestrator for a start interview. Closing an idle terminal ends the process; a working one keeps running. The omp session stays on disk.
 - The orchestrator talks to the board only through typed operations of its own project (see `architecture.md`), as the fixed actor `orchestrator`. It creates ideas (status `backlog`) only; marking a task ready is yours. Whatever else it asks for waits for you: `run request` entries show up under `run requests`; `run approve q1 q2 q3` starts several together.
 - `run messages <r>` lists the messages sent to a worker with `queued`, `delivered` or `delivery unknown`; `run status` and `task show` include them. A message reaches a busy worker after its current tool call (omp `steer`), an idle one at its next turn.
 - `challenge <task-or-report-id> "<claim>"` creates a Challenge request and starts it (as `user`; another actor leaves the request waiting for you). The orchestrator can only request one (`challenge_request`); `challenges list --pending` shows them, `challenges approve <o>` starts one, `challenges reject <o>` declines. The session's answer is stored as a draft note on the task (`task show`), labelled as agent output and never as a verdict.
@@ -110,4 +174,4 @@ reconcile | doctor | export <p> [--dir] | backup [--dest] | config | log [--proj
 - `agentboard run show <run>` (same as `run status`) ends with the run's usage; `--json` has `usage` (tokens, per model, cost).
 
 
-IDs: `p-` project, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, `m-` message, `o-` orchestrator/Challenge session, `n-` note, `c-` candidate, each followed by 10 base32 characters. Titles are never used as identifiers.
+IDs: `p-` project, `k-` knowledge node, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, `m-` message, `o-` orchestrator/Challenge session, `n-` note, `c-` candidate, each followed by 10 base32 characters. Titles are never used as identifiers.

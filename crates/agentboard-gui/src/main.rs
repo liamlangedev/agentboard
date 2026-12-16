@@ -5,6 +5,7 @@ mod app;
 mod dialogs;
 #[cfg(test)]
 mod gui_tests;
+mod knowledge;
 mod list;
 mod navigation;
 mod palette;
@@ -85,7 +86,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -114,6 +115,10 @@ impl App {
                     s if s.starts_with("transcript:") => self.acts.push(Action::ShowTranscript(TranscriptTarget::Run(s[11..].to_string()))),
                     s if s.starts_with("task:") => self.acts.push(Action::OpenTask(s[5..].to_string())),
                     s if s.starts_with("board:") => self.acts.push(Action::OpenProject(s[6..].to_string())),
+                    s if s.starts_with("knowledge:") => {
+                        self.proj_tab = knowledge::TAB;
+                        self.acts.push(Action::OpenProject(s[10..].to_string()));
+                    }
                     s if s.starts_with("overview:") => {
                         self.proj_tab = 1;
                         self.acts.push(Action::OpenProject(s[9..].to_string()));
@@ -144,7 +149,7 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.palette.is_some() || ctx.memory(|m| m.any_popup_open()) {
+        if self.dialog.is_some() || self.palette.is_some() || self.knowledge.in_dialog() || ctx.memory(|m| m.any_popup_open()) {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K)) {

@@ -160,8 +160,9 @@ pub struct App {
     pub board_lane: TaskStatus,
     pub board_filter: BoardFilter,
     pub agent_metrics: AgentMetrics,
-    /// Project sub-view: 0 = board, 1 = overview.
+    /// Project sub-view: 0 = board/list, 1 = overview, knowledge::TAB = knowledge.
     pub proj_tab: u8,
+    pub(crate) knowledge: crate::knowledge::Workspace,
     /// Page per lane in the current board filter.
     pub lane_page: std::collections::HashMap<&'static str, usize>,
     /// Start requests ticked in the Agents view for one combined preview.
@@ -318,6 +319,7 @@ impl App {
             board_filter: BoardFilter::All,
             agent_metrics: AgentMetrics::default(),
             proj_tab: 0,
+            knowledge: Default::default(),
             lane_page: Default::default(),
             batch_sel: Default::default(),
             feed_after: None,
@@ -366,6 +368,7 @@ impl App {
 
     pub fn refresh(&mut self) {
         self.last_dv = self.board.data_version();
+        self.knowledge.invalidate();
         match load_summaries(&self.board) {
             Ok(s) => {
                 self.summaries = s;

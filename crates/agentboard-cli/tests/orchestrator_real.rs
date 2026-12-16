@@ -226,7 +226,7 @@ fn a_scripted_orchestrator_uses_the_bridge_is_refused_what_is_the_owners_and_res
     assert!(wait_until(60, || count(&events_of(&bridge_dir), "session_start") >= 1));
     end_session(&s, &id1);
     // the bridge is served by the test now (the production runner served it for the session just ended)
-    let server = bridge::serve(cfg.clone(), project.clone(), bridge_dir.join("bridge/b.sock"), Arc::clone(&stop)).unwrap();
+    let server = bridge::serve_for_session(cfg.clone(), project.clone(), bridge_dir.join("bridge/b.sock"), Arc::clone(&stop), id1.clone()).unwrap();
     let _ = std::fs::remove_file(bridge_dir.join("scratch/probe.jsonl"));
     scripted_orchestrator_turn(&s, &id1, "first", &existing, &socket);
     let b = s.board();
@@ -260,7 +260,7 @@ fn a_scripted_orchestrator_uses_the_bridge_is_refused_what_is_the_owners_and_res
     let id2 = open_orchestrator(&s, &project);
     assert!(wait_until(60, || count(&events_of(&bridge_dir), "session_start") >= 1));
     end_session(&s, &id2);
-    let server = bridge::serve(cfg, project.clone(), bridge_dir.join("bridge/b.sock"), Arc::clone(&stop)).unwrap();
+    let server = bridge::serve_for_session(cfg, project.clone(), bridge_dir.join("bridge/b.sock"), Arc::clone(&stop), id2.clone()).unwrap();
     let _ = std::fs::remove_file(bridge_dir.join("scratch/probe.jsonl"));
     scripted_orchestrator_turn(&s, &id2, "second", &existing, &socket);
     let probe: Vec<Value> = std::fs::read_to_string(bridge_dir.join("scratch/probe.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();

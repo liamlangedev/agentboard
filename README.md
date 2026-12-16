@@ -36,6 +36,8 @@ AgentBoard is a native desktop Kanban board (Rust + egui) for working with AI co
 
 No server, no web dashboard, no cloud database. **One SQLite file is the source of truth.**
 
+**Project knowledge.** Open **Knowledge** to connect research questions, hypotheses, experiments, evidence and decisions across tasks. Review agent proposals and outdated dependencies before relying on them. Workers receive a role-specific selection and can look up more within the project. Use `agentboard knowledge --help` for document import, export, task profiles and context history. [CLI reference](docs/cli.md)
+
 <br>
 
 ## ✨ Why AgentBoard

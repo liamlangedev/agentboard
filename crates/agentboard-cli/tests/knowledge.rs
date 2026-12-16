@@ -1,0 +1,138 @@
+mod common;
+
+use common::Scratch;
+use serde_json::{json, Value};
+use std::fs;
+
+fn owner(s: &Scratch, args: &[&str]) -> Value {
+    let mut cli = vec!["--json", "--actor", "user"];
+    cli.extend_from_slice(args);
+    let out = s.detached(&cli);
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn review_preserves_unedited_evidence_and_checks_the_reviewed_version() {
+    let s = Scratch::new("knowledge-review", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let task = s.create(&["task", "create", p, "Measure latency"]);
+    let t = task["id"].as_str().unwrap();
+    let proposed = s.detached(&["--json", "--actor", "orchestrator", "knowledge", "create", p, "finding", "Latency", "--source", "run 9", "--body", "594 ns", "--task", t]);
+    assert!(proposed.status.success(), "{}", String::from_utf8_lossy(&proposed.stderr));
+    let node: Value = serde_json::from_slice(&proposed.stdout).unwrap();
+    let id = node["id"].as_str().unwrap();
+    let version = node["revision"].to_string();
+    assert_eq!(s.json(&["knowledge", "review", p])[0]["id"], id);
+    let preview = || s.json(&["knowledge", "context", p, "--task", t])["text"].as_str().unwrap().to_owned();
+    assert!(!preview().contains("594 ns"));
+    let update = ["knowledge", "update", p, id, "--version", &version, "--status", "accepted"];
+    assert_eq!(s.detached(&update).status.code(), Some(5));
+    let result = owner(&s, &update);
+    assert_eq!(result["source"], "run 9");
+    assert_eq!(result["task_id"], t);
+    assert!(preview().contains("594 ns"));
+    let stale = s.detached(&["--actor", "user", "knowledge", "update", p, id, "--version", &version, "--body", "lost update"]);
+    assert_eq!(stale.status.code(), Some(4));
+    let history = s.json(&["knowledge", "history", p, id]);
+    let revisions = history.as_array().unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert!(revisions.iter().all(|n| n["body"] == "594 ns"));
+    assert!(revisions.iter().any(|n| n["status"] == "proposed"));
+    owner(&s, &["knowledge", "profile", p, t, "research", "--budget", "1024"]);
+    let custom = preview();
+    assert!(custom.contains("research") && custom.len() <= 1024 && custom.contains("594 ns"), "{custom}");
+    owner(&s, &["knowledge", "profile", p, t, "auto"]);
+    assert!(!preview().contains("research"));
+}
+
+#[test]
+fn downstream_review_marks_stale_claims_and_owner_can_revalidate_without_retyping() {
+    let s = Scratch::new("knowledge-stale", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let source = owner(&s, &["knowledge", "create", p, "source", "Bench notebook", "--status", "observed"]);
+    let claim = owner(&s, &["knowledge", "create", p, "finding", "Result", "--status", "supported", "--body", "not lost"]);
+    let a = source["id"].as_str().unwrap();
+    let b = claim["id"].as_str().unwrap();
+    owner(&s, &["knowledge", "link", p, a, "supports", b]);
+    owner(&s, &["knowledge", "update", p, a, "--version", &source["revision"].to_string(), "--body", "corrected"]);
+    let review = s.detached(&["knowledge", "review", p]);
+    assert!(review.status.success());
+    let lines = String::from_utf8(review.stdout).unwrap();
+    assert!(lines.lines().any(|line| line.contains(b) && line.contains("[stale]")), "{lines}");
+    let checked = owner(&s, &["knowledge", "update", p, b, "--version", &claim["revision"].to_string()]);
+    assert_eq!(checked["body"], "not lost");
+    assert_eq!(s.json(&["knowledge", "review", p]), json!([]));
+}
+
+#[test]
+fn local_sources_keep_unicode_provenance_and_links_in_a_project_only_export() {
+    let s = Scratch::new("knowledge-doc", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let other = s.create(&["project", "create", "Other"]);
+    let other = other["id"].as_str().unwrap();
+    owner(&s, &["knowledge", "create", other, "question", "unrelated question"]);
+    let path = s.path().join("work/notes.md");
+    let body = format!("a{} ![remote](https://example.invalid/x)\nEndmarker", "界".repeat(4100));
+    fs::write(&path, &body).unwrap();
+    let import = ["knowledge", "import", p, path.to_str().unwrap()];
+    assert_eq!(s.detached(&import).status.code(), Some(5));
+    let imported = owner(&s, &import);
+    let parts = imported.as_array().unwrap();
+    assert_eq!(parts.iter().map(|n| n["body"].as_str().unwrap()).collect::<String>(), body);
+    assert!(parts.iter().all(|n| n["kind"] == "source" && n["source"].as_str().unwrap().contains("notes.md; text SHA-256")));
+    let first = parts.first().unwrap()["id"].as_str().unwrap();
+    let last = parts.last().unwrap()["id"].as_str().unwrap();
+    assert_ne!(first, last);
+    assert_eq!(s.json(&["knowledge", "search", p, "Endmarker", "--kind", "source"])[0]["id"], last);
+    assert_eq!(s.json(&["knowledge", "search", other, "Endmarker"]), json!([]));
+    owner(&s, &["knowledge", "link", p, first, "relates_to", last]);
+    assert_eq!(s.json(&["knowledge", "show", p, last])["edges"][0]["from_id"], first);
+    let output = s.path().join("knowledge.md");
+    let export = ["knowledge", "export", p, "--output", output.to_str().unwrap()];
+    owner(&s, &export);
+    let md = fs::read_to_string(&output).unwrap();
+    assert!(md.contains("Endmarker") && md.contains("notes.md") && md.contains(&format!("`relates_to` → [{last}](#{last})")));
+    assert!(!md.contains("unrelated question") && !md.contains(s.path().to_str().unwrap()));
+    assert!(md.lines().find(|line| line.contains("![remote]")).unwrap().starts_with("    "));
+    owner(&s, &["knowledge", "unlink", p, first, "relates_to", last]);
+    assert_eq!(s.json(&["knowledge", "edges", p, last]), json!([]));
+    assert!(!s.detached(&export).status.success());
+    assert_eq!(fs::read_to_string(output).unwrap(), md);
+}
+
+#[test]
+fn bad_documents_do_not_leave_partial_sources() {
+    let s = Scratch::new("knowledge-bad", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let text = s.path().join("work/bad.txt");
+    fs::write(&text, format!("{}\0", "example ".repeat(2000))).unwrap();
+    let out = s.detached(&["--actor", "user", "--json", "knowledge", "import", p, text.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"]["kind"], "invalid");
+    let pdf = s.path().join("work/notes.PDF");
+    fs::write(&pdf, "%PDF-1.7").unwrap();
+    let out = s.command(&["--actor", "user", "knowledge", "import", p, pdf.to_str().unwrap()]).env("PATH", s.path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pdftotext"));
+    assert_eq!(s.json(&["knowledge", "list", p]), json!([]));
+}
+
+#[test]
+fn archive_hides_without_deleting_or_blocking_read_access() {
+    let s = Scratch::new("project-archive", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let item = owner(&s, &["knowledge", "create", p, "question", "Still accessible?"]);
+    assert_eq!(s.detached(&["project", "archive", p]).status.code(), Some(5));
+    owner(&s, &["project", "archive", p]);
+    assert_eq!(s.json(&["project", "list"]), json!([]));
+    assert_eq!(s.json(&["project", "archived"])[0]["id"], p);
+    assert_eq!(s.json(&["knowledge", "list", p])[0]["id"], item["id"]);
+    owner(&s, &["project", "restore", p]);
+    assert_eq!(s.json(&["project", "list"])[0]["id"], p);
+}

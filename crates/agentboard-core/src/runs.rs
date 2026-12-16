@@ -630,10 +630,12 @@ impl Board {
         } else {
             std::fs::create_dir_all(workdir)?;
         }
-        // Brief (input for the agent). Untrusted-ness of its content is irrelevant here:
-        // it is user-authored task text.
-        let brief = self.render_brief(task, run_id, pv)?;
+        let mut brief = self.render_brief(task, run_id, pv)?;
+        let (role, packet) = self.context_packet(&task.project_id, Some(task), "auto")?;
+        brief.push_str("- Use agentboard_knowledge to search or follow links in this project's knowledge. Check primary sources. Report uncertainties, failed approaches and evidence separately from recommendations.\n\n");
+        brief.push_str(&packet);
         write_atomic(&run_dir.join("input/brief.md"), brief.as_bytes())?;
+        self.record_context(&task.project_id, run_id, &role, &brief)?;
         // System Matplotlib wants /etc/matplotlibrc, which the cage does not have (MATPLOTLIBRC points here).
         write_atomic(&run_dir.join("input/matplotlibrc"), b"# AgentBoard: headless plots without any setup by the agent\nbackend: Agg\n")?;
         write_atomic(&run_dir.join("input/task.json"), serde_json::to_string_pretty(task)?.as_bytes())?;
@@ -700,11 +702,11 @@ impl Board {
             }
             s.push('\n');
         }
-        let others: Vec<Task> = self.list_tasks(&task.project_id, None)?.into_iter().filter(|t| t.id != task.id).collect();
-        if !others.is_empty() {
-            s.push_str("## The rest of the project (context only; do not work on these)\n");
-            for o in others.iter().take(25) {
-                s.push_str(&format!("- [{}] {}{}\n", o.status, crate::util::clip(&crate::util::one_line(&o.title), 90), if task.dependencies.contains(&o.id) { "  <- this task depends on it" } else { "" }));
+        if !task.dependencies.is_empty() {
+            s.push_str("## Task dependencies (context only; do not work on these)\n");
+            for id in &task.dependencies {
+                let dep = self.get_task(id)?;
+                s.push_str(&format!("- {} [{}] {}\n", id, dep.status, crate::util::one_line(&dep.title)));
             }
             s.push('\n');
         }

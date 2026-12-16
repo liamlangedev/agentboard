@@ -9,6 +9,7 @@ use eframe::egui::{self, Key, Modifiers, RichText};
 enum Command {
     Run(Action),
     Layout { list: bool },
+    Knowledge,
     NewProject,
     NewTask(String),
     Help,
@@ -55,6 +56,7 @@ impl CommandPalette {
             let pid = &pd.project.id;
             self.add("Board", Layout { list: false });
             self.add("List", Layout { list: true });
+            self.add("Knowledge", Knowledge);
             self.add("New task", NewTask(pid.clone()));
             self.add("Open orchestrator", Run(Action::OpenOrchestrator(pid.clone(), None)));
             if let Some(card) = selected {
@@ -200,6 +202,10 @@ impl App {
         if cancel { return; }
         match palette.choices.swap_remove(modal.inner.unwrap()).command {
             Command::Run(action) => self.acts.push(action),
+            Command::Knowledge => {
+                self.proj_tab = crate::knowledge::TAB;
+                self.acts.push(Action::Go(View::Board));
+            }
             Command::Layout { list } => {
                 self.proj_tab = 0;
                 self.preview_task = None;

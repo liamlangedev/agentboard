@@ -62,11 +62,17 @@ impl App {
         let last_ended = td.runs.last().filter(|r| !r.status.is_active()).cloned();
         // ---- header
         ui.horizontal(|ui| {
-            if link_btn(ui, &it(I_BACK, "Board")).on_hover_text("Esc").clicked() {
+            if link_btn(ui, &it(I_BACK, "Board")).clicked() {
+                self.proj_tab = 0;
                 self.acts.push(Action::Go(View::Board));
             }
             ui.label(dim("/"));
             copyable(ui, mono(&t.id));
+            if link_btn(ui, "Linked knowledge").on_hover_text("Browse or add knowledge for this task").clicked() {
+                self.knowledge.for_task(&t.project_id, &t.id);
+                self.proj_tab = crate::knowledge::TAB;
+                self.acts.push(Action::Go(View::Board));
+            }
         });
         ui.horizontal_wrapped(|ui| {
             copyable(ui, RichText::new(one_line(&t.title)).size(22.0).family(bold_family()).color(CREAM()));

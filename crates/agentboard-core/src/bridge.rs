@@ -1,4 +1,4 @@
-//! The board bridge of an orchestrator session.
+//! The board bridge of an orchestrator session and the read-only knowledge bridge of a worker.
 //!
 //! The cage of the orchestrator has no database and no `agentboard` binary. The runner process of the
 //! session (outside the cage) serves a unix socket that is mounted into the cage; the AgentBoard
@@ -12,15 +12,19 @@
 //! (not ignored), so a crafted request cannot smuggle `force`, `uncaged`, `outcome` or a project id in.
 //! The core refuses the privileged actions for this actor as well. What the orchestrator creates are ideas
 //! (status `backlog`): it cannot mark a task ready, and `task_update` cannot change a status.
+//! Knowledge proposals are likewise unverified until the owner reviews them. Workers use a separate
+//! socket with a two-operation allowlist; neither the role nor the session id comes from a request.
 
 use crate::board::{log_event, Board, MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
 use crate::error::{AbError, AbResult};
+use crate::knowledge::{KnowledgeDraft, KnowledgeNode};
 use crate::model::*;
 use crate::runs::StartOpts;
 use crate::{conflict, invalid};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -30,6 +34,10 @@ use std::time::Duration;
 
 /// Largest request line the bridge reads (a task text, a message).
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+const MAX_KNOWLEDGE_BYTES: usize = 128 * 1024;
+const PAGE_SIZE: usize = 12;
+const TEXT_SPAN: usize = 8000;
+const EDGE_SPAN: usize = 50;
 
 pub fn actor() -> Actor {
     Actor { kind: "orchestrator".into(), via: "bridge".into() }
@@ -38,6 +46,7 @@ pub fn actor() -> Actor {
 /// Operations of the orchestrator (the extension registers one tool `board_<op>` for each).
 pub const OPERATIONS: &[&str] = &[
     "overview", "task_show", "report_show", "run_show", "run_diff", "artifact_list", "artifact_read", "roots", "history",
+    "knowledge_search", "knowledge_get", "knowledge_history", "knowledge_propose", "knowledge_review", "knowledge_context",
     "project_update", "task_create", "task_update", "task_dep", "task_order", "task_move", "decision_open",
     "run_request", "run_request_cancel", "run_message", "challenge_request", "create_project_folder",
 ];
@@ -46,6 +55,7 @@ pub const OPERATIONS: &[&str] = &[
 const OWNER_ONLY: &[&str] = &[
     "decide", "decision_decide", "decision_supersede", "supersede", "start", "run_start", "approve", "approve_done", "done", "task_done", "force", "task_force",
     "register", "add_repo", "add_repository", "add_folder", "register_path", "stop", "run_stop", "mark", "run_mark", "uncaged", "sql", "query", "db",
+    "knowledge_create", "knowledge_update", "knowledge_link", "knowledge_unlink", "knowledge_approve",
 ];
 
 fn refused(msg: impl Into<String>) -> AbError {
@@ -53,8 +63,8 @@ fn refused(msg: impl Into<String>) -> AbError {
 }
 
 fn parse<T: DeserializeOwned>(args: &Value) -> AbResult<T> {
-    let v = if args.is_null() { json!({}) } else { args.clone() };
-    serde_json::from_value(v).map_err(|e| {
+    let parsed = if args.is_null() { T::deserialize(json!({})) } else { T::deserialize(args) };
+    parsed.map_err(|e| {
         let m = e.to_string();
         // an argument that does not exist is an attempt at something this role cannot do
         if m.contains("unknown field") { refused(format!("arguments: {m}")) } else { invalid!("arguments: {m}") }
@@ -168,6 +178,64 @@ struct ArtifactRead {
 struct History {
     task_id: Option<String>,
     limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeSearch {
+    query: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeGet {
+    id: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    edge_offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeHistory {
+    id: String,
+    revision: Option<i64>,
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeReview {
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeProposal {
+    kind: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    source: String,
+    task_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnowledgeContext {
+    task_id: Option<String>,
+    role: Option<String>,
+    #[serde(default)]
+    offset: usize,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +376,66 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<Value>) {
     }
 }
 
+// Offsets are Unicode character counts. Advance both fields together, so even long citations
+// and earlier revisions are recoverable without exposing unbounded text in a single tool call.
+fn text_window(text: &mut String, offset: usize, span: usize) -> bool {
+    if offset != 0 {
+        let start = text.char_indices().nth(offset).map_or(text.len(), |(i, _)| i);
+        text.drain(..start);
+    }
+    if let Some((end, _)) = text.char_indices().nth(span) {
+        text.truncate(end);
+        true
+    } else {
+        false
+    }
+}
+
+fn node_window(node: &mut KnowledgeNode, offset: usize) -> Option<usize> {
+    let more_body = text_window(&mut node.data.body, offset, TEXT_SPAN);
+    let more_source = text_window(&mut node.data.source, offset, TEXT_SPAN);
+    (more_body || more_source).then(|| offset + TEXT_SPAN)
+}
+
+fn previews(rows: &mut [KnowledgeNode], limit: usize) -> &[KnowledgeNode] {
+    let count = rows.len().min(limit);
+    for node in &mut rows[..count] {
+        for s in [&mut node.data.body, &mut node.data.source] {
+            if text_window(s, 0, 320) {
+                s.push('…');
+            }
+        }
+    }
+    &rows[..count]
+}
+
+fn preview_page(rows: &mut [KnowledgeNode], offset: usize, limit: usize) -> Value {
+    let next = (rows.len() > limit).then(|| offset + limit);
+    json!({"nodes": previews(rows, limit), "next_offset": next})
+}
+
+fn page_offset(offset: usize) -> AbResult<i64> {
+    i64::try_from(offset).map_err(|_| invalid!("knowledge page offset is too large"))
+}
+
+fn knowledge_review(b: &Board, project: &str, offset: usize) -> AbResult<Value> {
+    // A contradiction is a lead, not a verdict: it can survive resolution of a dispute.
+    const N: usize = PAGE_SIZE / 3;
+    let start = page_offset(offset)?;
+    let mut review = b.knowledge_review_page(project, N as i64 + 1, start)?;
+    let mut open = b.knowledge_search(project, "", None, Some("open"), N + 1, offset)?;
+    let mut unverified = b.knowledge_search(project, "", None, Some("unverified"), N + 1, offset)?;
+    let conflicts = b.knowledge_contradictions_page(project, N as i64 + 1, start)?;
+    let more = [review.len(), open.len(), unverified.len(), conflicts.len()].into_iter().any(|len| len > N);
+    Ok(json!({
+        "review": previews(&mut review, N),
+        "open": previews(&mut open, N),
+        "unverified": previews(&mut unverified, N),
+        "contradictions": &conflicts[..conflicts.len().min(N)],
+        "next_offset": more.then(|| offset + N),
+    }))
+}
+
 fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
     let who = actor();
     match op {
@@ -382,6 +510,69 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
                 own_task(b, project, t)?;
             }
             Ok(serde_json::to_value(b.list_events(Some(project), a.task_id.as_deref(), None, a.limit.unwrap_or(100).clamp(1, 1000), 0)?)?)
+        }
+        "knowledge_search" => {
+            let a: KnowledgeSearch = parse(args)?;
+            let limit = a.limit.unwrap_or(PAGE_SIZE).clamp(1, PAGE_SIZE);
+            let mut rows = b.knowledge_search(project, a.query.as_deref().unwrap_or(""), a.kind.as_deref(), a.status.as_deref(), limit + 1, a.offset)?;
+            Ok(preview_page(&mut rows, a.offset, limit))
+        }
+        "knowledge_get" => {
+            let a: KnowledgeGet = parse(args)?;
+            let mut node = b.knowledge_get(project, &a.id)?;
+            let next = node_window(&mut node, a.offset);
+            let edges = b.knowledge_edges_page(project, &a.id, EDGE_SPAN as i64 + 1, page_offset(a.edge_offset)?)?;
+            let next_edge = (edges.len() > EDGE_SPAN).then(|| a.edge_offset + EDGE_SPAN);
+            Ok(json!({"node": node, "edges": &edges[..edges.len().min(EDGE_SPAN)], "next_offset": next, "next_edge_offset": next_edge}))
+        }
+        "knowledge_history" => {
+            let a: KnowledgeHistory = parse(args)?;
+            if let Some(revision) = a.revision {
+                let mut node = b.knowledge_revision(project, &a.id, revision)?;
+                let next = node_window(&mut node, a.offset);
+                Ok(json!({"node": node, "next_offset": next}))
+            } else {
+                let mut rows = b.knowledge_history_page(project, &a.id, PAGE_SIZE as i64 + 1, page_offset(a.offset)?)?;
+                Ok(preview_page(&mut rows, a.offset, PAGE_SIZE))
+            }
+        }
+        "knowledge_review" => {
+            let a: KnowledgeReview = parse(args)?;
+            knowledge_review(b, project, a.offset)
+        }
+        "knowledge_context" => {
+            let a: KnowledgeContext = parse(args)?;
+            if let Some(id) = &a.task_id {
+                own_task(b, project, id)?;
+            }
+            let mut text = b.knowledge_context(project, a.task_id.as_deref(), a.role.as_deref().unwrap_or("auto"))?;
+            // Custom task profiles may be larger than one bridge response.
+            if !text.is_char_boundary(a.offset) {
+                return Err(invalid!("expected a byte offset from the previous context page"));
+            }
+            text.drain(..a.offset);
+            let next = if text.len() > MAX_KNOWLEDGE_BYTES {
+                let end = text.floor_char_boundary(MAX_KNOWLEDGE_BYTES - 128);
+                text.truncate(end);
+                let next = a.offset + end;
+                text.push_str(&format!("\n[More context: repeat board_knowledge_context with offset {next}.]"));
+                Some(next)
+            } else {
+                None
+            };
+            let mut result = json!({"next_offset": next});
+            result["text"] = Value::String(text);
+            Ok(result)
+        }
+        "knowledge_propose" => {
+            let a: KnowledgeProposal = parse(args)?;
+            if let Some(id) = &a.task_id {
+                own_task(b, project, id)?;
+            }
+            let node = b.knowledge_create(&who, project, KnowledgeDraft {
+                kind: a.kind, title: a.title, body: a.body, source: a.source, task_id: a.task_id, status: "proposed".into(),
+            })?;
+            Ok(json!({"id": node.id, "revision": node.revision, "status": node.data.status, "stale": node.stale, "author": node.author, "note": "Unverified proposal awaiting owner review."}))
         }
         "project_update" => {
             let a: ProjectUpdateArgs = parse(args)?;
@@ -523,7 +714,7 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
         }
         other => {
             let msg = if OWNER_ONLY.contains(&other) {
-                format!("{other} is the owner's: the orchestrator cannot decide, start, approve, force, mark done or register paths")
+                format!("{other} is the owner's: the orchestrator cannot decide, start, approve, force, mark done, register paths or curate knowledge")
             } else {
                 format!("unknown operation {other}")
             };
@@ -532,47 +723,90 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
     }
 }
 
-/// Execute one request. Never panics, never returns anything but a JSON answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Orchestrator,
+    Worker,
+}
+
+/// Execute an orchestrator request directly, without a running advisory session.
 pub fn handle(b: &Board, project: &str, req: &Value) -> Value {
+    handle_request(b, project, req, Role::Orchestrator, None)
+}
+
+fn handle_request(b: &Board, project: &str, req: &Value, role: Role, session: Option<&str>) -> Value {
     let op = req.get("op").and_then(Value::as_str).unwrap_or("");
-    let args = req.get("args").cloned().unwrap_or(Value::Null);
-    let res = if !OPERATIONS.contains(&op) {
-        Err(run_op(b, project, op, &args).err().unwrap_or_else(|| refused(format!("unknown operation {op}"))))
+    let args = req.get("args").unwrap_or(&Value::Null);
+    // Check *before* dispatch, including for newly added operations and forged socket requests.
+    let res = if role == Role::Worker && !matches!(op, "knowledge_search" | "knowledge_get") {
+        Err(refused("a worker may only search and read project knowledge"))
     } else if req.as_object().is_some_and(|o| o.keys().any(|k| k != "op" && k != "args")) {
         Err(invalid!("a request has only op and args"))
     } else {
-        run_op(b, project, op, &args)
+        run_op(b, project, op, args)
     };
-    match res {
-        Ok(v) => json!({"ok": true, "result": v}),
-        Err(e) => {
-            if matches!(e, AbError::ApprovalRequired(_)) {
-                // audit trail of attempts at what is the owner's
-                let _ = crate::db::with_tx(&b.conn, |c| log_event(c, &actor().label(), Some(project), None, None, "orchestrator.refused", &crate::util::clip(&e.to_string(), 300), json!({"op": crate::util::clip(op, 60)})));
+    let res = res.and_then(|result| {
+        if op.starts_with("knowledge_") && op != "knowledge_propose" {
+            // Match the exact rendering returned to the model, not an unrestricted copy of a node.
+            let text = match result.get("text").and_then(Value::as_str) {
+                Some(text) => Cow::Borrowed(text),
+                None => Cow::Owned(serde_json::to_string_pretty(&result)?),
+            };
+            if text.len() > MAX_KNOWLEDGE_BYTES {
+                return Err(invalid!("knowledge response exceeds {MAX_KNOWLEDGE_BYTES} bytes"));
             }
-            json!({"ok": false, "kind": e.kind(), "error": e.to_string()})
+            if let Some(id) = session {
+                b.record_context(project, id, op, &text)?;
+            }
+        }
+        Ok(result)
+    });
+    match res {
+        Ok(v) => {
+            let mut reply = json!({"ok": true});
+            reply["result"] = v;
+            reply
+        }
+        Err(e) => {
+            let message = e.to_string();
+            if matches!(e, AbError::ApprovalRequired(_)) {
+                let (actor, event) = match role {
+                    Role::Worker => ("worker@bridge", "worker.refused"),
+                    Role::Orchestrator => ("orchestrator@bridge", "orchestrator.refused"),
+                };
+                let _ = crate::db::with_tx(&b.conn, |c| log_event(c, actor, Some(project), None, None, event, &crate::util::clip(&message, 300), json!({"op": crate::util::clip(op, 60)})));
+            }
+            json!({"ok": false, "kind": e.kind(), "error": crate::util::clip(&message, 2048)})
         }
     }
 }
 
-fn serve_connection(cfg: crate::config::Config, project: String, stream: UnixStream, stop: Arc<AtomicBool>) {
+fn serve_connection(cfg: crate::config::Config, project: String, stream: UnixStream, stop: Arc<AtomicBool>, session: String, role: Role) {
+    use std::io::Read;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let mut writer = match stream.try_clone() {
         Ok(w) => w,
         Err(_) => return,
     };
     let Ok(board) = Board::open(cfg) else { return };
+    let _ = writer.set_write_timeout(Some(Duration::from_secs(5)));
+    let max_request = if role == Role::Worker { 8192 } else { MAX_REQUEST_BYTES };
     let mut reader = BufReader::new(stream);
     let mut line = Vec::new();
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        match reader.read_until(b'\n', &mut line) {
+        let mut bounded = reader.by_ref().take((max_request + 1 - line.len()) as u64);
+        match bounded.read_until(b'\n', &mut line) {
             Ok(0) => return,
+            Ok(_) if line.len() > max_request => {
+                let _ = writer.write_all(b"{\"ok\":false,\"kind\":\"invalid\",\"error\":\"request too large\"}\n");
+                return;
+            }
             Ok(_) if line.ends_with(b"\n") => {
                 let answer = match serde_json::from_slice::<Value>(&line) {
-                    Ok(req) => handle(&board, &project, &req),
+                    Ok(req) => handle_request(&board, &project, &req, role, Some(&session)),
                     Err(e) => json!({"ok": false, "kind": "invalid", "error": format!("not JSON: {e}")}),
                 };
                 line.clear();
@@ -586,10 +820,6 @@ fn serve_connection(cfg: crate::config::Config, project: String, stream: UnixStr
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
             Err(_) => return,
         }
-        if line.len() > MAX_REQUEST_BYTES {
-            let _ = writer.write_all(b"{\"ok\":false,\"kind\":\"invalid\",\"error\":\"request too large\"}\n");
-            return;
-        }
     }
 }
 
@@ -601,16 +831,34 @@ fn peer_is_me(stream: &UnixStream) -> bool {
     rc == 0 && cred.uid == unsafe { libc::getuid() }
 }
 
-/// Serve the bridge of one project on `socket` until `stop` is set. The project is fixed here.
-pub fn serve(cfg: crate::config::Config, project: String, socket: PathBuf, stop: Arc<AtomicBool>) -> AbResult<std::thread::JoinHandle<()>> {
+/// Serve the advisory bridge with a host-selected project and session for every connection.
+pub fn serve_for_session(cfg: crate::config::Config, project: String, socket: PathBuf, stop: Arc<AtomicBool>, session: String) -> AbResult<std::thread::JoinHandle<()>> {
+    serve_bridge(cfg, project, socket, stop, session, Role::Orchestrator)
+}
+
+/// Workers never have access to the orchestrator's tools, even over the raw socket.
+pub fn serve_worker(cfg: crate::config::Config, project: String, socket: PathBuf, stop: Arc<AtomicBool>, session: String) -> AbResult<std::thread::JoinHandle<()>> {
+    serve_bridge(cfg, project, socket, stop, session, Role::Worker)
+}
+
+fn bind_socket(socket: &Path) -> std::io::Result<UnixListener> {
+    use std::os::fd::AsRawFd;
+    // The cage mounts this directory under a short path, but the host path can exceed sun_path.
     if socket.as_os_str().len() > 100 {
-        return Err(AbError::Environment(format!("the bridge socket path is too long for a unix socket: {}", socket.display())));
+        if let (Some(parent), Some(name)) = (socket.parent(), socket.file_name()) {
+            let dir = std::fs::File::open(parent)?;
+            return UnixListener::bind(Path::new(&format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name));
+        }
     }
+    UnixListener::bind(socket)
+}
+
+fn serve_bridge(cfg: crate::config::Config, project: String, socket: PathBuf, stop: Arc<AtomicBool>, session: String, role: Role) -> AbResult<std::thread::JoinHandle<()>> {
     if let Some(d) = socket.parent() {
         std::fs::create_dir_all(d)?;
     }
     let _ = std::fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket).map_err(|e| AbError::Environment(format!("cannot create the bridge socket {}: {e}", socket.display())))?;
+    let listener = bind_socket(&socket).map_err(|e| AbError::Environment(format!("cannot create the bridge socket {}: {e}", socket.display())))?;
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
@@ -625,8 +873,8 @@ pub fn serve(cfg: crate::config::Config, project: String, socket: PathBuf, stop:
                     if !peer_is_me(&stream) {
                         continue;
                     }
-                    let (cfg, project, stop) = (cfg.clone(), project.clone(), Arc::clone(&stop));
-                    conns.push(std::thread::spawn(move || serve_connection(cfg, project, stream, stop)));
+                    let (cfg, project, stop, session) = (cfg.clone(), project.clone(), Arc::clone(&stop), session.clone());
+                    conns.push(std::thread::spawn(move || serve_connection(cfg, project, stream, stop, session, role)));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
                 Err(_) => std::thread::sleep(Duration::from_millis(200)),

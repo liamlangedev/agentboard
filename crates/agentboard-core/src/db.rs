@@ -478,6 +478,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE runs ADD COLUMN resumed_from TEXT;
     "#,
+    // v12: project knowledge, revision history, directed links and full-text index.
+    include_str!("knowledge.sql"),
+    // v13: role-based context, session snapshots and project archive.
+    include_str!("context.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

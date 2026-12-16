@@ -38,6 +38,17 @@ ls -A /dev/pts > $OUT/pts.txt 2>&1
 ls -A /dev/shm > $OUT/shm.txt 2>&1
 for p in {cands}; do if [ -c "$p" ]; then echo "char $p"; elif [ -d "$p" ]; then echo "dir $p"; elif [ -e "$p" ]; then echo "other $p"; fi; done > $OUT/visible.txt
 python3 -c 'import matplotlib.pyplot as p; p.plot([1,2]); p.savefig("/agentboard/artifacts/x.png"); print("plot ok")' > $OUT/plot.txt 2>&1
+python3 - <<'PY' > "$OUT/knowledge.json"
+import json,socket
+with socket.socket(socket.AF_UNIX) as s:
+    s.connect('/agentboard/in/k.sock')
+    f = s.makefile('r')
+    results = []
+    for op in ['knowledge_search','task_create']:
+        s.sendall((json.dumps(dict(op=op,args=dict()))+'\n').encode())
+        results.append(json.loads(f.readline()))
+    print(json.dumps(results))
+PY
 echo done > $OUT/diag-done
 exec sleep 300
 "#,
@@ -86,6 +97,11 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     std::fs::write(&shm_marker, "host").unwrap();
 
     let task = s.ready_task();
+    let b = s.board();
+    let project = b.get_task(&task).unwrap().project_id;
+    b.knowledge_create(&agentboard_core::model::Actor::user("test"), &project, agentboard_core::knowledge::KnowledgeDraft {
+        kind: "vision".into(), status: "accepted".into(), title: "Shared project background".into(), ..Default::default()
+    }).unwrap();
     // omp is the default and the only agent program.
     let default_preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task]).stdout).unwrap();
     assert_eq!(default_preview["harness"], "omp");
@@ -136,6 +152,12 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     let out_dir = s.run_dir(&run).join("output");
     assert!(s.wait_file(&out_dir.join("diag-done"), 30), "the stand-in never ran inside the cage; status {}", s.run_status(&run));
     assert!(matches!(s.run_status(&run).as_str(), "running" | "waiting_for_user"));
+    let reads: Value = serde_json::from_slice(&std::fs::read(out_dir.join("knowledge.json")).unwrap()).unwrap();
+    assert!(reads[0]["result"].to_string().contains("Shared project background"), "{reads}");
+    assert_eq!(reads[1]["ok"], false, "the worker socket cannot act as the orchestrator");
+    let snapshots = b.context_history(&project, &run).unwrap();
+    assert!(snapshots[0].text.contains("Shared project background"));
+    assert!(snapshots[1].text.contains("Shared project background"));
 
     // A second start of the same task is refused: one active run per task.
     assert!(!s.detached(&start).status.success(), "a second active run for one task must be refused");

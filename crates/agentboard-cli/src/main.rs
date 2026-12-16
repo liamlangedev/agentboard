@@ -4,6 +4,7 @@
 //! not allowed in current state · 5 approval required · 6 environment problem ·
 //! 7 database error · 8 I/O error.
 
+mod knowledge;
 mod render;
 
 use agentboard_core::board::{MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
@@ -35,6 +36,9 @@ enum Cmd {
     /// Projects: list, show, create, update, register repos/folders.
     #[command(subcommand)]
     Project(ProjectCmd),
+    /// Project knowledge: evidence, proposals, links and agent context.
+    #[command(subcommand)]
+    Knowledge(knowledge::KnowledgeCmd),
     /// Decisions of a project.
     #[command(subcommand)]
     Decision(DecisionCmd),
@@ -242,7 +246,14 @@ enum ChallengesCmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
+    /// List projects, excluding archived ones.
     List,
+    /// List projects hidden from the default list.
+    Archived,
+    /// Hide from the default list without deleting data or changing access (user only).
+    Archive { id: String },
+    /// Return an archived project to the default list (user only).
+    Restore { id: String },
     Show { id: String },
     Create {
         name: String,
@@ -667,7 +678,7 @@ fn is_tty() -> bool {
 }
 
 
-fn emit(ctx: &Ctx, value: Value, text: impl FnOnce() -> String) {
+fn emit(ctx: &Ctx, value: impl serde::Serialize, text: impl FnOnce() -> String) {
     if ctx.json {
         println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
     } else {
@@ -738,6 +749,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
     let ctx = Ctx { board, json: cli.json, actor: Actor { kind, via: "cli".into() } };
     match cli.cmd {
         Cmd::Project(c) => project(&ctx, c),
+        Cmd::Knowledge(c) => knowledge::run(&ctx, c),
         Cmd::Decision(c) => decision(&ctx, c),
         Cmd::Task(c) => task(&ctx, c),
         Cmd::Overview { project, page, page_size } => {
@@ -893,6 +905,18 @@ fn project(ctx: &Ctx, c: ProjectCmd) -> AbResult<()> {
         ProjectCmd::List => {
             let ps = b.list_projects()?;
             emit(ctx, serde_json::to_value(&ps)?, || render::projects(b, &ps));
+        }
+        ProjectCmd::Archived => {
+            let ps = b.archived_projects()?;
+            emit(ctx, &ps, || if ps.is_empty() { "no archived projects\n".into() } else { render::projects(b, &ps) });
+        }
+        ProjectCmd::Archive { id } => {
+            b.set_project_archived(&ctx.actor, &id, true)?;
+            emit(ctx, json!({"id": id, "archived": true}), || format!("archived project {id}\n"));
+        }
+        ProjectCmd::Restore { id } => {
+            b.set_project_archived(&ctx.actor, &id, false)?;
+            emit(ctx, json!({"id": id, "archived": false}), || format!("restored project {id}\n"));
         }
         ProjectCmd::Show { id } => {
             let p = b.get_project(&id)?;

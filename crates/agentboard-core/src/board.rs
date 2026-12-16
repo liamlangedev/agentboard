@@ -39,7 +39,7 @@ pub(crate) fn require_user(actor: &Actor, what: &str) -> AbResult<()> {
 pub const MAX_TITLE: usize = 200;
 pub const MAX_TEXT: usize = 20_000;
 
-fn check_text(field: &str, s: &str, max: usize) -> AbResult<()> {
+pub(crate) fn check_text(field: &str, s: &str, max: usize) -> AbResult<()> {
     if s.chars().count() > max {
         return Err(invalid!("{field} is too long (max {max} characters)"));
     }
@@ -369,9 +369,41 @@ impl Board {
     }
 
     pub fn list_projects(&self) -> AbResult<Vec<Project>> {
-        let mut st = self.conn.prepare("SELECT * FROM projects ORDER BY name COLLATE NOCASE")?;
-        let v = st.query_map([], row_project)?.collect::<Result<Vec<_>, _>>()?;
+        self.projects_by_archive(false)
+    }
+
+    pub fn archived_projects(&self) -> AbResult<Vec<Project>> {
+        self.projects_by_archive(true)
+    }
+
+    fn projects_by_archive(&self, archived: bool) -> AbResult<Vec<Project>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM projects WHERE (id IN (SELECT project_id FROM archived_projects)) = ? ORDER BY name COLLATE NOCASE, id"
+        )?;
+        let v = st.query_map([archived], row_project)?.collect::<Result<Vec<_>, _>>()?;
         Ok(v)
+    }
+
+    /// Archiving hides a project from default lists; direct references and its history still work.
+    pub fn set_project_archived(&self, actor: &Actor, project: &str, archived: bool) -> AbResult<()> {
+        require_user(actor, "archiving or restoring a project")?;
+        with_tx(&self.conn, |c| {
+            self.get_project(project)?;
+            let changed = if archived {
+                if !self.list_runs(Some(project), true)?.is_empty()
+                    || self.list_advisory(Some(project), None)?.iter().any(|a| a.status.is_active()) {
+                    return Err(conflict!("cannot archive a project with an active session"));
+                }
+                c.execute("INSERT OR IGNORE INTO archived_projects(project_id) VALUES (?)", [project])?
+            } else {
+                c.execute("DELETE FROM archived_projects WHERE project_id=?", [project])?
+            };
+            if changed > 0 {
+                let kind = if archived { "project.archived" } else { "project.restored" };
+                log_event(c, &actor.label(), Some(project), None, None, kind, "", json!({}))?;
+            }
+            Ok(())
+        })
     }
 
     pub fn get_project(&self, id: &str) -> AbResult<Project> {

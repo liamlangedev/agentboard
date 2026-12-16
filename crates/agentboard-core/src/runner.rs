@@ -128,6 +128,9 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
         cmd = Command::new(&pi_argv[0]);
         cmd.args(&pi_argv[1..]);
         cmd.current_dir(&plan.workdir);
+        cmd.env("AGENTBOARD_RUN_ID", &run.id)
+            .env("AGENTBOARD_TASK_ID", &task.id)
+            .env("AGENTBOARD_MESSAGES", board.cfg.run_dir(run_id).join("input/messages"));
         for (k, v) in &pi_env {
             cmd.env(k, v);
         }
@@ -146,6 +149,12 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     let hup_flag = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term_flag));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&hup_flag));
+    // Only the two project knowledge reads are available on this socket; no board actions.
+    let stop = Arc::new(AtomicBool::new(false));
+    let bridge = crate::bridge::serve_worker(
+        board.cfg.clone(), run.project_id.clone(), board.cfg.run_dir(run_id).join("input/k.sock"),
+        Arc::clone(&stop), run.id.clone(),
+    )?;
     let mut child = cmd.spawn().map_err(|e| AbError::Environment(format!("cannot start {who}: {e}")))?;
     let child_pid = child.id() as i64;
     let child_start = procinfo::starttime(child_pid);
@@ -199,6 +208,8 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
+    stop.store(true, Ordering::Relaxed);
+    let _ = bridge.join();
     // The login token of the run is only needed while the agent runs.
     crate::omp::remove_credential(&board.cfg.run_dir(run_id));
     // Final ingest, then record the end.

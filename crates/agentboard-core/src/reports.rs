@@ -218,6 +218,26 @@ impl Board {
                         };
                         log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), kind, &msg, json!({"report_id": id, "file": name}))?;
                         c.execute("UPDATE runs SET last_event_at=? WHERE id=?", params![now(), run.id])?;
+                        if let Ok(report) = &parsed {
+                            if report.report_type == ReportType::Final {
+                                let task = self.get_task(&run.task_id)?;
+                                if task.task_type == TaskType::Research {
+                                    // Same transaction as the unique report file: re-ingestion cannot
+                                    // create another finding. The owner still has to review the claim.
+                                    self.knowledge_create_in_tx(
+                                        &Actor { kind: "worker".into(), via: run.id.clone() },
+                                        &run.project_id,
+                                        crate::knowledge::KnowledgeDraft {
+                                            kind: "finding".into(), title: task.title,
+                                            body: report.summary.replace('\0', "�"),
+                                            status: "proposed".into(),
+                                            source: format!("Agent report {id} · run {} · not independently verified", run.id),
+                                            task_id: Some(task.id),
+                                        },
+                                    )?;
+                                }
+                            }
+                        }
                     }
                     Ok(n == 1)
                 })?;

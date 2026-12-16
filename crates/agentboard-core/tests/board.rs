@@ -6,7 +6,10 @@ use std::process::Command;
 use serde_json::json;
 
 /// SQL that takes a current database back before migration v7 (drops what v7 adds).
-const BEFORE_V7: &str = "ALTER TABLE runs DROP COLUMN resumed_from; ALTER TABLE tasks DROP COLUMN created_by; ALTER TABLE tasks DROP COLUMN agent_touched_by; ALTER TABLE tasks DROP COLUMN agent_touched_at; ALTER TABLE tasks DROP COLUMN seen_by_owner_at; ALTER TABLE decisions DROP COLUMN agent_touched_by; ALTER TABLE decisions DROP COLUMN agent_touched_at; ALTER TABLE decisions DROP COLUMN seen_by_owner_at; DROP TABLE project_looks; DROP TABLE orchestrator_opens;";
+const BEFORE_V7: &str = concat!(
+    include_str!("fixtures/before_v11.sql"),
+    "ALTER TABLE tasks DROP COLUMN created_by; ALTER TABLE tasks DROP COLUMN agent_touched_by; ALTER TABLE tasks DROP COLUMN agent_touched_at; ALTER TABLE tasks DROP COLUMN seen_by_owner_at; ALTER TABLE decisions DROP COLUMN agent_touched_by; ALTER TABLE decisions DROP COLUMN agent_touched_at; ALTER TABLE decisions DROP COLUMN seen_by_owner_at; DROP TABLE project_looks; DROP TABLE orchestrator_opens;"
+);
 
 fn board(dir: &Path) -> Board {
     let mut cfg = Config::default();
@@ -637,7 +640,7 @@ fn migration_v9_keeps_advisory_sessions_and_allows_chats() {
          DROP TABLE advisory_runs; ALTER TABLE advisory_old RENAME TO advisory_runs;
          CREATE UNIQUE INDEX advisory_one_live_orchestrator ON advisory_runs(project_id) WHERE kind = 'orchestrator' AND status IN ('starting','running','waiting_for_user','unknown');",
     ).unwrap();
-    b.conn.execute_batch("ALTER TABLE runs DROP COLUMN resumed_from;").unwrap();
+    b.conn.execute_batch(include_str!("fixtures/before_v11.sql")).unwrap();
     for (id, kind, status) in [("o-aaaaaaaaa1", "orchestrator", "exited"), ("o-aaaaaaaaa2", "challenge", "failed"), ("o-aaaaaaaaa3", "orchestrator", "running")] {
         b.conn.execute("INSERT INTO advisory_runs (id,project_id,kind,status,tmux_session,dir,created_by,created_at,opens) VALUES (?,?,?,?,'ab-x','/tmp/x','test','2026-01-01T00:00:00.000Z',3)", [id, &p.id, kind, status]).unwrap();
     }

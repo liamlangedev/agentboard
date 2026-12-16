@@ -42,12 +42,13 @@ pub fn category(kind: &str) -> Option<&'static str> {
         "orchestrator.opened" | "challenge.requested" | "challenge.started" | "challenge.rejected" | "advisory.ended" => "sessions",
         k if k.starts_with("task.") => "tasks",
         k if k.starts_with("decision.") => "decisions",
+        k if k.starts_with("knowledge.") => "knowledge",
         k if k.starts_with("proposal.") => "tasks",
         _ => return None,
     })
 }
 
-const CATEGORY_ORDER: &[&str] = &["tasks", "decisions", "reports", "runs", "messages", "requests", "sessions"];
+const CATEGORY_ORDER: &[&str] = &["tasks", "decisions", "knowledge", "reports", "runs", "messages", "requests", "sessions"];
 
 impl Change {
     /// One raw line: id, time, actor, kind, the task or run it is about, the message as logged.

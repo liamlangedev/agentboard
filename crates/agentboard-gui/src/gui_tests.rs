@@ -182,6 +182,93 @@ impl Gui {
 }
 
 #[test]
+fn knowledge_review_follows_a_link_outside_the_queue_and_preserves_the_proposal() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let question = g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: "Which filter?".into(), kind: "question".into(), status: "open".into(),
+        body: "Compare baseline accuracy".into(), ..Default::default()
+    }).unwrap();
+    let agent = Actor { kind: "orchestrator".into(), via: "test".into() };
+    let proposal = g.other.knowledge_create(&agent, &p.id, KnowledgeDraft {
+        title: "Filter A".into(), kind: "finding".into(), source: "Bench log".into(), ..Default::default()
+    }).unwrap();
+    g.other.knowledge_link(&user(), &p.id, &proposal.id, "answers", &question.id).unwrap();
+    g.app.open_project(&p.id);
+    g.click_label("Knowledge");
+    g.click_label("Needs review  1");
+    g.click_label("Which filter?");
+    assert!(g.labels().iter().any(|(s, _)| s == "Compare baseline accuracy"));
+    g.click_label("Needs review  1");
+    g.click_label("Promote proposal");
+    g.click_label("Publish revision");
+    let history = g.other.knowledge_history(&p.id, &proposal.id).unwrap();
+    assert_eq!(history[0].data.status, "accepted");
+    assert_eq!(history[1].data.status, "proposed");
+    assert_eq!(history[1].data.source, "Bench log");
+    // Promoting an answer makes its downstream question stale, not accepted.
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Linked evidence changed")));
+    g.click_label("Edit entry");
+    g.click_label("Save revision");
+    assert_eq!(g.other.knowledge_get(&p.id, &question.id).unwrap().data.status, "open");
+    assert!(g.labels().iter().any(|(s, _)| s == "Nothing needs review."));
+}
+
+#[test]
+fn knowledge_search_keeps_links_in_project_and_unlink_preserves_both_entries() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let other = g.other.create_project(&user(), "Archive", "", "").unwrap();
+    let create = |project: &str, title: &str, body: &str| g.other.knowledge_create(&user(), project, KnowledgeDraft {
+        title: title.into(), kind: "experiment".into(), status: "planned".into(), body: body.into(), ..Default::default()
+    }).unwrap();
+    let a = create(&p.id, "Run A", "Calibration stage");
+    let b = create(&p.id, "Run B", "Validation stage");
+    create(&other.id, "Unrelated run", "Calibration stage");
+    g.app.open_project(&p.id);
+    g.click_label("Knowledge");
+    g.click_label("Search titles, text and sources");
+    g.frame(vec![egui::Event::Text("calibration".into())]);
+    g.key(egui::Key::Enter);
+    assert!(g.labels().iter().any(|(s, _)| s == "1 matching entry"));
+    g.click_label("Add link");
+    assert!(!g.labels().iter().any(|(s, _)| s.contains("Unrelated run")));
+    g.click_label(&format!("{}  /  experiment  /  Run B", b.id));
+    g.click_label("Create link");
+    assert_eq!(g.other.knowledge_edges(&p.id, &a.id).unwrap()[0].to_id, b.id);
+    g.click_label("Unlink");
+    g.click_label("Remove link");
+    assert!(g.other.knowledge_edges(&p.id, &b.id).unwrap().is_empty());
+    assert_eq!(g.other.knowledge_index(&p.id, "").unwrap().len(), 2);
+}
+
+#[test]
+fn knowledge_edit_does_not_overwrite_a_concurrent_revision_after_refresh() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let task = g.task(&p.id, "Measure power");
+    g.app.open_task(&task.id);
+    g.click_label("Linked knowledge");
+    g.click_label("New entry");
+    g.click_label("Short, specific title");
+    g.frame(vec![egui::Event::Text("Power budget".into())]);
+    g.click_label("Create entry");
+    let first = g.other.knowledge_get(&p.id, &g.other.knowledge_index(&p.id, "budget").unwrap()[0].id).unwrap();
+    assert_eq!(first.data.task_id.as_ref(), Some(&task.id));
+    g.click_label("Edit entry");
+    let update = KnowledgeDraft { body: "Power measurement revised".into(), ..first.data };
+    g.other.knowledge_update(&user(), &p.id, &first.id, first.revision, update).unwrap();
+    g.click_label("Save revision");
+    assert!(g.labels().iter().any(|(s, _)| s.contains("modified concurrently")));
+    let current = g.other.knowledge_get(&p.id, &first.id).unwrap();
+    assert_eq!(current.data.body, "Power measurement revised");
+    assert_eq!(current.revision, first.revision + 1);
+}
+
+#[test]
 fn deciding_is_one_click_on_the_dialog_and_escape_cancels() {
     let mut g = Gui::new();
     let p = g.other.create_project(&user(), "P", "", "").unwrap();
