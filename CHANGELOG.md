@@ -4,6 +4,10 @@ All notable user-visible changes are documented here.
 
 ## Unreleased
 
+- Explore evidence chains and contradictions in **Knowledge → Network**. Search, filter, pan and zoom, then open an entry without losing your map.
+- See pending decisions, the next experiment and agent activity in **Research**. Switch between a structured **Context preview** and the exact packet.
+- Narrow boards open on a populated lane. **Agents** hides ended sessions from archived projects unless you choose **Include archived**.
+
 - Link project questions, evidence and decisions in **Knowledge**. Search and import documents, review revisions, export Markdown and archive projects without deleting them.
 - Preview role-specific context and inspect what workers and orchestrators received. Workers can retrieve more knowledge through a read-only project socket.
 - Review individual findings, hypotheses and negative results from reports and orchestrator discussions. Agent-suggested links require owner action.

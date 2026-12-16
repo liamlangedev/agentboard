@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="525" viewBox="0 0 440 462" role="img" aria-labelledby="title desc">
+  <title id="title">A task from idea to completion</title>
+  <desc id="desc">Backlog and Ready are reversible. The owner starts a run. In progress can move to Blocked or Review and back. Blocked can also return to Ready. Only the owner can approve Done.</desc>
+  <rect width="440" height="462" rx="14" fill="#1d2021"/>
+  <g fill="none" stroke="#d5c4a1" stroke-width="2" stroke-linejoin="round">
+    <path d="M116 66v51m0 47v51m0 47v51m0 47v51M212 238h68M348 215v-65q0-10-10-10H212"/>
+    <path d="M110 76l6-7 6 7m-12 31 6 7 6-7m-12 98 6 7 6-7m-12 67 6-7 6 7m-12 31 6 7 6-7m-12 98 6 7 6-7M222 232l-7 6 7 6m48-12 7 6-7 6m-48-110-7 6 7 6"/>
+  </g>
+  <g fill="#32302f" stroke="#928374">
+    <rect x="20" y="20" width="192" height="46" rx="8"/>
+    <rect x="20" y="118" width="192" height="46" rx="8"/>
+    <rect x="20" y="216" width="192" height="46" rx="8" stroke="#83a598"/>
+    <rect x="280" y="216" width="140" height="46" rx="8" stroke="#fe8019"/>
+    <rect x="20" y="314" width="192" height="46" rx="8" stroke="#d3869b"/>
+    <rect x="20" y="412" width="192" height="34" rx="8" fill="#b8bb26" stroke="none"/>
+  </g>
+  <g font-family="Arial, sans-serif" font-size="17" fill="#ebdbb2">
+    <g font-weight="bold" font-size="19" text-anchor="middle">
+      <text x="116" y="50">Backlog</text><text x="116" y="148">Ready</text>
+      <text x="116" y="246" fill="#a4c5b7">In progress</text><text x="350" y="246" fill="#fe9c51">Blocked</text>
+      <text x="116" y="344" fill="#e69fba">Review</text><text x="116" y="436" fill="#1d2021">Done</text>
+    </g>
+    <text x="140" y="98">Mark ready or move back</text>
+    <text x="140" y="196" fill="#fabd2f">Start a caged run</text>
+    <text x="140" y="294">Request review or go back</text>
+    <text x="140" y="393" fill="#fabd2f" font-weight="bold">Owner approval only</text>
+  </g>
+</svg>

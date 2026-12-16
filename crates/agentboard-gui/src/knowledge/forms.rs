@@ -3,7 +3,7 @@ use crate::state::ProjectData;
 use crate::theme::*;
 use agentboard_core::knowledge::{KnowledgeDraft, KnowledgeEdge, KnowledgeNode, KINDS, RELATIONS, STATUSES};
 use agentboard_core::model::Actor;
-use agentboard_core::util::{clip, one_line};
+use agentboard_core::util::one_line;
 use agentboard_core::{AbResult, Board};
 use eframe::egui::{self, RichText, ScrollArea, TextEdit, Ui};
 
@@ -32,10 +32,15 @@ pub(super) fn task_choice(ui: &mut Ui, pd: &ProjectData, task: &mut Option<Strin
     let selected = match task.as_deref() {
         None => empty.into(),
         Some(id) => pd.cards.iter().find(|c| c.task.id == id)
-            .map(|c| format!("{}  /  {}", id, clip(&one_line(&c.task.title), 24))).unwrap_or_else(|| id.into()),
+            .map(|c| format!("{}  /  {}", id, one_line(&c.task.title))).unwrap_or_else(|| id.into()),
     };
-    egui::ComboBox::from_id_salt("knowledge_task").selected_text(selected).width(264.0).truncate().show_ui(ui, |ui| {
-        ui.set_max_width((ui.ctx().screen_rect().width() - 48.0).min(500.0));
+    // ComboBox::width is a minimum, and its popup disables wrapping by default.
+    let width = ui.available_width().min(500.0);
+    let picker = egui::ComboBox::from_id_salt("knowledge_task").selected_text(selected).width(width);
+    let picker = if ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate) { picker.truncate() } else { picker.wrap() };
+    picker.show_ui(ui, |ui| {
+        ui.set_max_width((width - 20.0).max(0.0));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         if ui.selectable_label(task.is_none(), empty).clicked() {
             *task = None;
             changed = true;

@@ -435,6 +435,18 @@ fn truncated_summaries_keep_exact_counts_and_bridge_pages_reach_every_issue() {
     assert_eq!(o.audit.suggestions_total, 2 * total);
     assert_eq!((o.audit.issues.len(), o.audit.issues_total), (2 * LIST_CAP, 2 * total));
     assert_eq!(o.audit.counts[&IssueKind::Orphan], total);
+    assert_eq!(o.audit.suggestions.len(), LIST_CAP);
+    assert_eq!(o.next_experiments.len(), LIST_CAP);
+    let (visit, _) = b.research_since_event(&p, 0).unwrap();
+    assert_eq!(visit.changes.unwrap().new_nodes.len(), total);
+    assert_eq!(visit.uncertain.len(), total);
+    assert_eq!(visit.next_experiments.len(), total);
+    assert_eq!(visit.audit.suggestions.len(), 2 * total);
+    assert_eq!(visit.audit.issues.len(), 2 * total);
+    for (n, suggestion) in visit.audit.suggestions.iter().enumerate() {
+        assert_eq!(suggestion.rank, n + 1);
+        assert!(visit.node_titles[&suggestion.node_ids[0]].starts_with("Prediction"));
+    }
     let mut offset = 0;
     let mut seen = std::collections::BTreeSet::new();
     loop {
@@ -445,6 +457,8 @@ fn truncated_summaries_keep_exact_counts_and_bridge_pages_reach_every_issue() {
         if offset == 0 {
             assert_eq!(page["uncertain_total"], total);
             assert_eq!(page["next_experiments_total"], total);
+            assert_eq!(page["next_experiments"].as_array().unwrap().len(), 12);
+            assert_eq!(page["suggestions"].as_array().unwrap().len(), 12);
         }
         let issues = page["issues"].as_array().unwrap();
         for issue in issues {
@@ -457,6 +471,49 @@ fn truncated_summaries_keep_exact_counts_and_bridge_pages_reach_every_issue() {
     for n in nodes {
         for kind in ["orphan", "untested_hypothesis"] { assert!(seen.contains(&(kind.into(), n.id.clone()))); }
     }
+}
+
+#[test]
+fn research_visit_keeps_both_decision_sources_and_revised_proposals_beyond_the_summary_limit() {
+    use agentboard_core::maintenance::LIST_CAP;
+    let (_d, b, p) = fixture();
+    let total = LIST_CAP + 1;
+    let other = b.create_project(&owner(), "Other", "", "").unwrap().id;
+    let private = node(&b, &other, "decision", "Foreign decision", "open");
+    let task = b.create_task(&owner(), &NewTask { project_id: p.clone(), title: "Test rig".into(), ..Default::default() }).unwrap();
+    let drafts = |kind: &str| (0..total).map(|i| KnowledgeDraft {
+        kind: kind.into(), title: format!("{kind}{i}"), status: "open".into(),
+        task_id: Some(task.id.clone()), ..Default::default()
+    }).collect();
+    let findings = b.knowledge_create_many(&owner(), &p, drafts("finding")).unwrap();
+    let (_, after) = b.research_since_event(&p, 0).unwrap();
+    let decisions = b.knowledge_create_many(&owner(), &p, drafts("decision")).unwrap();
+    for (finding, decision) in findings.iter().zip(&decisions) {
+        b.add_decision(&owner(), &p, Some(&task.id), &decision.data.title, "", None).unwrap();
+        b.knowledge_update(&owner(), &p, &finding.id, finding.revision, KnowledgeDraft {
+            status: "proposed".into(), title: format!("Revised {}", finding.data.title), ..finding.data.clone()
+        }).unwrap();
+    }
+    b.conn.execute_batch("PRAGMA query_only=ON").unwrap();
+    let (visit, cursor) = b.research_since_event(&p, after).unwrap();
+    assert_eq!(visit.board_decisions.len(), total);
+    assert_eq!(visit.open_decisions.len(), total);
+    assert_eq!(visit.pending_proposals.len(), total);
+    assert!(!visit.node_titles.contains_key(&private.id));
+    let changes = visit.changes.unwrap();
+    assert_eq!(changes.new_nodes.len(), total);
+    assert_eq!(changes.updated_nodes.len(), total);
+    assert_eq!(changes.new_proposals, changes.updated_nodes);
+    assert_eq!(changes.new_nodes, visit.open_decisions);
+    assert_eq!(changes.new_proposals[LIST_CAP].id, findings[0].id);
+    assert_eq!(visit.node_titles[&findings[0].id], "Revised finding0");
+    let (next, _) = b.research_since_event(&p, cursor).unwrap();
+    assert!(next.changes.unwrap().new_proposals.is_empty());
+    assert_eq!(next.pending_proposals.len(), total);
+    let summary = b.research_overview(&p, None).unwrap();
+    assert_eq!((summary.board_decisions.len(), summary.board_decisions_total), (LIST_CAP, total));
+    assert_eq!((summary.open_decisions.len(), summary.open_decisions_total), (LIST_CAP, total));
+    assert_eq!((summary.pending_proposals.len(), summary.audit.proposals.count), (LIST_CAP, total));
 }
 
 #[test]
@@ -478,6 +535,9 @@ fn only_explicit_dependencies_block_and_only_live_conflicts_count() {
     assert_eq!(audit.counts[&IssueKind::Contradiction], 1);
     assert!(involves(&audit, IssueKind::StaleDependency, &old.id));
     assert_eq!(audit.suggestions[0].node_ids, vec![hard.id, decision.id]);
+    assert!(audit.suggestions[0].experiment_reason.unwrap().contains("depends on"));
+    let context = audit.suggestions.iter().find(|s| s.node_ids[0] == soft.id).unwrap();
+    assert!(!context.experiment_reason.unwrap().contains("depends on"));
     let related = issues(&audit, IssueKind::UnansweredQuestion).into_iter().find(|i| i.node_ids[0] == soft.id).unwrap();
     assert_eq!(related.severity, Severity::Medium);
     assert!(!related.explanation.contains("depends on"));

@@ -383,6 +383,7 @@ impl Board {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// All directed links in one project, once each, without fetching node bodies.
     pub fn knowledge_project_edges(&self, project: &str) -> AbResult<Vec<KnowledgeEdge>> {
         check_project(&self.conn, project)?;
         let mut st = self.conn.prepare("SELECT * FROM knowledge_edges WHERE project_id=? ORDER BY from_id, relation, to_id")?;
@@ -402,5 +403,40 @@ impl Board {
         )?;
         let rows = st.query_map(params![project, limit, offset], row_node)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+
+    #[test]
+    fn project_edges_keep_parallel_and_reverse_links_without_foreign_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.paths.data_dir = Some(dir.path().join("data"));
+        let board = Board::open(cfg).unwrap();
+        let actor = Actor::user("test");
+        let populate = |name| {
+            let project = board.create_project(&actor, name, "", "").unwrap().id;
+            let add = |title: &str| board.knowledge_create(&actor, &project, KnowledgeDraft {
+                title: title.into(), kind: "finding".into(), ..Default::default()
+            }).unwrap().id;
+            let (a, b) = (add("First"), add("Second"));
+            board.knowledge_link(&actor, &project, &a, "supports", &b).unwrap();
+            board.knowledge_link(&actor, &project, &a, "informs", &b).unwrap();
+            board.knowledge_link(&actor, &project, &b, "contradicts", &a).unwrap();
+            (project, a, b)
+        };
+        let projects = [populate("One"), populate("Two")];
+        for (project, a, b) in projects {
+            let links = board.knowledge_project_edges(&project).unwrap();
+            let mut actual: Vec<_> = links.iter().map(|e| (&e.from_id, e.relation.as_str(), &e.to_id)).collect();
+            actual.sort_unstable();
+            let mut expected = [(&a, "supports", &b), (&a, "informs", &b), (&b, "contradicts", &a)];
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+        }
     }
 }

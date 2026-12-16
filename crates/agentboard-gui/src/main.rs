@@ -87,7 +87,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|context:<id>|research:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|network:<id>|context:<id>|research:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -119,6 +119,12 @@ impl App {
                     s if s.starts_with("knowledge:") => {
                         self.proj_tab = knowledge::TAB;
                         self.acts.push(Action::OpenProject(s[10..].to_string()));
+                    }
+                    s if s.starts_with("network:") => {
+                        self.proj_tab = knowledge::TAB;
+                        let project = &s[8..];
+                        self.knowledge.open_graph(project);
+                        self.acts.push(Action::OpenProject(project.to_string()));
                     }
                     s if s.starts_with("context:") => {
                         self.proj_tab = knowledge::TAB;

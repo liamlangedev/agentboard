@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="450" viewBox="0 0 440 396" role="img" aria-labelledby="title desc">
+  <title id="title">One report, two independent decisions</title>
+  <desc id="desc">Link an experiment to a research task and run a worker. Review the completed work separately from the evidence behind each proposed claim.</desc>
+  <rect width="440" height="396" rx="14" fill="#1d2021"/>
+  <rect x="18" y="18" width="404" height="94" rx="9" fill="#32302f" stroke="#83a598"/>
+  <rect x="18" y="144" width="404" height="52" rx="9" fill="#32302f" stroke="#b8bb26"/>
+  <g fill="none" stroke="#d5c4a1" stroke-width="2">
+    <path d="M220 112v31m0 53v19H115v23m105-23h105v23"/>
+    <path d="M214 133l6 7 6-7M109 228l6 7 6-7m198 0 6 7 6-7"/>
+  </g>
+  <g fill="#32302f" stroke="#fabd2f">
+    <rect x="18" y="239" width="194" height="139" rx="9"/>
+    <rect x="228" y="239" width="194" height="139" rx="9"/>
+  </g>
+  <g font-family="Arial, sans-serif" font-size="17" text-anchor="middle" fill="#ebdbb2">
+    <text x="220" y="45" font-size="19" fill="#a4c5b7" font-weight="bold">Question and hypothesis</text>
+    <text x="220" y="71">Link an experiment to a research task.</text>
+    <text x="220" y="95">Preview and start the worker.</text>
+    <text x="220" y="177" font-weight="bold" font-size="19" fill="#b8bb26">Worker report</text>
+    <g fill="#fabd2f" font-weight="bold" font-size="18">
+      <text x="115" y="268">Task review</text><text x="325" y="268">Claim review</text>
+    </g>
+    <text x="115" y="298">Did the worker</text><text x="115" y="320">complete the</text><text x="115" y="342">agreed test?</text>
+    <text x="325" y="298">Does the source</text><text x="325" y="320">support each</text><text x="325" y="342">conclusion?</text>
+  </g>
+</svg>

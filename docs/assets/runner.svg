@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="450" viewBox="0 0 440 396" role="img" aria-labelledby="title desc">
+  <title id="title">Inside a worker run</title>
+  <desc id="desc">The local host prepares the workspace and brief. tmux starts one runner per run. It serves a scoped search and get socket and runs omp in bubblewrap.</desc>
+  <rect width="440" height="396" rx="14" fill="#1d2021"/>
+  <rect x="20" y="46" width="400" height="157" rx="8" fill="#32302f" stroke="#83a598"/>
+  <rect x="20" y="265" width="400" height="111" rx="8" fill="#32302f" stroke="#b8bb26"/>
+  <path d="M49 73v99m0 31v62m0 30v55" fill="none" stroke="#d5c4a1" stroke-width="2"/>
+  <path d="M42 252l7 9 7-9" fill="none" stroke="#d5c4a1" stroke-width="2"/>
+  <g fill="#83a598"><circle cx="49" cy="73" r="7"/><circle cx="49" cy="113" r="7"/><circle cx="49" cy="153" r="7"/></g>
+  <g fill="#b8bb26"><circle cx="49" cy="294" r="7"/><circle cx="49" cy="346" r="7"/></g>
+  <g font-family="Arial, sans-serif" font-size="17" fill="#ebdbb2">
+    <text x="22" y="31" font-weight="bold" fill="#a4c5b7">HOST</text>
+    <g font-family="monospace" font-weight="bold">
+      <text x="72" y="79">agentboard-core</text>
+      <text x="72" y="119">tmux -L agentboard</text>
+      <text x="72" y="159">agentboard runner</text>
+      <text x="72" y="300">omp</text>
+      <text x="72" y="352">agentboard-omp.ts</text>
+    </g>
+    <text x="72" y="185" fill="#e69fba">Per-run socket · search and get</text>
+    <text x="72" y="240" fill="#b8bb26" font-weight="bold">BUBBLEWRAP</text>
+    <text x="130" y="300">Interactive terminal</text>
+    <text x="72" y="325" fill="#d5c4a1">Reports, events and lookups via</text>
+  </g>
+</svg>

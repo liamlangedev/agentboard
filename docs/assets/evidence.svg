@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="595" viewBox="0 0 440 524" role="img" aria-labelledby="title desc">
+  <title id="title">What cuts hover noise?</title>
+  <desc id="desc">The accepted three-blade decision replaces the two-blade decision. Follow the evidence back from the two reproduced measurements to the tests, hypotheses and shared question.</desc>
+  <rect width="440" height="524" rx="14" fill="#1d2021"/>
+  <rect x="16" y="16" width="408" height="78" rx="9" fill="#fabd2f"/>
+  <g stroke="#d5c4a1" stroke-width="2" fill="none">
+    <path d="M114 94v30m0 80v38m212-38v38M114 312v37m212-37v37M114 431v23m212-23v23"/>
+    <path d="M108 114l6 7 6-7m-12 118 6 7 6-7m200 0 6 7 6-7M108 339l6 7 6-7m200 0 6 7 6-7M108 444l6 7 6-7m200 0 6 7 6-7"/>
+  </g>
+  <g fill="#32302f" stroke="#8ec07c">
+    <rect x="16" y="125" width="196" height="79" rx="8"/>
+    <rect x="228" y="125" width="196" height="79" rx="8"/>
+    <rect x="16" y="243" width="196" height="69" rx="8" stroke="#928374"/>
+    <rect x="228" y="243" width="196" height="69" rx="8" stroke="#928374"/>
+    <rect x="16" y="350" width="196" height="81" rx="8" stroke="#b8bb26"/>
+    <rect x="228" y="350" width="196" height="81" rx="8" stroke="#fb4934"/>
+    <rect x="16" y="455" width="408" height="53" rx="8" stroke="#83a598"/>
+  </g>
+  <g font-family="Arial, sans-serif" font-size="17" text-anchor="middle" fill="#ebdbb2">
+    <text x="220" y="48" font-size="21" font-weight="bold" fill="#1d2021">Accepted: use three blades</text>
+    <text x="220" y="74" fill="#282828">Supersedes “Keep two blades”</text>
+    <g fill="#8ec07c" font-weight="bold">
+      <text x="114" y="149">Reproduced</text><text x="326" y="149">Reproduced</text>
+    </g>
+    <text x="114" y="172">−4.1 dB(A)</text><text x="114" y="193">+7% current</text>
+    <text x="326" y="172">No change</text><text x="326" y="193">within ±0.3 dB</text>
+    <text x="114" y="271">Equal-thrust</text><text x="114" y="293">comparison</text>
+    <text x="326" y="271">Swept tips</text><text x="326" y="293">at 7,000 rpm</text>
+    <text x="114" y="374" font-weight="bold" fill="#b8bb26">Supported</text>
+    <text x="326" y="374" font-weight="bold" fill="#ff9077">Refuted</text>
+    <text x="114" y="397">Three blades</text><text x="114" y="418">are quieter</text>
+    <text x="326" y="397">Swept tips</text><text x="326" y="418">reduce noise</text>
+    <text x="220" y="488" font-weight="bold" font-size="20" fill="#a4c5b7">What cuts hover noise?</text>
+  </g>
+</svg>

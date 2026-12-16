@@ -1,16 +1,18 @@
 //! Project knowledge. The lightweight index, current neighborhood and optional
 //! history/context are separate snapshots, invalidated by the board watcher.
 mod forms;
+mod graph;
+mod preview;
 
 use crate::app::{Action, App};
 use crate::state::ProjectData;
 use crate::theme::*;
-use agentboard_core::context::ROLES;
 use agentboard_core::knowledge::{KnowledgeEdge, KnowledgeNode, KnowledgeSummary, KINDS, STATUSES};
 use agentboard_core::util::{ago, clip, one_line, sanitize_display};
 use agentboard_core::{AbResult, Board};
 use eframe::egui::{self, pos2, vec2, Color32, RichText, ScrollArea, Sense, Ui};
 use forms::{choice, task_choice, Form};
+use preview::Preview;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -141,6 +143,8 @@ struct Explorer {
     show_history: bool,
     compact_detail: bool,
     reset_scroll: bool,
+    graph: graph::Graph,
+    show_graph: bool,
     preview: Option<Preview>,
     form: Option<Form>,
 }
@@ -157,7 +161,8 @@ impl Workspace {
         self.index = None;
         self.explorer.filters.matches = None;
         self.explorer.detail = None;
-        if let Some(preview) = &mut self.explorer.preview { preview.text = None; }
+        self.explorer.graph.invalidate();
+        if let Some(preview) = &mut self.explorer.preview { preview.invalidate(); }
         if let Some(form) = &mut self.explorer.form { form.invalidate(); }
     }
 
@@ -167,7 +172,12 @@ impl Workspace {
 
     pub(crate) fn preview_context(&mut self, project: &str, task: Option<String>) {
         *self = Self { project: project.into(), ..Self::default() };
-        self.explorer.preview = Some(Preview { role: "research".into(), task, text: None });
+        self.explorer.preview = Some(Preview::new("research", task));
+    }
+
+    pub(crate) fn open_graph(&mut self, project: &str) {
+        *self = Self { project: project.into(), ..Self::default() };
+        self.explorer.show_graph = true;
     }
 
     pub(crate) fn open_entry(&mut self, project: &str, id: String) {
@@ -246,17 +256,33 @@ impl Explorer {
             if preview.show(ui, pd, board) { self.preview = None; }
             return;
         }
+        if self.show_graph {
+            ui.horizontal_wrapped(|ui| {
+                if ghost(ui, "Back to entries").clicked() { self.show_graph = false; }
+                ui.label(dim("Knowledge network"));
+            });
+            if let Some(id) = self.graph.show(ui, board, pd, index) {
+                self.filters = Filters::default();
+                self.select(id, false);
+                self.reset_scroll = true;
+                self.show_graph = false;
+            }
+            return;
+        }
         let compact = ui.available_width() < 740.0;
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "New entry").clicked() {
                 self.form = Some(Form::new_entry(&self.filters));
             }
+            if ghost(ui, "Network").on_hover_text("Explore connections across the project").clicked() {
+                self.show_graph = true;
+            }
             if ghost(ui, "Context preview").on_hover_text("See which knowledge a role would receive").clicked() {
                 let selected = self.selected.as_deref().and_then(|id| index.get(id));
                 let task = self.filters.task.clone().or_else(|| selected.and_then(|r| r.task_id.clone()));
-                self.preview = Some(Preview { role: "auto".into(), task, text: None });
+                self.preview = Some(Preview::new("auto", task));
             }
-            ui.add_space(6.0);
+            if compact { ui.end_row(); } else { ui.add_space(6.0); }
             for ((scope, title), count) in Scope::TABS.into_iter().zip(index.counts) {
                 let color = if scope == Scope::Review && count > 0 { AMBER() } else { TEXT() };
                 let label = RichText::new(format!("{title}  {count}")).color(color);
@@ -490,44 +516,4 @@ fn neighborhood(ui: &mut Ui, n: &KnowledgeNode, edges: &[KnowledgeEdge], index: 
         });
     }
     next
-}
-
-struct Preview {
-    role: String,
-    task: Option<String>,
-    text: Option<AbResult<String>>,
-}
-
-impl Preview {
-    fn show(&mut self, ui: &mut Ui, pd: &ProjectData, board: &Board) -> bool {
-        let mut close = false;
-        ui.horizontal_wrapped(|ui| {
-            close = ghost(ui, "Back to knowledge").clicked();
-            ui.label("Role");
-            let mut changed = false;
-            egui::ComboBox::from_id_salt("preview_role").selected_text(&self.role).show_ui(ui, |ui| {
-                for role in std::iter::once("auto").chain(ROLES.iter().copied()) {
-                    if ui.selectable_label(self.role == role, role).clicked() {
-                        self.role = role.to_string();
-                        changed = true;
-                    }
-                }
-            });
-            changed |= task_choice(ui, pd, &mut self.task, "Project only");
-            if changed { self.text = None; }
-        });
-        ui.label(dim("Preview of the current knowledge for this role and task. No agent is started."));
-        let text = self.text.get_or_insert_with(|| board.knowledge_context(&pd.project.id, self.task.as_deref(), &self.role)
-            .map(|s| sanitize_display(&s)));
-        match text {
-            Ok(text) => {
-                if link_btn(ui, "Copy context").clicked() { ui.ctx().copy_text(text.clone()); }
-                ScrollArea::vertical().id_salt((&self.role, &self.task)).drag_to_scroll(false).show(ui, |ui| {
-                    copyable(ui, RichText::new(text.as_str()).monospace());
-                });
-            }
-            Err(e) => { ui.colored_label(RED(), e.to_string()); }
-        }
-        close
-    }
 }

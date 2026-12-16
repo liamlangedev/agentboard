@@ -26,7 +26,7 @@ const DUP_POSTING_CAP: usize = 64;
 const DUP_PAIR_BUDGET: usize = 50_000;
 const DUP_BODY_CHARS: i64 = 2_000;
 const RELATED_CAP: usize = 5;
-/// Longest list kept in a result (totals are always exact).
+/// Maximum rows per list (per issue kind for audits) in CLI summaries. Totals are exact.
 pub const LIST_CAP: usize = 100;
 const TITLE_CLIP: usize = 80;
 
@@ -95,6 +95,9 @@ pub struct Suggestion {
     pub action: &'static str,
     /// Whether the next step is an experiment or investigation rather than bookkeeping.
     pub experiment: bool,
+    /// Briefing rationale from the same evidence and dependency check that sets the rank.
+    #[serde(skip)]
+    pub experiment_reason: Option<&'static str>,
     pub node_ids: Vec<String>,
     pub text: String,
 }
@@ -119,7 +122,7 @@ pub struct KnowledgeAudit {
     pub duplicate_search_limited: bool,
     pub issues_total: usize,
     pub suggestions_total: usize,
-    /// Most severe first; at most LIST_CAP per kind.
+    /// Most severe first; CLI summaries keep at most LIST_CAP per kind.
     pub issues: Vec<AuditIssue>,
     /// Knowledge gaps and suggested next steps, best first.
     pub suggestions: Vec<Suggestion>,
@@ -153,7 +156,7 @@ pub struct KnowledgeChanges {
     pub proposals_total: usize,
     pub links_added: usize,
     pub links_removed: usize,
-    /// Newest first, capped.
+    /// Newest first.
     pub new_nodes: Vec<NodeRef>,
     pub updated_nodes: Vec<NodeRef>,
     pub new_proposals: Vec<NodeRef>,
@@ -173,6 +176,9 @@ pub struct ResearchOverview {
     pub next_experiments_total: usize,
     pub next_experiments: Vec<Suggestion>,
     pub audit: KnowledgeAudit,
+    /// Event snapshots only: labels for audit links from the very same project revision.
+    #[serde(skip)]
+    pub node_titles: HashMap<String, String>,
 }
 
 struct Node {
@@ -422,12 +428,11 @@ impl Board {
         Ok(o)
     }
 
-    /// Returns the changes strictly after `after` and a cursor from the same read snapshot.
+    /// Complete, locally pageable GUI snapshot. Changes are strictly after `after`; the cursor,
+    /// audit, link labels and all rows come from the same read, including on live refreshes.
     pub fn research_since_event(&self, project: &str, after: i64) -> AbResult<(ResearchOverview, i64)> {
         if after < 0 { return Err(invalid!("negative research event cursor")); }
-        let (mut o, cursor) = self.overview_snapshot(project, None, Some(after))?;
-        cap(&mut o.audit);
-        Ok((o, cursor))
+        self.overview_snapshot(project, None, Some(after))
     }
 
     fn overview_snapshot(&self, project: &str, since: Option<&str>, after: Option<i64>) -> AbResult<(ResearchOverview, i64)> {
@@ -435,15 +440,21 @@ impl Board {
         let tx = self.conn.unchecked_transaction()?;
         self.get_project(project)?;
         let g = Graph::load(self, project)?;
-        let board_decisions_total = tx.query_row(
-            "SELECT count(*) FROM decisions WHERE project_id=? AND status='open'", [project], |r| r.get::<_, i64>(0),
-        )? as usize;
+        // Event-based visits page the cached result in the GUI. Time-based CLI and bridge
+        // summaries retain their bounded lists; the bridge pages the full audit separately.
+        let full = after.is_some();
+        let limit = if full { usize::MAX } else { LIST_CAP };
         let board_decisions = tx.prepare(
             "SELECT d.id,d.title,t.id FROM decisions d LEFT JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id
              WHERE d.project_id=? AND d.status='open' ORDER BY d.created_at,d.id LIMIT ?",
-        )?.query_map(params![project, LIST_CAP as i64], |r| Ok(BoardDecision {
+        )?.query_map(params![project, if full { -1 } else { LIST_CAP as i64 }], |r| Ok(BoardDecision {
             id: r.get(0)?, title: r.get(1)?, task_id: r.get(2)?,
         }))?.collect::<Result<Vec<_>, _>>()?;
+        let board_decisions_total = if board_decisions.len() < limit {
+            board_decisions.len()
+        } else {
+            tx.query_row("SELECT count(*) FROM decisions WHERE project_id=? AND status='open'", [project], |r| r.get::<_, i64>(0))? as usize
+        };
         let mut cursor = 0;
         let visit = if let Some(after) = after {
             cursor = tx.query_row("SELECT coalesce(max(id),0) FROM events WHERE project_id=?", [project], |r| r.get(0))?;
@@ -466,7 +477,7 @@ impl Board {
             for &i in &order {
                 if pred(i) {
                     total += 1;
-                    if rows.len() < LIST_CAP { rows.push(g.nodes[i].r.clone()); }
+                    if rows.len() < limit { rows.push(g.nodes[i].r.clone()); }
                 }
             }
             (total, rows)
@@ -495,14 +506,19 @@ impl Board {
                 || g.unanswered(i))
         });
         let pending = g.pending();
-        let pending_proposals = pending.iter().take(LIST_CAP).map(|n| n.r.clone()).collect();
+        let pending_proposals = pending.iter().take(limit).map(|n| n.r.clone()).collect();
         let audit = audit(project, &g, &pending);
-        let experiments = audit.suggestions.iter().filter(|s| s.experiment);
-        let next_experiments_total = experiments.clone().count();
-        let next_experiments = experiments.take(LIST_CAP).cloned().collect();
+        let mut experiments = audit.suggestions.iter().filter(|s| s.experiment);
+        let next_experiments: Vec<_> = experiments.by_ref().take(limit).cloned().collect();
+        let next_experiments_total = next_experiments.len() + experiments.count();
+        let node_titles = if full {
+            g.nodes.into_iter().map(|n| (n.r.id, n.r.title)).collect()
+        } else {
+            HashMap::new()
+        };
         Ok((ResearchOverview {
             project_id: project.into(), changes, open_decisions_total, open_decisions, board_decisions_total, board_decisions,
-            pending_proposals, uncertain_total, uncertain, next_experiments_total, next_experiments, audit,
+            pending_proposals, uncertain_total, uncertain, next_experiments_total, next_experiments, audit, node_titles,
         }, cursor))
     }
 }
@@ -518,8 +534,10 @@ impl Graph {
 fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
     let mut c = Collector { issues: Vec::new() };
     let mut suggestions: Vec<(u8, std::cmp::Reverse<usize>, Suggestion)> = Vec::new();
-    let mut suggest = |tier: u8, weight: usize, action: &'static str, experiment: bool, node_ids: Vec<String>, text: String| {
-        suggestions.push((tier, std::cmp::Reverse(weight), Suggestion { rank: 0, action, experiment, node_ids, text }));
+    let mut suggest = |tier: u8, weight: usize, action: &'static str, experiment_reason: Option<&'static str>, node_ids: Vec<String>, text: String| {
+        suggestions.push((tier, std::cmp::Reverse(weight), Suggestion {
+            rank: 0, action, experiment: experiment_reason.is_some(), experiment_reason, node_ids, text,
+        }));
     };
     let id = |i: usize| g.nodes[i].r.id.clone();
 
@@ -536,7 +554,8 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
         contested.extend([a, z]);
         let text = format!("{} explicitly contradicts {}.", g.name(a), g.name(z));
         c.push(IssueKind::Contradiction, Severity::High, vec![id(a), id(z)], text);
-        suggest(1, g.degree(a) + g.degree(z), "resolve_contradiction", true, vec![id(a), id(z)],
+        suggest(1, g.degree(a) + g.degree(z), "resolve_contradiction",
+            Some("Two current entries explicitly contradict each other."), vec![id(a), id(z)],
             format!("Compare {} and {} under the same conditions to resolve their contradiction.", g.name(a), g.name(z)));
     }
 
@@ -546,7 +565,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
         if status == "disputed" {
             c.push(IssueKind::Disputed, Severity::High, vec![id(i)], format!("{} is disputed.", g.name(i)));
             if !contested.contains(&i) {
-                suggest(1, g.degree(i), "resolve_dispute", true, vec![id(i)],
+                suggest(1, g.degree(i), "resolve_dispute", Some("This claim is still disputed."), vec![id(i)],
                     format!("Gather discriminating evidence to settle the dispute about {}.", g.name(i)));
             }
         }
@@ -559,7 +578,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
             let severity = if r.kind == "decision" { Severity::High } else { Severity::Medium };
             c.push(IssueKind::MissingEvidence, severity, vec![id(i)],
                 format!("{} {} is {status} but has no citation or current support, producer or origin.", r.kind, g.name(i)));
-            suggest(if severity == Severity::High { 2 } else { 4 }, g.degree(i), "add_evidence", false, vec![id(i)],
+            suggest(if severity == Severity::High { 2 } else { 4 }, g.degree(i), "add_evidence", None, vec![id(i)],
                 format!("Cite a source or link supporting evidence for {} {}.", r.kind, g.name(i)));
         }
 
@@ -572,7 +591,9 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
             ids.extend(decisions.iter().copied().map(id));
             c.push(IssueKind::UntestedHypothesis, severity, ids.clone(), format!("Hypothesis {} has no current experiment linked via tests.", g.name(i)));
             let extra = decisions.first().map(|&d| format!(" It bears on the open decision {}.", g.name(d))).unwrap_or_default();
-            suggest(if blocking { 1 } else { 2 }, g.degree(i), "test_hypothesis", true, ids,
+            let why = if blocking { "An open technical decision depends on this untested hypothesis." }
+                else { "No current experiment is linked to test this hypothesis." };
+            suggest(if blocking { 1 } else { 2 }, g.degree(i), "test_hypothesis", Some(why), ids,
                 format!("Compare hypothesis {} with a baseline; define what would refute it.{extra}", g.name(i)));
         }
 
@@ -587,7 +608,12 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
             };
             c.push(IssueKind::UnansweredQuestion, severity, ids.clone(),
                 format!("Question {} has no current answer linked.{reason}", g.name(i)));
-            suggest(tier, g.degree(i), "answer_question", !decisions.is_empty(), ids,
+            let why = decisions.first().map(|_| if blocking {
+                "An open technical decision depends on this unanswered question."
+            } else {
+                "This question informs a technical decision but has no current answer."
+            });
+            suggest(tier, g.degree(i), "answer_question", why, ids,
                 format!("Research and link an answer to {}.{reason}", g.name(i)));
         }
 
@@ -597,7 +623,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
             let severity = if r.kind == "risk" { Severity::Medium } else { Severity::Low };
             c.push(IssueKind::UnaddressedRisk, severity, vec![id(i)],
                 format!("{} {} has no current experiment or task linked.", if r.kind == "risk" { "Risk" } else { "Unknown" }, g.name(i)));
-            suggest(3, g.degree(i), "investigate_risk", true, vec![id(i)],
+            suggest(3, g.degree(i), "investigate_risk", Some("No current experiment or task is linked."), vec![id(i)],
                 format!("Measure the impact of {} {} and identify a mitigation.", r.kind, g.name(i)));
         }
 
@@ -605,7 +631,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
             let severity = if matches!(r.kind.as_str(), "summary" | "decision") { Severity::Medium } else { Severity::Low };
             c.push(IssueKind::Stale, severity, vec![id(i)],
                 format!("{} {} may be outdated: evidence it relies on changed after its last review.", r.kind, g.name(i)));
-            suggest(8, g.degree(i), "revalidate", false, vec![id(i)], format!("Check and revalidate {} {}.", r.kind, g.name(i)));
+            suggest(8, g.degree(i), "revalidate", None, vec![id(i)], format!("Check and revalidate {} {}.", r.kind, g.name(i)));
         }
 
         if n.retired() || r.stale {
@@ -622,7 +648,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
                     ids.push(id(s));
                     format!(" (possible successor: {})", g.name(s))
                 }).unwrap_or_default();
-                suggest(6, g.degree(j), "update_dependency", false, ids,
+                suggest(6, g.degree(j), "update_dependency", None, ids,
                     format!("Review {} against the {reason} {}{hint}.", g.name(j), g.name(i)));
             }
         }
@@ -634,7 +660,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
 
         if g.degree(i) == 0 && r.task_id.is_none() && !matches!(r.kind.as_str(), "vision" | "objective") && n.current() {
             c.push(IssueKind::Orphan, Severity::Low, vec![id(i)], format!("{} {} has no links or task.", r.kind, g.name(i)));
-            suggest(9, 0, "connect_record", false, vec![id(i)],
+            suggest(9, 0, "connect_record", None, vec![id(i)],
                 format!("Check whether the isolated {} {} belongs with an existing task or knowledge entry.", r.kind, g.name(i)));
         }
     }
@@ -692,7 +718,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
         if duplicate {
             c.push(IssueKind::Duplicate, Severity::Medium, vec![id(a), id(b)],
                 format!("{} and {} look like the same {} ({}% title overlap).", g.name(a), g.name(b), g.nodes[a].r.kind, (title * 100.0).round() as i64));
-            suggest(7, 0, "merge_duplicates", false, vec![id(a), id(b)],
+            suggest(7, 0, "merge_duplicates", None, vec![id(a), id(b)],
                 format!("Compare the overlapping titles {} and {}; merge only if the underlying records agree.", g.name(a), g.name(b)));
         }
     }
@@ -704,7 +730,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
         oldest_age_days: pending.first().and_then(|n| days_since(&n.pending_since)),
     };
     if let Some(oldest) = pending.first() {
-        suggest(4, pending.len(), "review_proposals", false, pending.iter().take(RELATED_CAP).map(|n| n.r.id.clone()).collect(),
+        suggest(4, pending.len(), "review_proposals", None, pending.iter().take(RELATED_CAP).map(|n| n.r.id.clone()).collect(),
             format!("Review {} pending proposal{} (oldest since {}).", pending.len(), if pending.len() == 1 { "" } else { "s" },
                 oldest.pending_since.get(..10).unwrap_or(&oldest.pending_since)));
     }
@@ -737,7 +763,7 @@ pub(crate) fn bridge_page(b: &Board, project: &str, a: AuditArgs) -> AbResult<se
     const ISSUES: usize = 20;
     const LIST: usize = 12;
     i64::try_from(a.offset).map_err(|_| invalid!("knowledge page offset is too large"))?;
-    // Page before applying the CLI/GUI's per-kind display cap. Every counted issue is reachable.
+    // Page before applying the CLI's per-kind display cap. Every counted issue is reachable.
     let (o, _) = b.overview_snapshot(project, a.since.as_deref(), None)?;
     let audit = &o.audit;
     let end = audit.issues_total.min(a.offset.saturating_add(ISSUES));

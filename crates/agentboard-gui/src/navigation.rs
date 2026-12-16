@@ -28,6 +28,7 @@ impl App {
 
     pub(crate) fn reset_navigation(&mut self, project: &str) {
         self.navigation = BoardNavigation::default();
+        self.board_lane = TaskStatus::InProgress;
         self.board_filter = BoardFilter::All;
         self.reset_selection();
         let load = || -> AbResult<BTreeSet<TaskStatus>> {

@@ -10,6 +10,7 @@ enum Command {
     Run(Action),
     Layout { list: bool },
     ProjectTab(u8),
+    Network(String),
     NewProject,
     NewTask(String),
     Help,
@@ -57,6 +58,7 @@ impl CommandPalette {
             self.add("Board", Layout { list: false });
             self.add("List", Layout { list: true });
             self.add("Knowledge", ProjectTab(crate::knowledge::TAB));
+            self.add("Knowledge network", Network(pid.clone()));
             self.add("Research", ProjectTab(crate::research::TAB));
             self.add("New task", NewTask(pid.clone()));
             self.add("Open orchestrator", Run(Action::OpenOrchestrator(pid.clone(), None)));
@@ -203,6 +205,11 @@ impl App {
         if cancel { return; }
         match palette.choices.swap_remove(modal.inner.unwrap()).command {
             Command::Run(action) => self.acts.push(action),
+            Command::Network(project) => {
+                self.knowledge.open_graph(&project);
+                self.proj_tab = crate::knowledge::TAB;
+                self.acts.push(Action::Go(View::Board));
+            }
             Command::ProjectTab(tab) => {
                 self.proj_tab = tab;
                 self.acts.push(Action::Go(View::Board));

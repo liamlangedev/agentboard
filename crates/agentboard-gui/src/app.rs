@@ -154,6 +154,8 @@ pub struct App {
     pub list_sort: crate::list::ListSort,
     pub palette: Option<crate::palette::CommandPalette>,
     pub show_done: bool,
+    pub show_archived: bool,
+    pub archived_ids: std::collections::HashSet<String>,
     pub load_error: Option<String>,
     pub acts: Vec<Action>,
     /// Lane shown in narrow (single-column) board mode.
@@ -314,6 +316,8 @@ impl App {
             list_sort: Default::default(),
             palette: None,
             show_done: true,
+            show_archived: false,
+            archived_ids: Default::default(),
             load_error: None,
             acts: vec![],
             board_lane: TaskStatus::InProgress,
@@ -375,7 +379,13 @@ impl App {
         match load_summaries(&self.board) {
             Ok(s) => {
                 self.summaries = s;
-                self.load_error = None;
+                self.load_error = match self.board.archived_projects() {
+                    Ok(projects) => {
+                        self.archived_ids = projects.into_iter().map(|p| p.id).collect();
+                        None
+                    }
+                    Err(e) => Some(e.to_string()),
+                };
             }
             Err(e) => self.load_error = Some(e.to_string()),
         }

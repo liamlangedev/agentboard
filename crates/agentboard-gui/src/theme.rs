@@ -102,8 +102,8 @@ pub fn GREEN() -> Color32 { pal().green }
 pub fn BLUE() -> Color32 { pal().blue }
 pub fn PURPLE() -> Color32 { pal().magenta }
 pub fn AQUA() -> Color32 { pal().cyan }
-pub fn GRAY() -> Color32 { pal().white }
-pub fn MUTED() -> Color32 { pal().bright_black }
+pub fn GRAY() -> Color32 { mix(pal().white, TEXT(), 0.22) }
+pub fn MUTED() -> Color32 { mix(pal().bright_black, TEXT(), 0.34) }
 pub fn TEXT() -> Color32 { pal().fg }
 pub fn CREAM() -> Color32 { mix(pal().fg, Color32::WHITE, 0.35) }
 pub fn ACCENT() -> Color32 { pal().yellow }
@@ -349,23 +349,26 @@ pub fn report_color(r: ReportState) -> Color32 {
 
 /// Small tinted pill.
 pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::ZERO)
-        .inner_margin(egui::Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            no_select(ui, |ui| ui.label(RichText::new(text).size(11.5).color(color)));
-        })
-        .response
+    // Keep contrast independent of the card, selection or banner behind the chip.
+    let fill = mix(BG(), color, 0.08);
+    let ink = mix(color, CREAM(), 0.25);
+    // Allocate the whole badge as one widget. A nested Frame wraps words in
+    // the sliver at the end of the row instead of moving to the next line.
+    let width = if ui.layout().main_wrap { ui.max_rect().width() } else { ui.available_width() };
+    let galley = ui.painter().layout(text.to_owned(), egui::FontId::proportional(12.0), ink, (width - 8.0).max(1.0));
+    let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(8.0, 0.0), egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
+    ui.painter().rect_filled(rect, 0.0, fill);
+    ui.painter().galley(rect.min + egui::vec2(4.0, 0.0), galley, ink);
+    response
 }
 
 pub fn dim(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).color(MUTED()).size(12.0)
+    RichText::new(text.into()).color(MUTED()).size(12.5)
 }
 
 pub fn mono(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).monospace().color(MUTED()).size(11.5)
+    RichText::new(text.into()).monospace().color(MUTED()).size(12.0)
 }
 
 pub fn hint_for(kind: &str) -> &'static str {
@@ -403,7 +406,7 @@ pub fn highlight_fill() -> Color32 { mix(CARD_HOVER(), TEXT(), 0.14) }
 
 /// Compact text button for dense places (cards, rows).
 pub fn link_btn(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).size(12.5).color(GRAY())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small())
+    ui.add(egui::Button::new(RichText::new(text).size(13.0).color(GRAY())).fill(Color32::TRANSPARENT).stroke(egui::Stroke::NONE).small())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -420,7 +423,7 @@ pub fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
 
 pub fn caption(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(text.to_uppercase()).size(11.0).family(bold_family()).color(MUTED()));
+    ui.label(RichText::new(text.to_uppercase()).size(12.0).family(bold_family()).color(MUTED()));
     ui.add_space(1.0);
 }
 
@@ -445,7 +448,8 @@ pub fn stat(ui: &mut egui::Ui, value: usize, label: &str, color: Color32) {
 
 pub fn tab(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     let col = if active { CREAM() } else { MUTED() };
-    let r = ui.add(egui::Label::new(RichText::new(text).size(14.5).color(col)).sense(egui::Sense::click()));
+    let size = if ui.ctx().screen_rect().width() < 460.0 { 13.0 } else { 14.5 };
+    let r = ui.add(egui::Label::new(RichText::new(text).size(size).color(col)).extend().sense(egui::Sense::click()));
     let y = r.rect.max.y + 3.0;
     if active {
         ui.painter().line_segment([egui::pos2(r.rect.min.x, y), egui::pos2(r.rect.max.x, y)], egui::Stroke::new(2.0_f32, ACCENT()));
@@ -453,11 +457,6 @@ pub fn tab(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
         ui.painter().line_segment([egui::pos2(r.rect.min.x, y), egui::pos2(r.rect.max.x, y)], egui::Stroke::new(1.0_f32, BORDER()));
     }
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-pub fn brand(ui: &mut egui::Ui) {
-    brand_mark(ui);
-    ui.label(RichText::new("agentboard").size(16.0).family(bold_family()).color(CREAM()));
 }
 
 /// Slightly lighter card fill for idle queue lanes (Ideas, Ready): no bar, no border.

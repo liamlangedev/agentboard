@@ -204,7 +204,7 @@ fn research_has_independent_visits_and_opens_actual_entries_and_tasks() {
     assert!(shows(&mut g, "Ventilation helps"));
     assert!(shows(&mut g, "Which enclosure?"));
     assert!(!shows(&mut g, "Other project idea"));
-    g.click_label(&h.id);
+    g.click_label("Ventilation helps");
     assert!(shows(&mut g, "Compare how fast each enclosure cools"));
     g.other.knowledge_update(&user(), &p.id, &h.id, h.revision, draft("More ventilation helps")).unwrap();
     g.click_label("Research");
@@ -228,6 +228,155 @@ fn research_has_independent_visits_and_opens_actual_entries_and_tasks() {
     assert_eq!(g.app.td.as_ref().unwrap().task.id, task.id);
     g.escape();
     assert!(shows(&mut g, "0 new  /  0 updated"));
+}
+
+#[test]
+fn narrow_board_starts_on_real_work_and_context_controls_fit_long_task_names() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    g.width = 380.0;
+    g.height = 420.0;
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let task = g.task(&p.id, "Measure the response of the sensor in dry soil and repeat the measurements in saline soil");
+    g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: "Repeatability".into(), kind: "requirement".into(), status: "accepted".into(),
+        task_id: Some(task.id.clone()), body: "Repeat the soil measurements twice.".into(), ..Default::default()
+    }).unwrap();
+    g.app.open_project(&p.id);
+    g.settle();
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s == &task.title));
+    let rect = |name: &str| labels.iter().find(|(s, _)| s == name).unwrap().1;
+    assert!((rect("Knowledge").center().y - rect("Research").center().y).abs() < 2.0);
+    g.click_label("Knowledge");
+    g.click_label("Context preview");
+    let task_label = format!("{}  /  {}", task.id, task.title);
+    for width in [380.0, 460.0, 520.0, 560.0, 640.0, 954.0] {
+        g.width = width;
+        g.settle();
+        let labels = g.labels();
+        for label in ["Back to knowledge", "Raw packet", "Copy context", "Effective role"] {
+            let r = labels.iter().find(|(s, _)| s == label).unwrap_or_else(|| panic!("missing {label} at {width}")).1;
+            assert!(r.right() <= width && r.bottom() <= g.height, "{label}: {r:?} at {width}");
+        }
+        g.click_label(&task_label);
+        let popup = g.labels();
+        assert!(popup.iter().any(|(s, _)| s == "Project only"));
+        for (_, rect) in popup.iter().filter(|(s, _)| s == &task_label) {
+            assert!(rect.left() >= 0.0 && rect.right() <= width, "task menu: {rect:?} at {width}");
+        }
+        g.key(egui::Key::Escape);
+    }
+    g.width = 460.0;
+    g.height = 900.0;
+    g.settle();
+    let labels = g.labels();
+    for label in ["Linked to task", "Task keywords"] {
+        let rect = labels.iter().find(|(s, _)| s == label).unwrap().1;
+        assert!(rect.height() < 21.0 && rect.right() <= g.width, "{label}: {rect:?}");
+    }
+    g.click_label("Raw packet");
+    let text = g.other.knowledge_context(&p.id, Some(&task.id), "auto").unwrap();
+    assert!(text.contains("Repeatability") && g.labels().iter().any(|(s, _)| s == &text));
+    g.click_label("Structured");
+    assert!(g.labels().iter().any(|(s, _)| s == "Why included"));
+}
+
+#[test]
+fn agent_history_hides_archived_runs_without_removing_them() {
+    let (mut g, pid, _, _) = gui_with_one_ended_run("omp");
+    g.other.set_project_archived(&user(), &pid, true).unwrap();
+    g.app.apply(Action::Go(View::Agents));
+    g.settle();
+    let visible = |g: &mut Gui| g.labels().iter().any(|(s, _)| s == "Tune the filter");
+    assert!(!visible(&mut g));
+    g.click_label("Include archived");
+    assert!(visible(&mut g));
+    g.click_label("Show ended runs");
+    assert!(!visible(&mut g));
+}
+
+#[test]
+fn network_search_opens_the_selected_node_and_never_follows_it_into_another_project() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let other = g.other.create_project(&user(), "Other", "", "").unwrap();
+    let entry = |title: &str, body: &str| g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: title.into(), kind: "finding".into(), status: "observed".into(), body: body.into(), ..Default::default()
+    }).unwrap();
+    let a = entry("Calibration", "Bench reading: 4.2");
+    let b = entry("Field reading", "Outdoor reading: 2.9");
+    g.other.knowledge_link(&user(), &p.id, &b.id, "contradicts", &a.id).unwrap();
+    g.app.open_project(&p.id);
+    g.click_label(&crate::theme::it(crate::theme::I_EYE, "Overview"));
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Field reading  →  contradicts  →  Calibration")));
+    g.click_label("Knowledge");
+    g.click_label("Network");
+    g.click_label("All areas");
+    g.click_label("Systems");
+    assert!(g.labels().iter().any(|(s, _)| s.starts_with("No entries match")));
+    g.click_label("Reset");
+    g.click_label("All statuses");
+    g.click_label("Needs review");
+    assert!(g.labels().iter().any(|(s, _)| s.starts_with("No entries match")));
+    g.click_label("Reset");
+    g.click_label("Find a title");
+    g.frame(vec![egui::Event::Text("calib".into())]);
+    g.settle();
+    g.click_label("Open entry");
+    assert!(g.labels().iter().any(|(s, _)| s == "Bench reading: 4.2"));
+    g.click_label("Network");
+    assert!(g.labels().iter().any(|(s, _)| s == "calib"));
+    g.app.open_project(&other.id);
+    g.settle();
+    g.click_label("Network");
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s.starts_with("No entries to map")));
+    assert!(!labels.iter().any(|(s, _)| s.contains("Calib") || s == "calib"));
+}
+
+#[test]
+fn research_groups_matching_titles_but_decide_targets_only_the_board() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let task = g.task(&p.id, "Check current draw");
+    let title = "Add a second sensor?";
+    let decision = g.other.add_decision(&user(), &p.id, Some(&task.id), title, "", None).unwrap();
+    g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: title.into(), kind: "decision".into(), status: "open".into(), task_id: Some(task.id), ..Default::default()
+    }).unwrap();
+    g.app.open_project(&p.id);
+    g.click_label("Research");
+    g.click_label("Decisions");
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s == "1 board  /  1 technical"));
+    assert_eq!(labels.iter().filter(|(s, _)| s == title).count(), 1);
+    assert!(labels.iter().any(|(s, _)| s == "Open in Knowledge"));
+    g.click_label("Decide");
+    assert!(matches!(g.app.dialog, Some(Dialog::Decide { ref id, .. }) if id == &decision.id));
+}
+
+#[test]
+fn research_can_open_an_action_beyond_the_export_cap() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let mut entries = (0..101).map(|i| g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: format!("Channel{i:03}"), kind: "requirement".into(), status: "accepted".into(),
+        body: format!("Reading{i:03}"), ..Default::default()
+    }).unwrap()).collect::<Vec<_>>();
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    let last = &entries.last().unwrap().data;
+    g.app.open_project(&p.id);
+    g.click_label("Research");
+    g.click_label("All actions  101");
+    g.click_label("Next");
+    assert!(g.labels().iter().any(|(s, _)| s == "11–20 of 101"));
+    g.click_label("Last");
+    g.click_label(&last.title);
+    assert!(g.labels().iter().any(|(s, _)| s == &last.body));
 }
 
 #[test]

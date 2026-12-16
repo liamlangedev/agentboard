@@ -58,10 +58,11 @@ pub fn load_summaries(b: &Board) -> AbResult<Vec<ProjectSummary>> {
     for p in b.list_projects()? {
         let tasks = b.list_tasks(&p.id, None)?;
         let runs = b.list_runs(Some(&p.id), true)?;
+        let done: std::collections::HashSet<_> = tasks.iter().filter(|t| t.status == TaskStatus::Done).map(|t| &t.id).collect();
         v.push(ProjectSummary {
             n_tasks: tasks.len(),
             n_review: tasks.iter().filter(|t| t.status == TaskStatus::Review).count(),
-            n_blocked: tasks.iter().filter(|t| t.status == TaskStatus::Blocked).count(),
+            n_blocked: tasks.iter().filter(|t| t.status == TaskStatus::Blocked || t.dependencies.iter().any(|id| !done.contains(id))).count(),
             n_active_runs: runs.len(),
             n_unknown_runs: runs.iter().filter(|r| r.status == RunStatus::Unknown).count(),
             n_open_decisions: b.list_decisions(&p.id, Some(DecisionStatus::Open))?.len(),
@@ -76,6 +77,24 @@ pub fn load_summaries(b: &Board) -> AbResult<Vec<ProjectSummary>> {
 pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<ProjectData> {
     let runs = b.list_runs(Some(id), false)?;
     let usage = agentboard_core::usage::project_usage(&b.cfg, &runs.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+    let mut events = b.list_events(Some(id), None, None, 14, 0)?;
+    // Resolve only the visible links, without loading bodies or changing the audit log.
+    let mut titles = b.conn.prepare_cached("SELECT title FROM knowledge_nodes WHERE project_id=? AND id=?")?;
+    for event in &mut events {
+        let action = match event.kind.as_str() {
+            "knowledge.linked" => "Linked",
+            "knowledge.unlinked" => "Unlinked",
+            _ => continue,
+        };
+        let mut title = |key: &str| {
+            let node = event.data[key].as_str()?;
+            titles.query_row([id, node], |row| row.get::<_, String>(0)).ok()
+        };
+        if let (Some(from), Some(to), Some(relation)) = (title("from_id"), title("to_id"), event.data["relation"].as_str()) {
+            event.kind = action.into();
+            event.message = format!("{}  →  {}  →  {}", from, relation.replace('_', " "), to);
+        }
+    }
     Ok(ProjectData {
         usage,
         project: b.get_project(id)?,
@@ -85,7 +104,7 @@ pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<Pr
         cards: overview::task_cards(b, id)?,
         runs,
         requests: b.list_start_requests(Some(id), true)?,
-        events: b.list_events(Some(id), None, None, 14, 0)?,
+        events,
         needs_you: agentboard_core::needsyou::needs_you(b, Some(id))?,
         changes: match feed_after { Some(e) => b.changes_after(Some(id), e)?, None => vec![] },
     })

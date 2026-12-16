@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="470" viewBox="0 0 440 414" role="img" aria-labelledby="title desc">
+  <title id="title">One local board, two interfaces</title>
+  <desc id="desc">The native GUI and CLI use the same local core and database. Caged orchestrator and worker sessions communicate with the core, not the database.</desc>
+  <rect width="440" height="414" rx="14" fill="#1d2021"/>
+  <g stroke="#a89984" stroke-width="2" fill="none">
+    <path d="M118 114v28m204-28v28M118 252v48m204-48v48"/>
+    <path d="M112 132l6 7 6-7m192 0 6 7 6-7M112 263l6-7 6 7m-12 26 6 7 6-7m192-26 6-7 6 7m-12 26 6 7 6-7"/>
+  </g>
+  <g fill="#32302f" stroke="#665c54">
+    <rect x="20" y="51" width="196" height="63" rx="8"/>
+    <rect x="224" y="51" width="196" height="63" rx="8"/>
+    <rect x="20" y="142" width="400" height="110" rx="8" stroke="#83a598"/>
+    <rect x="20" y="300" width="196" height="94" rx="8" stroke="#d3869b"/>
+    <rect x="224" y="300" width="196" height="94" rx="8" stroke="#b8bb26"/>
+  </g>
+  <rect x="38" y="207" width="364" height="33" rx="5" fill="#1d2021"/>
+  <g text-anchor="middle" font-family="Arial, sans-serif" font-size="17" fill="#ebdbb2">
+    <g font-size="18" font-weight="bold">
+      <text x="220" y="32" fill="#fabd2f">You start, review and approve</text>
+      <text x="118" y="77">agentboard-gui</text><text x="322" y="77">agentboard CLI</text>
+      <text x="220" y="168" fill="#a4c5b7">agentboard-core</text>
+      <text x="118" y="327" fill="#e69fba">Orchestrator</text><text x="322" y="327" fill="#b8bb26">Workers</text>
+    </g>
+    <text x="118" y="100">Native egui</text><text x="322" y="100">Text or JSON</text>
+    <text x="220" y="192">One set of rules on your machine</text>
+    <text x="220" y="229">SQLite · tasks, runs, knowledge</text>
+    <text x="118" y="353">Project bridge</text><text x="118" y="377">Ideas and requests</text>
+    <text x="322" y="353">Task workspaces</text><text x="322" y="377">Reports and results</text>
+    <text x="220" y="282" fill="#d5c4a1">Caged omp</text>
+  </g>
+</svg>
