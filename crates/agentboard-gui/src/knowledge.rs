@@ -165,6 +165,17 @@ impl Workspace {
         self.explorer.form.is_some()
     }
 
+    pub(crate) fn preview_context(&mut self, project: &str, task: Option<String>) {
+        *self = Self { project: project.into(), ..Self::default() };
+        self.explorer.preview = Some(Preview { role: "research".into(), task, text: None });
+    }
+
+    pub(crate) fn open_entry(&mut self, project: &str, id: String) {
+        *self = Self { project: project.into(), ..Self::default() };
+        self.explorer.select(id, false);
+        self.explorer.reset_scroll = true;
+    }
+
     pub(crate) fn for_task(&mut self, project: &str, task: &str) {
         *self = Self { project: project.into(), ..Self::default() };
         self.explorer.filters.task = Some(task.into());
@@ -376,7 +387,7 @@ impl Explorer {
     }
 }
 
-fn status_color(status: &str) -> Color32 {
+pub(crate) fn status_color(status: &str) -> Color32 {
     match status {
         "proposed" | "unverified" | "hypothesis" => AMBER(),
         "disputed" | "refuted" => RED(),

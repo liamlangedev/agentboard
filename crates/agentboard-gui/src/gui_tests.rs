@@ -182,6 +182,55 @@ impl Gui {
 }
 
 #[test]
+fn research_has_independent_visits_and_opens_actual_entries_and_tasks() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    g.width = 954.0;
+    g.height = 534.0;
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let other = g.other.create_project(&user(), "Other", "", "").unwrap();
+    let task = g.task(&p.id, "Measure temperature");
+    g.other.add_decision(&user(), &p.id, Some(&task.id), "Which enclosure?", "", None).unwrap();
+    let draft = |title: &str| KnowledgeDraft {
+        title: title.into(), kind: "hypothesis".into(), status: "hypothesis".into(),
+        body: "Compare how fast each enclosure cools".into(), ..Default::default()
+    };
+    let h = g.other.knowledge_create(&user(), &p.id, draft("Ventilation helps")).unwrap();
+    g.other.knowledge_create(&user(), &other.id, draft("Other project idea")).unwrap();
+    let shows = |g: &mut Gui, text: &str| g.labels().iter().any(|(s, _)| s.contains(text));
+    g.app.open_project(&p.id);
+    g.click_label("Research");
+    assert!(shows(&mut g, "First visit"));
+    assert!(shows(&mut g, "Ventilation helps"));
+    assert!(shows(&mut g, "Which enclosure?"));
+    assert!(!shows(&mut g, "Other project idea"));
+    g.click_label(&h.id);
+    assert!(shows(&mut g, "Compare how fast each enclosure cools"));
+    g.other.knowledge_update(&user(), &p.id, &h.id, h.revision, draft("More ventilation helps")).unwrap();
+    g.click_label("Research");
+    assert!(shows(&mut g, "0 new  /  1 updated"));
+    g.app.refresh();
+    assert!(shows(&mut g, "0 new  /  1 updated"), "refresh must not consume this visit");
+    g.app.open_project(&other.id);
+    g.settle();
+    assert!(shows(&mut g, "First visit") && shows(&mut g, "Other project idea"));
+    assert!(!shows(&mut g, "Ventilation helps"));
+    g.other.knowledge_create(&user(), &p.id, draft("Larger openings help")).unwrap();
+    g.app.open_project(&p.id);
+    g.settle();
+    assert!(shows(&mut g, "Since last visit") && shows(&mut g, "1 new  /  0 updated"));
+    g.click_label("View changes");
+    assert!(shows(&mut g, "New entries") && shows(&mut g, "Larger openings help"));
+    g.click_label("Larger openings help");
+    assert!(shows(&mut g, "Compare how fast each enclosure cools"));
+    g.click_label("Research");
+    g.click_label("Open task");
+    assert_eq!(g.app.td.as_ref().unwrap().task.id, task.id);
+    g.escape();
+    assert!(shows(&mut g, "0 new  /  0 updated"));
+}
+
+#[test]
 fn knowledge_review_follows_a_link_outside_the_queue_and_preserves_the_proposal() {
     use agentboard_core::knowledge::KnowledgeDraft;
     let mut g = Gui::new();

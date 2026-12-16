@@ -1,3 +1,5 @@
+-- v14+ provenance references knowledge nodes, tasks and host sessions.
+DROP TABLE IF EXISTS knowledge_extractions;
 DROP TABLE archived_projects;
 DROP TABLE context_snapshots;
 DROP TABLE context_profiles;

@@ -20,8 +20,8 @@
 |---|---|
 | `agentboard-core` | advisory sessions (orchestrator, Challenge), the board bridge, messages to workers, combined starts, data model, SQLite schema + migrations, transition rules, approvals, runs (start/reconcile/stop), cage plan + preflight, devices, omp harness (binary identity, pinned settings, login hand-over), report ingest, git, tmux, terminal, review, overview, export, doctor |
 | `agentboard-cli` | binary `agentboard`: human text + `--json`, stable exit codes; hidden `runner` subcommand executed inside tmux |
-| `agentboard-gui` | binary `agentboard-gui`: projects, board, task, agents, settings views |
-| `pi-extension/agentboard-omp.ts` | omp extension of worker runs: `agentboard_report` tool + lifecycle signals (`omp -e … --no-extensions`); omp's events are mapped, main agent only |
+| `agentboard-gui` | binary `agentboard-gui`: projects, board, tasks, Knowledge, Research, agents and settings |
+| `pi-extension/agentboard-omp.ts` | worker reports, read-only knowledge lookup and lifecycle signals |
 | `pi-extension/agentboard-advisor.ts` | omp extension of the advisory roles: lifecycle signals, the `board_*` tools (client of the bridge socket) or `challenge_answer` |
 
 The GUI and the CLI never implement rules themselves; both call `Board` methods. The GUI acts as actor `user@gui`; the CLI's actor is `user` in an interactive terminal, `script` otherwise, or whatever `--actor`/`AGENTBOARD_ACTOR` declares (`orchestrator`, `agent`, ...).
@@ -107,7 +107,22 @@ System Matplotlib looks for `/etc/matplotlibrc`, which the cage does not have. E
 
 **Orchestrator.** One resumable session per project (`orchestrator open`, GUI button "Orchestrator"). Its first message includes the board state, or the changes since the last open when resuming. Large boards get a compact index instead: after 128 events in scope or 48,000 bytes of board text, the agent can look up details with `board_history`, `board_task_show` or `board_overview`. Each opening also includes current project knowledge. A second open attaches to the live session. Closing the terminal of an idle session ends it; a working one keeps running.
 
-**Knowledge and research.** Research questions can stay open across many tasks. Link an experiment to a hypothesis with `tests`, a finding to the hypothesis with `supports` or `contradicts`, and a summary to its sources with `derived_from`. Use a source reference for primary evidence and record conditions and limitations in the body. A valid final research report creates a proposed finding linked to the task. Review it against the report and original evidence; completing the task does not endorse the finding. Supersede obsolete entries instead of overwriting history.
+**Knowledge and research.** Research questions can stay open across many tasks. Link an experiment to a hypothesis with `tests`, a finding to the hypothesis with `supports` or `contradicts`, and a summary to its sources with `derived_from`. Use a source reference for primary evidence and record conditions and limitations in the body. Completing a task does not endorse its findings. Supersede obsolete entries instead of overwriting history.
+
+**Structured proposals.** A worker can supply `knowledge` in a v2 report of any type. An orchestrator can send `items` through `board_knowledge_propose_batch` during a conversation. Both paths accept the same item format. The agent identifies the individual claims. AgentBoard does not run another model over free text or transcripts. A final research report with no items still yields one proposed finding from its summary.
+
+| Field | Rule |
+|---|---|
+| `kind`, `title` | One of `finding`, `observation`, `hypothesis`, `failure`, `question`, `unknown`, `risk`, `source` and a nonblank title of at most 200 characters. |
+| `body`, `source`, `evidence` | Optional. Up to 20,000 characters for the body and 18,000 for the two references together. The complete worker report must fit in 256 KiB. |
+| `basis` | Optional. `observed` or `cited` requires a reference. A hypothesis cannot be `observed`. `inferred` and `speculated` cannot describe an observation. |
+| `relations` | Up to eight suggested links per item, each with a `relation` and a `target`. Use an existing entry in this project or `#N` for another item in this list, numbered from 1. |
+
+A list holds at most 24 items. An invalid item rejects the entire report or batch. The host stores proposals in one transaction, including the report for worker submissions. It records the run, report and task or the orchestrator session and optional task. `knowledge_extractions` preserves the original references and suggested link targets separately from owner edits. Repeating an item with the same content, task and references within that run or session reuses the first proposal. Only the owner can turn a suggestion into an edge or change a proposal’s status.
+
+**Research dashboard.** The audit uses the current project graph. It flags explicit conflicts, gaps in citations or testing, stale dependencies, pending reviews and disconnected entries. A machine-generated report or session ID alone does not count as a citation for a new extraction. A question that an open technical decision explicitly `depends_on` takes priority over an incidental connection. Possible duplicates come from a bounded comparison of titles and body excerpts. Check `duplicate_search_limited` for skipped candidates. None of these checks establish truth, modify knowledge or start work.
+
+The Research tab tracks visits independently of the board. It reads a project’s latest event ID and changes in one snapshot so edits in the same millisecond remain distinct. The previous visit stays fixed while the dashboard refreshes. Ordinary board decisions and technical decision entries are separate records.
 
 **Context selection.** Worker task type chooses a profile unless the owner overrides it. Direct task and dependency links, project goals, text matches, related concepts from co-occurring titles and nearby graph nodes contribute to the selection. Profiles vary the preferred kinds, traversal depth and byte budget. The budget applies to the knowledge supplement, not the task brief or the model's total context window. Proposed and superseded entries are excluded from automatic selection. Workers can retrieve further entries with `agentboard_knowledge`; the orchestrator also has history, review, context and proposal tools. Snapshots preserve the actual prepared brief or opening and subsequent knowledge reads, not proof of what the model attended to.
 
@@ -116,6 +131,8 @@ System Matplotlib looks for `/etc/matplotlibrc`, which the cage does not have. E
 | group | operations |
 |---|---|
 | read | `overview`, `task_show`, `report_show`, `run_show`, `run_diff`, `artifact_list`, `artifact_read`, `roots`, `history` |
+| read knowledge | `knowledge_search`, `knowledge_get`, `knowledge_history`, `knowledge_review`, `knowledge_audit`, `knowledge_context` |
+| propose knowledge | `knowledge_propose`, `knowledge_propose_batch` (host-selected orchestrator session only) |
 | edit | `project_update`, `task_create` (always `backlog`), `task_update` (no status), `task_dep`, `task_order`, `task_move` (only back to `backlog`, never forced), `decision_open` (never decided) |
 | ask the owner | `run_request`, `run_request_cancel` (only its own), `challenge_request` |
 | workers | `run_message` |

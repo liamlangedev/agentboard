@@ -137,7 +137,7 @@ fn a_large_task_profile_can_be_read_in_full_without_splitting_unicode() {
     assert!(second["next_offset"].is_null());
 }
 
-fn exchange(b: &Board, project: &str, dir: &Path, session: &str, worker: bool, requests: &[Value]) -> Vec<Value> {
+fn exchange(b: &Board, project: &str, dir: &Path, session: &str, worker: bool, requests: &[impl std::fmt::Display]) -> Vec<Value> {
     let socket = dir.join("b.sock");
     let stop = Arc::new(AtomicBool::new(false));
     let serve = if worker { bridge::serve_worker } else { bridge::serve_for_session };
@@ -160,6 +160,25 @@ fn exchange(b: &Board, project: &str, dir: &Path, session: &str, worker: bool, r
 }
 
 #[test]
+fn ambiguous_requests_cannot_overwrite_an_operation_or_a_claim() {
+    let (dir, b, project) = fixture();
+    let session = "o-aaaaaaaaaa";
+    b.conn.execute(
+        "INSERT INTO advisory_runs(id,project_id,kind,status,tmux_session,dir,created_by,created_at)
+         VALUES (?,?,'orchestrator','running','ab-test','/tmp','test','now')", [session, &project],
+    ).unwrap();
+    let answers = exchange(&b, &project, dir.path(), session, false, &[
+        r#"{"op":"overview","op":"task_create","args":{"title":"Unexpected"}}"#,
+        r#"{"op":"knowledge_propose_batch","args":{"items":[{"kind":"decision","kind":"finding","title":"Ambiguous"}]}}"#,
+        r#"{"op":"knowledge_propose_batch","args":null}"#,
+        r#"{"op":"knowledge_audit","args":[0,"1d"]}"#,
+    ]);
+    assert!(answers.iter().all(|a| a["ok"] == false), "{answers:?}");
+    assert!(b.knowledge_review(&project).unwrap().is_empty());
+    assert!(b.list_tasks(&project, None).unwrap().is_empty());
+}
+
+#[test]
 fn raw_sockets_enforce_worker_allowlist_and_record_only_returned_context_for_the_host_session() {
     let (dir, b, project) = fixture();
     let vision = b.knowledge_create(&Actor::user("test"), &project, draft("vision", "Prevent crop loss", "active")).unwrap();
@@ -170,6 +189,8 @@ fn raw_sockets_enforce_worker_allowlist_and_record_only_returned_context_for_the
         json!({"op":"knowledge_search", "session":"forged"}),
         json!({"op":"knowledge_propose", "args":{"kind":"question", "title":"Unauthorised"}}),
         json!({"op":"knowledge_review"}),
+        json!({"op":"knowledge_audit"}),
+        json!({"op":"knowledge_propose_batch", "args":{"items":[{"kind":"question", "title":"Unauthorised"}]}}),
         json!({"op":"knowledge_history", "args":{"id":vision.id}}),
         json!({"op":"knowledge_context"}),
         json!({"op":"overview"}),
@@ -191,9 +212,12 @@ fn raw_sockets_enforce_worker_allowlist_and_record_only_returned_context_for_the
     let responses = exchange(&b, &project, &dir.path().join("advisory"), "advisory-two", false, &[
         json!({"op":"knowledge_context", "args":{"role":"research"}}),
         json!({"op":"knowledge_get", "args":{"id":vision.id}}),
+        json!({"op":"knowledge_audit", "args":{"since":"1d"}}),
     ]);
     let advisory = b.context_history(&project, "advisory-two").unwrap();
-    assert_eq!(advisory.len(), 2);
+    assert_eq!(advisory.len(), 3);
+    assert_eq!(advisory[2].role, "knowledge_audit");
+    assert_eq!(advisory[2].text, serde_json::to_string_pretty(&responses[2]["result"]).unwrap());
     assert!(advisory[0].text.contains("Prevent crop loss"));
     assert_eq!(advisory[0].text, responses[0]["result"]["text"]);
     assert_eq!(advisory[1].text, serde_json::to_string_pretty(&responses[1]["result"]).unwrap());

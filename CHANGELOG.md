@@ -2,6 +2,13 @@
 
 All notable user-visible changes are documented here.
 
+## Unreleased
+
+- Link project questions, evidence and decisions in **Knowledge**. Search and import documents, review revisions, export Markdown and archive projects without deleting them.
+- Preview role-specific context and inspect what workers and orchestrators received. Workers can retrieve more knowledge through a read-only project socket.
+- Review individual findings, hypotheses and negative results from reports and orchestrator discussions. Agent-suggested links require owner action.
+- Open **Research** to inspect changes since your last visit, unresolved decisions and suggested experiments. Use `knowledge audit`, `knowledge overview` and `knowledge proposals` from the CLI.
+
 ## 0.1.1
 
 First published binary release. Adds a CI first-task scenario from Git checkout through owner approval and verifies that the packaged GUI renders before publication. An agent edit marks a task or decision as new again even when it occurs in the same millisecond as the owner's last look.

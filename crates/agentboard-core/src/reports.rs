@@ -12,10 +12,12 @@
 use crate::board::{log_event, Board};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
-use crate::ids::{new_id, IdKind};
+use crate::extraction::{check_targets, validate_items, KnowledgeItem};
+use crate::ids::{check_id, new_id, IdKind};
 use crate::model::*;
 use crate::util::now;
 use rusqlite::params;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
@@ -92,28 +94,58 @@ pub fn validate_body(b: &ReportBody) -> AbResult<()> {
 
 /// Parse + validate an agent report file's JSON for a given run/task.
 pub fn parse_agent_report(raw: &[u8], run: &Run) -> Result<ReportBody, String> {
-    let v: Value = serde_json::from_slice(raw).map_err(|e| format!("not valid JSON: {e}"))?;
-    let obj = v.as_object().ok_or("report is not a JSON object")?;
-    let version = match obj.get("schema").and_then(|s| s.as_str()) {
-        Some(SCHEMA_V1) => 1u32,
-        Some(SCHEMA_V2) => 2,
-        other => return Err(format!("unsupported schema {:?}", other)),
+    parse_with_knowledge(raw, run).map(|(body, _)| body)
+}
+
+// Preserve duplicate-key errors on the wire, including inside items. Do not round-trip
+// through Value, which would silently keep only the last occurrence of a field.
+#[derive(Deserialize)]
+struct AgentReport {
+    schema: String,
+    #[serde(default, deserialize_with = "present")]
+    schema_version: Option<u32>,
+    run_id: String,
+    task_id: String,
+    #[serde(default, deserialize_with = "present")]
+    knowledge: Option<Vec<KnowledgeItem>>,
+    #[serde(flatten)]
+    body: ReportBody,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+fn parse_with_knowledge(raw: &[u8], run: &Run) -> Result<(ReportBody, Vec<KnowledgeItem>), String> {
+    if raw.len() as u64 > MAX_REPORT_BYTES {
+        return Err(format!("file too large ({} bytes > {MAX_REPORT_BYTES})", raw.len()));
+    }
+    let AgentReport { schema, schema_version, run_id, task_id, knowledge, mut body } =
+        serde_json::from_slice(raw).map_err(|e| format!("report schema mismatch: {e}"))?;
+    let version = match schema.as_str() {
+        SCHEMA_V1 => 1,
+        SCHEMA_V2 => 2,
+        _ => return Err(format!("unsupported schema {schema:?}")),
     };
-    if let Some(declared) = obj.get("schema_version") {
-        if declared.as_u64() != Some(version as u64) {
-            return Err(format!("schema_version {declared} does not match schema {}", obj["schema"]));
+    if let Some(declared) = schema_version {
+        if declared != version {
+            return Err(format!("schema_version {declared} does not match schema {schema}"));
         }
     }
-    if obj.get("run_id").and_then(|s| s.as_str()) != Some(run.id.as_str()) {
+    if run_id != run.id {
         return Err(format!("run_id does not match this run ({})", run.id));
     }
-    if obj.get("task_id").and_then(|s| s.as_str()) != Some(run.task_id.as_str()) {
+    if task_id != run.task_id {
         return Err(format!("task_id does not match this run's task ({})", run.task_id));
     }
-    let mut body: ReportBody = serde_json::from_value(v.clone()).map_err(|e| format!("schema mismatch: {e}"))?;
     body.schema_version = version;
     validate_body(&body).map_err(|e| e.to_string())?;
-    Ok(body)
+    if version < 2 && knowledge.is_some() {
+        return Err("knowledge needs report schema v2 (agentboard.report.v2)".into());
+    }
+    let items = knowledge.unwrap_or_default();
+    validate_items(&items)?;
+    Ok((body, items))
 }
 
 /// Open a file inside `expected_dir` without following symlinks, and verify
@@ -157,6 +189,16 @@ impl Board {
     /// Ingest new reports and lifecycle events for a run. Idempotent.
     pub fn ingest_run_output(&self, run: &Run) -> AbResult<IngestResult> {
         let mut res = IngestResult::default();
+        // Bind both the output path and all writes to the stored run and its own task.
+        check_id(IdKind::Run, &run.id)?;
+        let bound: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id AND t.project_id=r.project_id
+             WHERE r.id=? AND r.task_id=? AND r.project_id=?)",
+            params![run.id, run.task_id, run.project_id], |r| r.get(0),
+        )?;
+        if !bound {
+            return Err(AbError::NotFound("run for this project and task".into()));
+        }
         let out = self.run_out_dir(&run.id);
         if !is_real_dir(&out) {
             return Ok(res);
@@ -188,7 +230,7 @@ impl Board {
                 }
                 let path = rep_dir.join(&name);
                 let mut raw_text: Option<String> = None;
-                let parsed: Result<ReportBody, String> = (|| {
+                let parsed = (|| {
                     let f = open_confined(&path, &rep_dir)?;
                     let len = f.metadata().map_err(|e| e.to_string())?.len();
                     if len > MAX_REPORT_BYTES {
@@ -198,51 +240,49 @@ impl Board {
                     f.take(MAX_REPORT_BYTES + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
                     // the file exactly as the agent wrote it, kept next to the parsed form so that
                     // fields this build does not know are never lost
-                    raw_text = Some(String::from_utf8_lossy(&buf).into_owned());
-                    parse_agent_report(&buf, run)
+                    let result = parse_with_knowledge(&buf, run);
+                    raw_text = Some(String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
+                    result
                 })();
                 let id = new_id(IdKind::Report);
-                let (valid, reason, rtype, body) = match &parsed {
-                    Ok(b) => (1, None, Some(b.report_type.as_str()), Some(serde_json::to_string(b)?)),
-                    Err(e) => (0, Some(e.clone()), None, None),
-                };
                 let inserted = with_tx(&self.conn, |c| {
+                    // Validate references against the transaction snapshot. Database failures
+                    // must be retryable, not recorded as bad agent input.
+                    let parsed = match parsed {
+                        Ok((body, items)) => match check_targets(c, &run.project_id, &items) {
+                            Ok(()) => Ok((body, items)),
+                            Err(e @ AbError::NotFound(_)) => Err(e.to_string()),
+                            Err(e) => return Err(e),
+                        },
+                        Err(e) => Err(e),
+                    };
+                    let (valid, reason, rtype, body) = match &parsed {
+                        Ok((b, _)) => (true, None, Some(b.report_type.as_str()), Some(serde_json::to_string(b)?)),
+                        Err(e) => (false, Some(e), None, None),
+                    };
                     let n = c.execute(
-                        "INSERT OR IGNORE INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body,raw_body) VALUES (?,?,?,'agent',?,?,?,?,?,?,?)",
+                        "INSERT INTO reports (id,run_id,task_id,source,source_file,received_at,valid,rejection_reason,report_type,body,raw_body) VALUES (?,?,?,'agent',?,?,?,?,?,?,?) ON CONFLICT(run_id,source_file) DO NOTHING",
                         params![id, run.id, run.task_id, name, now(), valid, reason, rtype, body, raw_text],
                     )?;
                     if n == 1 {
                         let (kind, msg) = match &parsed {
-                            Ok(b) => ("report.received", format!("{}: {}", b.report_type, crate::util::clip(&b.summary, 200))),
+                            Ok((b, _)) => ("report.received", format!("{}: {}", b.report_type, crate::util::clip(&b.summary, 200))),
                             Err(e) => ("report.rejected", format!("{name}: {e}")),
                         };
                         log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), kind, &msg, json!({"report_id": id, "file": name}))?;
                         c.execute("UPDATE runs SET last_event_at=? WHERE id=?", params![now(), run.id])?;
-                        if let Ok(report) = &parsed {
-                            if report.report_type == ReportType::Final {
-                                let task = self.get_task(&run.task_id)?;
-                                if task.task_type == TaskType::Research {
-                                    // Same transaction as the unique report file: re-ingestion cannot
-                                    // create another finding. The owner still has to review the claim.
-                                    self.knowledge_create_in_tx(
-                                        &Actor { kind: "worker".into(), via: run.id.clone() },
-                                        &run.project_id,
-                                        crate::knowledge::KnowledgeDraft {
-                                            kind: "finding".into(), title: task.title,
-                                            body: report.summary.replace('\0', "�"),
-                                            status: "proposed".into(),
-                                            source: format!("Agent report {id} · run {} · not independently verified", run.id),
-                                            task_id: Some(task.id),
-                                        },
-                                    )?;
-                                }
-                            }
+                        if let Ok((report, knowledge)) = &parsed {
+                            // Same transaction as the unique report file: proposals only, keyed per run,
+                            // so re-ingestion cannot duplicate them. The owner reviews every claim.
+                            self.extract_report_in_tx(run, &id, report, knowledge)?;
                         }
                     }
-                    Ok(n == 1)
+                    Ok((n == 1).then_some(valid))
                 })?;
-                if inserted {
-                    if valid == 1 { res.new_reports += 1 } else { res.rejected_reports += 1 }
+                match inserted {
+                    Some(true) => res.new_reports += 1,
+                    Some(false) => res.rejected_reports += 1,
+                    None => {}
                 }
             }
         }

@@ -181,7 +181,7 @@ export default function (pi: ExtensionAPI) {
     reg(
       `board_${name}`,
       description,
-      z.object(shape),
+      name === "knowledge_propose_batch" || name === "knowledge_audit" ? z.object(shape).strict() : z.object(shape),
       async (args) => {
         const answer = await call(name, args);
         if (!answer.ok) throw new Error(`${answer.kind}: ${answer.error}`);
@@ -229,6 +229,12 @@ export default function (pi: ExtensionAPI) {
       false,
     );
     op(
+      "knowledge_audit",
+      "Read-only audit of this project's knowledge graph: likely duplicates, contradictions, claims without evidence, untested hypotheses, unanswered questions, unaddressed risks, stale records, superseded dependencies, pending proposals and orphans, each with severity and ids, plus ranked next steps (questions blocking open decisions first). since (RFC 3339, YYYY-MM-DD or an age like 3d) adds what changed. Nothing is changed; issues page with next_offset as offset.",
+      { since: OS(), offset: ON() },
+      false,
+    );
+    op(
       "knowledge_context",
       "Expand project context for a task or perspective. Roles: auto, engineering, research, hardware, ml, reviewer, architect, orchestrator. Repeat with the indicated offset for more. This is a selection, not the whole graph. Search for missing evidence and inspect original sources before relying on claims.",
       { task_id: OS(), role: OS(), offset: ON() },
@@ -239,6 +245,27 @@ export default function (pi: ExtensionAPI) {
       "knowledge_propose",
       "Propose one unverified record for owner review. Give primary source references in source; separate observations from hypotheses and note methods, uncertainty, negative results or a check in body. For corrections, cite the affected ids. Only the owner edits, links or promotes records. Kinds: vision, objective, requirement, constraint, question, technology, hypothesis, observation, experiment, dataset, finding, decision, alternative, failure, source, person, component, artifact, risk, unknown, summary.",
       { kind: S(), title: S(), body: OS(), source: OS(), task_id: OS() },
+      true,
+    );
+    op(
+      "knowledge_propose_batch",
+      "At a conversation milestone, turn its conclusions into several unverified records at once (at most 24), all awaiting owner review. " +
+        "Kinds: finding, observation, hypothesis, failure (negative result and its conditions), question, unknown, risk, source. " +
+        "basis says how you know: observed or cited (needs source or evidence), inferred, speculated; never call an interpretation an observation. " +
+        "relations are recorded for the owner, not linked: target is an existing k-… id of this project or #N for item N of this batch. " +
+        "Repeating the same items in this session returns the existing ids. note: what the conversation concluded (optional).",
+      {
+        items: z.array(
+          z.object({
+            kind: z.enum(["finding", "observation", "hypothesis", "failure", "question", "unknown", "risk", "source"]),
+            title: S(), body: OS(), source: OS(), evidence: OS(),
+            basis: z.enum(["observed", "inferred", "cited", "speculated"]).optional(),
+            relations: z.array(z.object({ relation: S(), target: S() }).strict()).max(8).optional(),
+          }).strict(),
+        ).min(1).max(24),
+        task_id: OS(),
+        note: OS(),
+      },
       true,
     );
     op("project_update", "Set the project's name, description, goal or architecture. Pass version to detect concurrent edits.", { name: OS(), description: OS(), goal: OS(), architecture: OS(), version: ON() }, true);

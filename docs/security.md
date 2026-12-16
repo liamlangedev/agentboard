@@ -53,7 +53,11 @@ No database (its path is on the must-be-hidden list and checked by the probe), n
 
 **Messages.** The message file is written by the host into a directory the worker's cage sees read-only; the extension reads it. A message is untrusted data for the worker, labelled with its sender; it is never typed into the terminal.
 
-**Project knowledge.** Starting a worker grants read access to that project's knowledge, including source text, proposals and old findings. Its input directory contains a run-specific socket. Only `knowledge_search` and `knowledge_get` are permitted there; the host selects the project and snapshot session, not the caller. Roles rank context, they are not access controls. Do not import secrets or records a worker must not see. An orchestrator can propose entries but cannot approve, rewrite or link them. A research worker's final report becomes an unverified proposal, not accepted evidence. Context snapshots persist in the local database and its backups. Archiving hides a project from default lists; it does not revoke access by ID.
+**Project knowledge.** Starting a worker grants read access to that project's knowledge, including source text, proposals and old findings. Its input directory contains a run-specific socket. Only `knowledge_search` and `knowledge_get` are permitted there. The host selects the project and snapshot session. Roles rank context and do not restrict access. Keep secrets and records a worker must not see out of the project. Archiving hides a project from default lists without revoking access by ID.
+
+**Agent proposals.** Workers can include typed items in reports. Only a project’s orchestrator bridge can submit a batch from a conversation. The host checks task and link targets against that project and assigns the origin and `proposed` status. Agents cannot approve, rewrite or link entries. A rejected item invalidates its whole submission. References, statements of observation and suggested relations are untrusted text. AgentBoard neither follows references nor treats them as verified evidence. Audit rankings grant no permissions.
+
+**Retention.** Project knowledge, extraction records and context snapshots persist in SQLite and its backups. A batch can include an agent’s interpretation of a conversation. The audit reads project records locally. When called through the orchestrator, its response is also recorded as a context snapshot and may reach the model provider.
 
 ## Hardware devices (`cage.devices`)
 

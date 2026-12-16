@@ -62,6 +62,12 @@ allow_noninteractive_start = false   # legacy, ignored: only the actor `user` st
 4. What it asks for appears as start requests (Agents view / `run requests`); tick several and start them with one click. Messages to running workers and Challenge requests are shown on the run, on the task and in the Agents view.
 5. Closing the terminal of an idle orchestrator ends it; reopening continues the omp session with current project knowledge and changes since the last open. Large boards get a compact index with details available on demand. The omp session is never deleted by AgentBoard (`<data>/orchestrators/<project>/sessions/`).
 
+## Reviewing research
+
+Open a project’s **Research** tab or search for **Research** in the command palette. **View changes** compares knowledge with your previous Research visit. Opening the board or using `knowledge overview --since 7d` does not consume those changes. The GUI stores a separate visit marker for each project in `<data>/gui/<project-id>.research`. The first visit shows all entries. A database-only backup does not include these markers.
+
+Use **Next experiments** for suggested investigations, **All actions** for review and maintenance suggestions, and **Audit issues** for the underlying checks. Open an entry to compare its history, citations and links before changing its status. A board decision uses the ordinary owner decision dialog. Editing a technical decision in Knowledge does not resolve a board decision.
+
 ## Board filters
 
 Select a counter to filter the cards. Select it again or choose **All** to clear the filter. **Needs you** includes requests, reviews and file overlaps. **Decisions** also shows open decisions without a task. **Live** includes workers waiting for input, not runs with an unknown state. **Blocked** includes unfinished dependencies (hover **↳** for details). **Changes** lists events since your previous visit, including events without a task.
@@ -117,6 +123,8 @@ Schema version lives in `PRAGMA user_version`. A database written by a newer Age
 Schema v6 (step 4) adds `reports.raw_body`, `candidates` and `proposal_decisions`; old reports keep their order and are read as report schema 1; history from before it reads as unbound in a review.
 
 Schema v10 removes the obsolete recipe and source-claim tables; their files on disk are left untouched.
+
+Schemas v12 and v13 add project knowledge, context history and reversible archiving. Versions 14 and 15 retain where each new knowledge proposal came from and keep the agent’s original references separate from later edits. Existing reports are not replayed. Back up the database before upgrading both binaries together. Earlier binaries cannot open the migrated database.
 
 ## After the cutover: Hermes and Pi are gone
 

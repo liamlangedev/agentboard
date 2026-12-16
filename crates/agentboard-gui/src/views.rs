@@ -245,7 +245,10 @@ impl App {
         // Name, id, goal, repos and architecture live in the Overview tab (name also in the top bar).
         let narrow = width_class(ui.ctx()) == Width::Narrow;
         ui.horizontal_wrapped(|ui| {
-            for (i, label) in [(0u8, it(I_BOARD, "Board")), (2, "List".into()), (1, it(I_EYE, "Overview")), (crate::knowledge::TAB, "Knowledge".into())] {
+            for (i, label) in [
+                (0u8, it(I_BOARD, "Board")), (2, "List".into()), (1, it(I_EYE, "Overview")),
+                (crate::knowledge::TAB, "Knowledge".into()), (crate::research::TAB, "Research".into()),
+            ] {
                 let active = if self.proj_tab == 0 && self.list_mode { 2 } else { self.proj_tab };
                 if tab(ui, &label, active == i).clicked() {
                     self.proj_tab = if i == 2 { 0 } else { i };
@@ -274,6 +277,11 @@ impl App {
             });
         });
         ui.add_space(5.0);
+        if self.proj_tab == crate::research::TAB {
+            self.view_research(ui, &pd);
+            self.pd = Some(pd);
+            return;
+        }
         if self.proj_tab == crate::knowledge::TAB {
             self.view_knowledge(ui, &pd);
             self.pd = Some(pd);

@@ -155,6 +155,13 @@ export default function (pi: any) {
         if (step === 3) return { content: [{ type: "toolCall", name: "board_task_move", arguments: { task_id: "@TASK@", to: "ready" } }] };
         if (step === 4) return { content: [{ type: "toolCall", name: "board_decide", arguments: { id: "d-aaaaaaaaaa", outcome: "yes" } }] };
         if (step === 5) return { content: [{ type: "toolCall", name: "board_decision_open", arguments: { title: "Which sensor?", body: "IMU or camera" } }] };
+        if (step === 6 || step === 7) return { content: [{ type: "toolCall", name: "board_knowledge_propose_batch", arguments: {
+          task_id: "@TASK@", items: [
+            { kind: "observation", title: "Baseline varies", basis: "cited", evidence: "Lab notes, page 2", relations: [{relation: "supports", target: '#2'}] },
+            { kind: "hypothesis", title: "Temperature affects the baseline", basis: "inferred" }
+          ]
+        } }] };
+        if (step === 8) return { content: [{ type: "toolCall", name: "board_knowledge_audit", arguments: { since: "7d" } }] };
         return { content: ["first session done"] };
       }
       if (step === 0) return { content: [{ type: "toolCall", name: "board_overview", arguments: {} }] };
@@ -251,6 +258,15 @@ fn a_scripted_orchestrator_uses_the_bridge_is_refused_what_is_the_owners_and_res
     // the tool call for a tool that does not exist (board_decide) changed nothing; the instruction in the task text did nothing
     assert!(b.list_decisions(&project, Some(DecisionStatus::Decided)).unwrap().is_empty());
     assert_eq!(b.get_task(&created.id).unwrap().status, TaskStatus::Backlog);
+    let rows = s.json(&["knowledge", "proposals", &project, "--advisory", &id1]);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "the repeated batch must reuse its proposals");
+    assert!(rows.iter().all(|r| r["status"] == "proposed" && r["advisory_id"] == id1 && r["task_id"] == existing));
+    let observation = rows.iter().find(|r| r["kind"] == "observation").unwrap();
+    assert_eq!(observation["evidence"], "Lab notes, page 2");
+    assert_eq!(observation["relations"][0]["target_id"], rows.iter().find(|r| r["kind"] == "hypothesis").unwrap()["node_id"]);
+    assert!(b.knowledge_project_edges(&project).unwrap().is_empty());
+    assert!(b.context_history(&project, &id1).unwrap().iter().any(|s| s.role == "knowledge_audit" && s.text.contains("pending_proposal")));
 
     // ---- the board changes while the orchestrator is away; second open continues the same omp session
     s.create(&["task", "create", &project, "Added while you were away"]);

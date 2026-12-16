@@ -1,8 +1,10 @@
 //! Project-scoped knowledge commands. The core owns permissions and revision checks.
 
+mod audit;
 mod documents;
 
 use crate::{emit, ensure_user, Ctx};
+use agentboard_core::extraction::Extraction;
 use agentboard_core::knowledge::{KnowledgeDraft, KnowledgeEdge, KnowledgeNode};
 use agentboard_core::util::{one_line, sanitize_display};
 use agentboard_core::AbResult;
@@ -62,6 +64,24 @@ pub(super) enum KnowledgeCmd {
     History { project: String, id: String },
     /// List proposals, disputes and potentially stale knowledge to review.
     Review { project: String },
+    /// Read-only audit: duplicates, contradictions, evidence gaps, stale records and ranked next steps.
+    Audit { project: String },
+    /// Research overview: changes since a time, open decisions, uncertain items and next experiments.
+    Overview {
+        project: String,
+        /// RFC 3339 time, date (YYYY-MM-DD) or age like 3d.
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// Proposals extracted from agent reports or orchestrator batches, with their provenance.
+    Proposals {
+        project: String,
+        #[arg(long, conflicts_with = "advisory")]
+        run: Option<String>,
+        /// An orchestrator session id.
+        #[arg(long)]
+        advisory: Option<String>,
+    },
     /// Connect two nodes (user only).
     Link(LinkArgs),
     /// Remove one directed link (user only).
@@ -167,6 +187,12 @@ pub(super) fn run(ctx: &Ctx, cmd: KnowledgeCmd) -> AbResult<()> {
             let nodes = b.knowledge_review(&project)?;
             emit(ctx, &nodes, || list(&nodes, "nothing to review"));
         }
+        KnowledgeCmd::Audit { project } => audit::audit(ctx, &project)?,
+        KnowledgeCmd::Overview { project, since } => audit::overview(ctx, &project, since.as_deref())?,
+        KnowledgeCmd::Proposals { project, run, advisory } => {
+            let rows = b.knowledge_extractions(&project, run.as_deref(), advisory.as_deref())?;
+            emit(ctx, &rows, || extractions(&rows));
+        }
         KnowledgeCmd::Link(LinkArgs { project, from, relation, to }) => {
             let edge = b.knowledge_link(actor, &project, &from, &relation, &to)?;
             emit(ctx, &edge, || links(std::slice::from_ref(&edge)));
@@ -248,6 +274,37 @@ fn detail(node: &KnowledgeNode) -> String {
         writeln!(out, "Source: {}", sanitize_display(&d.source)).unwrap();
     }
     writeln!(out, "\n{}\n", sanitize_display(&d.body)).unwrap();
+    out
+}
+
+fn extractions(rows: &[Extraction]) -> String {
+    if rows.is_empty() {
+        return "no extracted proposals\n".into();
+    }
+    let mut out = String::new();
+    for e in rows {
+        let from = match (&e.run_id, &e.report_id, &e.advisory_id) {
+            (Some(run), Some(report), _) => format!("run {run} report {report}"),
+            (_, _, Some(session)) => format!("session {session}"),
+            _ => e.origin.clone(),
+        };
+        let kind = e.kind.as_deref().unwrap_or("?");
+        let status = e.status.as_deref().unwrap_or("removed");
+        let basis = e.basis.as_deref().map(|b| format!(" ({b})")).unwrap_or_default();
+        writeln!(out, "{}  {kind} [{status}]{basis}  {}  <- {from} item {}", e.node_id, one_line(e.title.as_deref().unwrap_or("")), e.item_index).unwrap();
+        if let Some(task) = &e.task_id {
+            writeln!(out, "    task: {}", one_line(task)).unwrap();
+        }
+        if !e.source_ref.is_empty() {
+            writeln!(out, "    source: {}", one_line(&e.source_ref)).unwrap();
+        }
+        if !e.evidence.is_empty() {
+            writeln!(out, "    evidence: {}", one_line(&e.evidence)).unwrap();
+        }
+        for r in &e.relations {
+            writeln!(out, "    proposed: {} {}", r.relation, one_line(r.target_id.as_deref().unwrap_or(&r.target))).unwrap();
+        }
+    }
     out
 }
 

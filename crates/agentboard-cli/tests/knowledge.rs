@@ -136,3 +136,48 @@ fn archive_hides_without_deleting_or_blocking_read_access() {
     owner(&s, &["project", "restore", p]);
     assert_eq!(s.json(&["project", "list"])[0]["id"], p);
 }
+
+#[test]
+fn audit_reports_gaps_and_next_steps_for_one_project_without_changing_anything() {
+    let s = Scratch::new("knowledge-audit", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let other = s.create(&["project", "create", "Other"]);
+    owner(&s, &["knowledge", "create", other["id"].as_str().unwrap(), "hypothesis", "Foreign hypothesis", "--status", "hypothesis"]);
+    let question = owner(&s, &["knowledge", "create", p, "question", "Is the torque sufficient?", "--status", "open"]);
+    let decision = owner(&s, &["knowledge", "create", p, "decision", "Choose the motor", "--status", "open"]);
+    let q = question["id"].as_str().unwrap();
+    let d = decision["id"].as_str().unwrap();
+    owner(&s, &["knowledge", "link", p, d, "depends_on", q]);
+    owner(&s, &["knowledge", "create", p, "hypothesis", "Gearing doubles torque", "--status", "hypothesis"]);
+    let board_decision = s.create(&["decision", "add", p, "Approve motor budget?"]);
+    let before = s.json(&["knowledge", "list", p]);
+    let tasks = s.json(&["task", "list", p]);
+    let audit = s.json(&["knowledge", "audit", p]);
+    assert_eq!(audit["project_id"], p);
+    assert_eq!(audit["node_count"], 3);
+    assert_eq!(audit["suggestions"][0]["action"], "answer_question");
+    assert_eq!(audit["suggestions"][0]["node_ids"], json!([q, d]));
+    assert_eq!(audit["counts"]["untested_hypothesis"], 1);
+    assert!(!audit.to_string().contains("Foreign hypothesis"));
+    let out = s.detached(&["knowledge", "audit", p]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("unanswered question") && text.contains("Suggested next steps"), "{text}");
+    let overview = s.json(&["knowledge", "overview", p, "--since", "1d"]);
+    assert_eq!(overview["changes"]["new_total"], 3);
+    assert_eq!(overview["open_decisions"][0]["id"], d);
+    assert_eq!(overview["board_decisions"][0]["id"], board_decision["id"]);
+    assert_eq!(overview["next_experiments"][0]["node_ids"], json!([q, d]));
+    assert!(overview["next_experiments"].as_array().unwrap().iter().all(|s| s["experiment"] == true));
+    let out = s.detached(&["knowledge", "overview", p, "--since", "2999-01-01"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    for expected in ["0 new, 0 updated", "Open board decisions", "Approve motor budget?", "technical knowledge", "Next experiments", q, d] {
+        assert!(text.contains(expected), "{expected} missing: {text}");
+    }
+    assert_eq!(s.json(&["knowledge", "list", p]), before);
+    assert_eq!(s.json(&["task", "list", p]), tasks);
+    assert_eq!(s.detached(&["knowledge", "audit", "p-0123456789"]).status.code(), Some(3));
+    assert_eq!(s.detached(&["knowledge", "overview", p, "--since", "yesterday-ish"]).status.code(), Some(2));
+}

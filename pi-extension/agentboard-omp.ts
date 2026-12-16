@@ -203,6 +203,22 @@ function readKnowledge(op: string, args: Record<string, unknown>): Promise<strin
   return promise;
 }
 
+// Same Unicode scalar counting and whitespace as Rust str::chars and str::trim.
+// A string length constraint in Zod would count UTF-16 code units instead.
+function validText(text: string, max: number, extra = ""): boolean {
+  let length = 0;
+  for (const field of [text, extra]) {
+    for (const scalar of field) {
+      const code = scalar.codePointAt(0)!;
+      if (code === 0 || (code >= 0xd800 && code <= 0xdfff) || ++length > max) return false;
+    }
+  }
+  return true;
+}
+
+const hasText = (text: string) => /\P{White_Space}/u.test(text);
+const targetPattern = /^(?:k-[0123456789abcdefghjkmnpqrstvwxyz]{10}|#(?:[1-9]|1[0-9]|2[0-4]))$/;
+
 export default function (pi: ExtensionAPI) {
   const z = pi.zod;
 
@@ -250,7 +266,56 @@ export default function (pi: ExtensionAPI) {
     scope: z.string().optional().describe("What part of the project it touches"),
   });
 
+  const text = (max: number) => z.string().refine((s: string) => validText(s, max), `Expected at most ${max} Unicode characters without NUL`);
+  const RelationSchema = z.object({
+    relation: z.enum(["relates_to", "depends_on", "supports", "contradicts", "tests", "produces", "informs", "supersedes", "derived_from", "affects", "answers"]),
+    target: z.string().regex(targetPattern).describe("A k-… id from this project or #N for another item (1-based)"),
+  }).strict();
+  const KnowledgeItemSchema = z.object({
+    kind: z
+      .enum(["finding", "observation", "hypothesis", "failure", "question", "unknown", "risk", "source"])
+      .describe("failure = a negative result (say under which conditions); question/unknown = what is still open"),
+    title: text(200).refine(hasText, "Title is blank").describe("One claim, result or question in a short sentence (max 200 characters)"),
+    body: text(20000).optional().describe("Details: method, numbers, conditions, uncertainty (max 20000 characters)"),
+    source: text(18000).optional().describe("Primary source reference (paper, URL, dataset, file)"),
+    evidence: text(18000).optional().describe("Artifact path, command output or measurement. Source and evidence together may have up to 18000 characters"),
+    basis: z
+      .enum(["observed", "inferred", "cited", "speculated"])
+      .optional()
+      .describe("observed = you saw it in this run; cited = from a source; inferred/speculated = your interpretation. observed/cited need source or evidence"),
+    relations: z.array(RelationSchema).max(8).optional().describe("Up to 8 intended relations for owner review. No links will be created"),
+  }).strict().superRefine((item, ctx) => {
+    const source = item.source ?? "";
+    const evidence = item.evidence ?? "";
+    if (source.length + evidence.length > 18000 && !validText(source, 18000, evidence)) {
+      ctx.addIssue({ code: "custom", message: "Source and evidence together exceed 18000 characters" });
+    }
+    if (item.kind === "hypothesis" && item.basis === "observed") {
+      ctx.addIssue({ code: "custom", message: "A hypothesis cannot be observed" });
+    }
+    if (item.kind === "observation" && (item.basis === "inferred" || item.basis === "speculated")) {
+      ctx.addIssue({ code: "custom", message: "An observation must be observed or cited" });
+    }
+    if ((item.basis === "observed" || item.basis === "cited") && !hasText(source) && !hasText(evidence)) {
+      ctx.addIssue({ code: "custom", message: "Observed or cited items need a source or evidence reference" });
+    }
+  });
+  const KnowledgeSchema = z.array(KnowledgeItemSchema).max(24).superRefine((items, ctx) => {
+    items.forEach((item, i) => {
+      item.relations?.forEach(({ target }, j) => {
+        if (target.startsWith("#")) {
+          const n = Number(target.slice(1));
+          if (n > items.length || n === i + 1) {
+            ctx.addIssue({ code: "custom", path: [i, "relations", j, "target"], message: "Target must refer to another item in this list" });
+          }
+        }
+      });
+    });
+  });
+
   const ReportSchema = z.object({
+    // omp injects this string into calls before validation. It is not report content.
+    i: z.string().optional(),
     report_type: z.enum(["progress", "question", "final"]),
     summary: z.string().describe("Short factual summary (a few sentences)"),
     changes: z.array(z.string()).optional().describe("What you changed (files, behaviour)"),
@@ -269,7 +334,14 @@ export default function (pi: ExtensionAPI) {
         "Follow-up ideas that are NOT part of this task (a different experiment, a cleanup, a risk worth a task). " +
           "They go to the owner as proposals; nothing is started or created from them without the owner.",
       ),
-  });
+    knowledge: KnowledgeSchema
+      .optional()
+      .describe(
+        "What this work established, as separate typed items (at most 24): findings and observations with their evidence, " +
+          "hypotheses kept apart from observations, failed approaches, open questions, risks, sources. " +
+          "Each becomes an unverified proposal for the owner; invalid items reject the whole report.",
+      ),
+  }).strict();
 
   pi.registerTool({
     name: "agentboard_report",
@@ -295,13 +367,20 @@ export default function (pi: ExtensionAPI) {
         throw new Error("agentboard_report is for the main agent of this run only; return your result to the agent that started you.");
       }
       // omp adds its own `i` (intent) argument to every tool call; it is not part of the report.
-      const { i: _intent, ...fields } = params ?? {};
+      const { i: _intent, ...args } = params ?? {};
+      // Validate even when execute is called directly. The host checks project membership.
+      const parsed = ReportSchema.safeParse(args);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        throw new Error(`Report not written: ${issue.path.join(".")} ${issue.message}`);
+      }
+      const fields = parsed.data;
       const report = {
+        ...fields,
         schema: "agentboard.report.v2",
         schema_version: 2,
         run_id: runId,
         task_id: taskId,
-        ...fields,
         timestamp: new Date().toISOString(),
       };
       const body = JSON.stringify(report, null, 2);

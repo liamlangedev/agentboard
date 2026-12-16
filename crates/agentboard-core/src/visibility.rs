@@ -22,7 +22,7 @@ pub struct Change {
     pub ts: String,
     pub project_id: String,
     pub actor: String,
-    /// `tasks` | `decisions` | `reports` | `runs` | `messages` | `requests` | `sessions`
+    /// `tasks` | `decisions` | `knowledge` | `reports` | `runs` | `messages` | `requests` | `sessions`
     pub category: String,
     pub kind: String,
     pub task_id: Option<String>,
@@ -102,8 +102,13 @@ pub fn parse_since(s: &str) -> AbResult<String> {
     let s = s.trim();
     if let Some(unit) = s.chars().last().filter(|c| matches!(c, 'm' | 'h' | 'd')) {
         if let Ok(n) = s[..s.len() - 1].parse::<i64>() {
-            let secs = n * match unit { 'm' => 60, 'h' => 3600, _ => 86400 };
-            return Ok((Utc::now() - chrono::Duration::seconds(secs)).to_rfc3339_opts(SecondsFormat::Millis, true));
+            let scale = match unit { 'm' => 60, 'h' => 3600, _ => 86400 };
+            let at = n.checked_mul(scale)
+                .filter(|&secs| secs >= 0)
+                .and_then(chrono::Duration::try_seconds)
+                .and_then(|age| Utc::now().checked_sub_signed(age))
+                .ok_or_else(|| invalid!("--since needs a non-negative age within the supported date range"))?;
+            return Ok(at.to_rfc3339_opts(SecondsFormat::Millis, true));
         }
     }
     if let Ok(t) = DateTime::parse_from_rfc3339(s) {

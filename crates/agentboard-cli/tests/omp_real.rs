@@ -167,7 +167,16 @@ export default function (pi: any) {
       if (step === 1) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "progress", summary: "main progress" } }] };
       if (step === 2) return { content: [{ type: "toolCall", name: "bash", arguments: { i: "Plotting and looking around", command: "python3 -c 'import matplotlib.pyplot as p; p.plot([1,2]); p.savefig(\"/agentboard/artifacts/omp-plot.png\")' > /agentboard/artifacts/omp-plot.txt 2>&1; ls /dev/pts > /agentboard/artifacts/omp-pts.txt; ls -d @HW@ > /agentboard/artifacts/omp-hw.txt 2>&1; echo bash-ok > /agentboard/artifacts/omp-bash-ok" } }] };
       if (step === 3) return { content: [{ type: "toolCall", name: "write", arguments: { i: "Creating hello.py", path: "hello.py", content: "print('hello')\n" } }] };
-      if (step === 4) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: { report_type: "final", summary: "main final", tests: [{ command_or_description: "none", result: "not_run" }] } }] };
+      if (step === 4) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: {
+        report_type: "final", summary: "invalid", knowledge: [{ kind: "hypothesis", title: "Unsupported", basis: "observed" }]
+      } }] };
+      if (step === 5) return { content: [{ type: "toolCall", name: "agentboard_report", arguments: {
+        report_type: "final", summary: "main final", tests: [{ command_or_description: "none", result: "not_run" }],
+        knowledge: [
+          { kind: "observation", title: "𐐀".repeat(200), basis: "observed", evidence: "omp-plot.png" },
+          { kind: "hypothesis", title: "Plotting works without a display", basis: "inferred", relations: [{relation: "derived_from", target: '#1'}] }
+        ]
+      } }] };
       return { content: ["main done"] };
     },
   });
@@ -253,11 +262,24 @@ fn the_real_omp_runs_a_scripted_turn_with_reports_lifecycle_events_and_a_sub_age
     // the host ingests what the extension wrote
     let r = b.ingest_run_output(&b.get_run(&run).unwrap()).unwrap();
     assert_eq!(r.new_reports, 2, "{r:?}");
+    assert_eq!(r.rejected_reports, 0, "invalid knowledge must be rejected before writing to disk");
     let reports = b.list_reports_for_run(&run).unwrap();
     assert!(reports.iter().all(|r| r.valid), "{reports:?}");
     let types: Vec<String> = reports.iter().map(|r| r.body.as_ref().unwrap().report_type.to_string()).collect();
     assert_eq!(types, ["progress", "final"], "only the main agent's reports exist");
     assert!(!reports.iter().any(|r| r.body.as_ref().unwrap().summary.contains("SUB tries")), "a sub-agent must not be able to report");
+    let project = &run_row.project_id;
+    let proposals = s.json(&["knowledge", "proposals", project, "--run", &run]);
+    let proposals = proposals.as_array().unwrap();
+    assert_eq!(proposals.len(), 2);
+    assert!(proposals.iter().all(|row| row["status"] == "proposed" && row["report_id"] == reports[1].id && row["task_id"] == task));
+    let observation = proposals.iter().find(|e| e["kind"] == "observation").unwrap();
+    assert_eq!(observation["title"], "𐐀".repeat(200));
+    let hypothesis = proposals.iter().find(|e| e["kind"] == "hypothesis").unwrap();
+    assert_eq!(hypothesis["relations"][0]["target_id"], observation["node_id"]);
+    let text = s.detached(&["knowledge", "proposals", project, "--run", &run]);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("evidence: omp-plot.png"));
     let log = b.list_events(None, None, Some(&run), 200, 0).unwrap();
     let kinds: Vec<&str> = log.iter().map(|e| e.kind.as_str()).collect();
     for want in ["omp.session_start", "omp.agent_start", "omp.agent_settled", "report.received"] {

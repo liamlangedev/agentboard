@@ -160,9 +160,10 @@ pub struct App {
     pub board_lane: TaskStatus,
     pub board_filter: BoardFilter,
     pub agent_metrics: AgentMetrics,
-    /// Project sub-view: 0 = board/list, 1 = overview, knowledge::TAB = knowledge.
+    /// Project sub-view: 0 = board/list, 1 = overview, knowledge::TAB or research::TAB.
     pub proj_tab: u8,
     pub(crate) knowledge: crate::knowledge::Workspace,
+    pub(crate) research: crate::research::Dashboard,
     /// Page per lane in the current board filter.
     pub lane_page: std::collections::HashMap<&'static str, usize>,
     /// Start requests ticked in the Agents view for one combined preview.
@@ -320,6 +321,7 @@ impl App {
             agent_metrics: AgentMetrics::default(),
             proj_tab: 0,
             knowledge: Default::default(),
+            research: Default::default(),
             lane_page: Default::default(),
             batch_sel: Default::default(),
             feed_after: None,
@@ -369,6 +371,7 @@ impl App {
     pub fn refresh(&mut self) {
         self.last_dv = self.board.data_version();
         self.knowledge.invalidate();
+        self.research.invalidate();
         match load_summaries(&self.board) {
             Ok(s) => {
                 self.summaries = s;
@@ -398,6 +401,9 @@ impl App {
 
     /// Called once per frame: cheap change detection, periodic reconcile, job results.
     pub fn tick(&mut self, ctx: &egui::Context) {
+        if self.view != View::Board || self.proj_tab != crate::research::TAB {
+            self.research.leave();
+        }
         while let Ok(r) = self.jobs.rx.try_recv() {
             match r {
                 JobResult::Overlaps(p, res) => {

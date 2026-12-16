@@ -9,6 +9,7 @@ mod knowledge;
 mod list;
 mod navigation;
 mod palette;
+mod research;
 mod state;
 mod taskview;
 mod theme;
@@ -86,7 +87,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|context:<id>|research:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -118,6 +119,19 @@ impl App {
                     s if s.starts_with("knowledge:") => {
                         self.proj_tab = knowledge::TAB;
                         self.acts.push(Action::OpenProject(s[10..].to_string()));
+                    }
+                    s if s.starts_with("context:") => {
+                        self.proj_tab = knowledge::TAB;
+                        let project = &s[8..];
+                        let task = self.board.list_tasks(project, None).ok().and_then(|tasks| {
+                            tasks.into_iter().find(|t| t.task_type == agentboard_core::model::TaskType::Research)
+                        });
+                        self.knowledge.preview_context(project, task.map(|t| t.id));
+                        self.acts.push(Action::OpenProject(project.to_string()));
+                    }
+                    s if s.starts_with("research:") => {
+                        self.proj_tab = research::TAB;
+                        self.acts.push(Action::OpenProject(s[9..].to_string()));
                     }
                     s if s.starts_with("overview:") => {
                         self.proj_tab = 1;

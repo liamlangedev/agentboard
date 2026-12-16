@@ -46,8 +46,8 @@ pub fn actor() -> Actor {
 /// Operations of the orchestrator (the extension registers one tool `board_<op>` for each).
 pub const OPERATIONS: &[&str] = &[
     "overview", "task_show", "report_show", "run_show", "run_diff", "artifact_list", "artifact_read", "roots", "history",
-    "knowledge_search", "knowledge_get", "knowledge_history", "knowledge_propose", "knowledge_review", "knowledge_context",
-    "project_update", "task_create", "task_update", "task_dep", "task_order", "task_move", "decision_open",
+    "knowledge_search", "knowledge_get", "knowledge_history", "knowledge_propose", "knowledge_propose_batch", "knowledge_review", "knowledge_context",
+    "knowledge_audit", "project_update", "task_create", "task_update", "task_dep", "task_order", "task_move", "decision_open",
     "run_request", "run_request_cancel", "run_message", "challenge_request", "create_project_folder",
 ];
 
@@ -62,9 +62,8 @@ fn refused(msg: impl Into<String>) -> AbError {
     AbError::ApprovalRequired(msg.into())
 }
 
-fn parse<T: DeserializeOwned>(args: &Value) -> AbResult<T> {
-    let parsed = if args.is_null() { T::deserialize(json!({})) } else { T::deserialize(args) };
-    parsed.map_err(|e| {
+fn parse<T: DeserializeOwned>(args: &str) -> AbResult<T> {
+    serde_json::from_str(args).map_err(|e| {
         let m = e.to_string();
         // an argument that does not exist is an attempt at something this role cannot do
         if m.contains("unknown field") { refused(format!("arguments: {m}")) } else { invalid!("arguments: {m}") }
@@ -436,7 +435,7 @@ fn knowledge_review(b: &Board, project: &str, offset: usize) -> AbResult<Value> 
     }))
 }
 
-fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
+fn run_op(b: &Board, project: &str, op: &str, args: &str) -> AbResult<Value> {
     let who = actor();
     match op {
         "overview" => {
@@ -540,6 +539,7 @@ fn run_op(b: &Board, project: &str, op: &str, args: &Value) -> AbResult<Value> {
             let a: KnowledgeReview = parse(args)?;
             knowledge_review(b, project, a.offset)
         }
+        "knowledge_audit" => crate::maintenance::bridge_page(b, project, parse(args)?),
         "knowledge_context" => {
             let a: KnowledgeContext = parse(args)?;
             if let Some(id) = &a.task_id {
@@ -731,22 +731,40 @@ enum Role {
 
 /// Execute an orchestrator request directly, without a running advisory session.
 pub fn handle(b: &Board, project: &str, req: &Value) -> Value {
-    handle_request(b, project, req, Role::Orchestrator, None)
+    handle_request(b, project, req.to_string().as_bytes(), Role::Orchestrator, None)
 }
 
-fn handle_request(b: &Board, project: &str, req: &Value, role: Role, session: Option<&str>) -> Value {
-    let op = req.get("op").and_then(Value::as_str).unwrap_or("");
-    let args = req.get("args").unwrap_or(&Value::Null);
+// Keep arguments on the wire until the operation's strict schema parses them. Going
+// through Value first would discard duplicate keys, including conflicting item fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request<'a> {
+    op: String,
+    #[serde(borrow, default)]
+    args: Option<&'a serde_json::value::RawValue>,
+}
+
+fn handle_request(b: &Board, project: &str, line: &[u8], role: Role, session: Option<&str>) -> Value {
+    let req = match serde_json::from_slice::<Request>(line) {
+        Ok(req) if line.trim_ascii_start().starts_with(b"{") => req,
+        Ok(_) => return json!({"ok":false,"kind":"invalid","error":"expected a request object"}),
+        Err(e) => return json!({"ok":false,"kind":"invalid","error":crate::util::clip(&e.to_string(), 2048)}),
+    };
+    let op = req.op.as_str();
+    let args = req.args.map_or("{}", |a| a.get());
     // Check *before* dispatch, including for newly added operations and forged socket requests.
     let res = if role == Role::Worker && !matches!(op, "knowledge_search" | "knowledge_get") {
         Err(refused("a worker may only search and read project knowledge"))
-    } else if req.as_object().is_some_and(|o| o.keys().any(|k| k != "op" && k != "args")) {
-        Err(invalid!("a request has only op and args"))
+    } else if !args.starts_with('{') {
+        Err(invalid!("arguments must be a JSON object"))
+    } else if op == "knowledge_propose_batch" {
+        // The provenance names the host-selected session, never one from the request.
+        parse(args).and_then(|a| b.knowledge_propose_batch(&actor(), project, session, a)).map(|c| crate::extraction::batch_receipt(&c))
     } else {
         run_op(b, project, op, args)
     };
     let res = res.and_then(|result| {
-        if op.starts_with("knowledge_") && op != "knowledge_propose" {
+        if op.starts_with("knowledge_") && !matches!(op, "knowledge_propose" | "knowledge_propose_batch") {
             // Match the exact rendering returned to the model, not an unrestricted copy of a node.
             let text = match result.get("text").and_then(Value::as_str) {
                 Some(text) => Cow::Borrowed(text),
@@ -805,10 +823,7 @@ fn serve_connection(cfg: crate::config::Config, project: String, stream: UnixStr
                 return;
             }
             Ok(_) if line.ends_with(b"\n") => {
-                let answer = match serde_json::from_slice::<Value>(&line) {
-                    Ok(req) => handle_request(&board, &project, &req, role, Some(&session)),
-                    Err(e) => json!({"ok": false, "kind": "invalid", "error": format!("not JSON: {e}")}),
-                };
+                let answer = handle_request(&board, &project, &line, role, Some(&session));
                 line.clear();
                 let mut out = answer.to_string();
                 out.push('\n');

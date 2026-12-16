@@ -482,6 +482,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("knowledge.sql"),
     // v13: role-based context, session snapshots and project archive.
     include_str!("context.sql"),
+    // v14: provenance and idempotency keys of knowledge proposals extracted from agent output.
+    include_str!("extraction.sql"),
+    // v15: separate the original references from generated provenance and later owner edits.
+    "ALTER TABLE knowledge_extractions ADD COLUMN evidence TEXT NOT NULL DEFAULT '';
+     ALTER TABLE knowledge_extractions ADD COLUMN source_ref TEXT NOT NULL DEFAULT '';",
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -558,6 +563,31 @@ pub fn with_tx<T>(conn: &Connection, f: impl FnOnce(&Connection) -> AbResult<T>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_preserves_existing_extractions_without_inventing_evidence() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for sql in &MIGRATIONS[..14] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(r#"
+            PRAGMA user_version=14;
+            INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','project','now','now');
+            INSERT INTO knowledge_nodes(id,project_id,revision,kind,title,body,status,source,author,updated_at)
+                VALUES('k','p',1,'question','Open question','','proposed','Field notes','orchestrator@bridge','now');
+            INSERT INTO advisory_runs(id,project_id,kind,status,tmux_session,dir,created_by,created_at)
+                VALUES('o','p','orchestrator','exited','session','dir','user','now');
+            INSERT INTO knowledge_extractions(node_id,project_id,origin,origin_id,item_key,item_index,advisory_id,created_at)
+                VALUES('k','p','advisory','o','key',1,'o','now');
+        "#).unwrap();
+        migrate(&conn).unwrap();
+        let row: (String, String, String) = conn.query_row(
+            "SELECT e.evidence, n.source, e.advisory_id FROM knowledge_extractions e JOIN knowledge_nodes n ON n.id=e.node_id",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(row, (String::new(), "Field notes".into(), "o".into()));
+    }
 
     #[test]
     fn migration_v10_removes_populated_recipe_tables_and_preserves_chat_data() {

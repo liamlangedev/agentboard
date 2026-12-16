@@ -42,6 +42,8 @@ project list | show <p> | create <name> [--description --goal]
 knowledge create <p> <kind> <title> [--body --status --source --task]
           list <p> [--kind --status --limit --offset] | search <p> <query> [same filters]
           show <p> <k> | history <p> <k> | review <p>
+          proposals <p> [--run <r> | --advisory <o>]
+          audit <p> | overview <p> [--since <time>]
           update <p> <k> --version <revision> [--kind --title --body --status --source --task]
           link <p> <from> <relation> <to> | unlink <p> <from> <relation> <to> | edges <p> <k>
           import <p> <path> [--title --task --status] | export <p> [--output <file>]
@@ -113,6 +115,20 @@ agentboard knowledge history "$p" "$k"
 - Statuses: `proposed`, `open`, `planned`, `active`, `unverified`, `hypothesis`, `supported`, `observed`, `reproduced`, `disputed`, `refuted`, `superseded`, `closed`, `accepted`.
 - Relations: `relates_to`, `depends_on`, `supports`, `contradicts`, `tests`, `produces`, `informs`, `supersedes`, `derived_from`, `affects`, `answers`.
 
+#### Research review
+
+```sh
+agentboard knowledge overview "$p" --since 7d
+agentboard --json knowledge audit "$p"
+agentboard knowledge proposals "$p" --run "$r"
+agentboard knowledge proposals "$p" --advisory "$session"
+```
+
+- `overview` reports current open board decisions, technical decision entries, uncertainty, pending proposals, ranked investigations and the audit. `--since` adds a changes section for new and revised entries, new proposals still awaiting review and links added or removed. The boundary is inclusive. Use an RFC 3339 timestamp, UTC date or non-negative age like `30m`, `2h` or `7d`. The time filter does not hide older unresolved issues or move the GUI visit marker.
+- `audit` identifies possible duplicates, explicit contradictions, missing evidence, unanswered questions, untested hypotheses, risks without a linked investigation, stale dependencies, pending proposals and isolated entries. Its suggestions never create tasks or start agents. In JSON, `counts` groups issues by kind. Check `issues_total`, `suggestions_total` and `duplicate_search_limited` before treating a short list as complete. Audit and overview show up to 100 issues per kind and 100 entries per other list.
+- `proposals` lists extractions from reports and orchestrator batches, newest first. The JSON array includes the current node status, original `source_ref` and `evidence`, stated `basis`, item number, run and report or advisory session, and suggested `relations`. Filter by either `--run` or `--advisory`. Use `knowledge review` for the full review queue, including single proposals. `proposal keep` is a separate command for follow-up task ideas.
+- Use `report show "$report" --raw` to compare a worker’s items with its original report. Review the reference itself, then change the entry with `knowledge update` and add justified edges with `knowledge link`. A suggested relation has no effect on the graph before you link it.
+
 #### Local documents and portable Markdown
 
 ```sh
@@ -166,7 +182,7 @@ With `--json`, `create` and `update` return a node, `show` returns `{node, edges
 
 ### What changed since you looked
 
-`changes [project]` prints the raw events (id, time, kind, task or run, message as logged) grouped by project, then actor, then kind: tasks, decisions, reports, runs, messages, requests, sessions. Without `--since` it shows what happened after the last time *you* looked at the project (listing its tasks or `overview` as `user` is looking; the marker moves when you run `changes` as `user`, an agent asking does not move it). `--since` takes an RFC 3339 time, a date (UTC) or an age (`30m`, `2h`, `3d`) and moves nothing. No summary is written.
+`changes [project]` prints the raw events (id, time, kind, task or run, message as logged) grouped by project, actor and category. Categories include tasks, decisions, knowledge, reports, runs, messages, requests and sessions. Without `--since` it shows what happened after the last time *you* looked at the project. Listing tasks, reading the board `overview` or running `changes` as `user` moves that marker. An agent asking does not move it. `--since` takes an RFC 3339 time, a UTC date or a non-negative age (`30m`, `2h`, `3d`) and moves nothing. No summary is written.
 
 ### Usage (step 6, read only)
 
