@@ -210,6 +210,12 @@ impl App {
         let explorer = &mut ws.explorer;
         ui.push_id(("knowledge", project), |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
+            if ui.available_width() >= 740.0 && ui.available_height() >= 610.0 {
+                ui.spacing_mut().item_spacing = vec2(7.0, 8.0);
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().button_padding = vec2(9.0, 3.0);
+                ui.add_space(7.0);
+            }
             explorer.show(ui, &self.board, pd, index, &mut self.acts);
         });
         let Some(form) = explorer.form.as_mut() else { return };
@@ -257,9 +263,15 @@ impl Explorer {
             return;
         }
         if self.show_graph {
-            ui.horizontal_wrapped(|ui| {
-                if ghost(ui, "Back to entries").clicked() { self.show_graph = false; }
-                ui.label(dim("Knowledge network"));
+            ui.horizontal(|ui| {
+                if link_btn(ui, "←  Entries").clicked() { self.show_graph = false; }
+                ui.separator();
+                ui.label(RichText::new("Knowledge network").size(19.0).strong().color(CREAM()));
+                if ui.available_width() > 300.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(dim(one_line(&pd.project.name))).truncate());
+                    });
+                }
             });
             if let Some(id) = self.graph.show(ui, board, pd, index) {
                 self.filters = Filters::default();
@@ -271,10 +283,8 @@ impl Explorer {
         }
         let compact = ui.available_width() < 740.0;
         ui.horizontal_wrapped(|ui| {
-            if primary(ui, "New entry").clicked() {
-                self.form = Some(Form::new_entry(&self.filters));
-            }
-            if ghost(ui, "Network").on_hover_text("Explore connections across the project").clicked() {
+            if !compact { ui.label(RichText::new("Entries").size(19.0).strong().color(CREAM())); }
+            if primary(ui, "Network").on_hover_text("Explore connections across the project").clicked() {
                 self.show_graph = true;
             }
             if ghost(ui, "Context preview").on_hover_text("See which knowledge a role would receive").clicked() {
@@ -282,7 +292,9 @@ impl Explorer {
                 let task = self.filters.task.clone().or_else(|| selected.and_then(|r| r.task_id.clone()));
                 self.preview = Some(Preview::new("auto", task));
             }
-            if compact { ui.end_row(); } else { ui.add_space(6.0); }
+            if ghost(ui, "New entry").clicked() { self.form = Some(Form::new_entry(&self.filters)); }
+        });
+        ui.horizontal_wrapped(|ui| {
             for ((scope, title), count) in Scope::TABS.into_iter().zip(index.counts) {
                 let color = if scope == Scope::Review && count > 0 { AMBER() } else { TEXT() };
                 let label = RichText::new(format!("{title}  {count}")).color(color);
@@ -294,8 +306,6 @@ impl Explorer {
         });
         if self.filters.scope == Scope::Review {
             banner(ui, AMBER(), |ui| ui.label("Review agent proposals, disputed claims and entries affected by changed evidence."));
-        } else if !compact && !pd.project.goal.trim().is_empty() {
-            ui.add(egui::Label::new(dim(format!("Project goal   /   {}", one_line(&pd.project.goal)))).truncate());
         }
         ui.separator();
         if compact {
@@ -350,10 +360,11 @@ impl Explorer {
         let mut area = ScrollArea::vertical().id_salt("results").drag_to_scroll(false).auto_shrink([false, false]);
         if std::mem::take(&mut self.reset_scroll) { area = area.vertical_scroll_offset(0.0); }
         let mut open = None;
-        area.show_rows(ui, 48.0, rows.len(), |ui, range| {
+        let height = if ui.available_height() >= 500.0 { 76.0 } else { 48.0 };
+        area.show_rows(ui, height, rows.len(), |ui, range| {
             for &i in &rows[range] {
                 let row = &index.rows[i];
-                if result_card(ui, row, self.selected.as_ref() == Some(&row.id)) { open = Some(row.id.clone()); }
+                if result_card(ui, row, height, self.selected.as_ref() == Some(&row.id)) { open = Some(row.id.clone()); }
             }
         });
         if let Some(id) = open { self.select(id, false); }
@@ -423,22 +434,30 @@ pub(crate) fn status_color(status: &str) -> Color32 {
     }
 }
 
-fn result_card(ui: &mut Ui, row: &KnowledgeSummary, selected: bool) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
+fn result_card(ui: &mut Ui, row: &KnowledgeSummary, height: f32, selected: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let response = ui.interact(rect, ui.id().with(&row.id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if selected { highlight_fill() } else if response.hovered() { CARD_HOVER() } else { CARD() };
-    ui.painter().rect_filled(rect, 0.0, fill);
+    let fill = if selected { mix(PANEL(), ACCENT(), 0.11) } else if response.hovered() { CARD_HOVER() } else { PANEL() };
+    ui.painter().rect_filled(rect, 4.0, fill);
     if selected { accent_bar(ui, rect, ACCENT()); }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(9.0, 4.0))));
     child.spacing_mut().item_spacing.y = 2.0;
-    child.add(egui::Label::new(RichText::new(one_line(&row.title)).color(CREAM())).truncate().selectable(false));
+    if height > 48.0 {
+        let mut job = egui::text::LayoutJob::simple(one_line(&row.title), egui::FontId::proportional(14.0), CREAM(), child.available_width());
+        job.wrap.max_rows = 2;
+        let galley = child.painter().layout_job(job);
+        child.painter().galley(child.cursor().min + vec2(0.0, 2.0), galley, CREAM());
+        child.add_space(43.0);
+    } else {
+        child.add(egui::Label::new(RichText::new(one_line(&row.title)).color(CREAM())).truncate().selectable(false));
+    }
     child.horizontal(|ui| {
         chip(ui, &row.kind, BLUE());
         chip(ui, &row.status, status_color(&row.status));
         if row.stale { chip(ui, "stale", AMBER()); }
         if row.task_id.is_some() { ui.label(dim("task")); }
     });
-    response.clicked()
+    response.on_hover_text(one_line(&row.title)).clicked()
 }
 
 fn node_text(ui: &mut Ui, node: &KnowledgeNode, pd: &ProjectData, acts: &mut Vec<Action>) {
@@ -452,7 +471,7 @@ fn node_text(ui: &mut Ui, node: &KnowledgeNode, pd: &ProjectData, acts: &mut Vec
         ui.label(dim(format!("Revision {}  /  {}  /  {}", node.revision, one_line(&node.author), ago(&node.updated_at))))
             .on_hover_text(&node.updated_at);
     });
-    copyable(ui, RichText::new(one_line(&d.title)).size(20.0).family(bold_family()).color(CREAM()));
+    copyable(ui, RichText::new(one_line(&d.title)).size(20.0).strong().color(CREAM()));
     if !d.body.is_empty() { copyable(ui, sanitize_display(&d.body)); }
     if !d.source.is_empty() {
         caption(ui, "Source");

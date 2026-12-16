@@ -67,7 +67,7 @@ The desktop app and CLI share a local SQLite database. Workspaces, artifacts and
 
 ## 🧬 Knowledge base
 
-Open **Knowledge → Network** to see how topics connect across the project. Pan and zoom to follow links between clusters, or filter by area, kind, status and task. Search for a title and press Enter to cycle through matches. Select an entry to trace its evidence or double-click to open it.
+Open **Knowledge → Network** to explore the project on a full-width map. Related entries sit close together. Select a card to trace its evidence, use **Links** for the exact relationships or double-click to open the entry. Drag to pan, scroll to zoom and use **Fit** to return to the overview. Search for a title and press Enter to cycle through matches, or filter by area, kind, status and task.
 
 <p align="center">
   <img src="docs/assets/screenshots/network.png" alt="Project-wide network of knowledge entries with links between research topics and evidence" width="100%">

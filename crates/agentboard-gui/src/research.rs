@@ -182,6 +182,12 @@ impl App {
         let mut jump = None;
         ui.push_id(("research", project), |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
+            if ui.available_height() >= 620.0 && ui.available_width() >= 740.0 {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 9.0);
+                ui.spacing_mut().interact_size.y = 23.0;
+                ui.add_space(6.0);
+                ui.label(RichText::new("Research briefing").size(21.0).strong().color(CREAM()));
+            }
             let before = (dash.focus, dash.page);
             navigation(ui, snapshot, dash.previous == Some(0), &mut dash.focus);
             if dash.focus != before.0 { dash.page = 0; }
@@ -272,7 +278,9 @@ fn section(ui: &mut Ui, title: &str, detail: &str, tint: Color32) {
 }
 
 fn card(ui: &mut Ui, tint: Color32, add: impl FnOnce(&mut Ui)) {
-    let frame = card_frame().inner_margin(egui::Margin { left: 11, right: 7, top: 6, bottom: 6 }).show(ui, |ui| {
+    let pad = if ui.ctx().screen_rect().height() >= 700.0 { 12 } else { 6 };
+    let frame = card_frame().fill(mix(PANEL(), tint, 0.05)).corner_radius(5.0)
+        .inner_margin(egui::Margin { left: 14, right: 10, top: pad, bottom: pad }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -323,7 +331,7 @@ fn decisions(ui: &mut Ui, s: &Snapshot, range: Range<usize>, jump: &mut Option<J
             DecisionCard::Technical(i) => entry(ui, &o.open_decisions[i], jump),
             DecisionCard::Board(b, technical) => card(ui, AMBER(), |ui| {
                 let d = &o.board_decisions[b];
-                copyable(ui, RichText::new(one_line(&d.title)).color(CREAM()).strong());
+                copyable(ui, RichText::new(one_line(&d.title)).size(18.0).color(CREAM()).strong());
                 ui.horizontal_wrapped(|ui| {
                     chip(ui, "board decision", AMBER());
                     if primary(ui, "Decide").on_hover_text("Record a board outcome only").clicked() {
@@ -433,7 +441,16 @@ fn briefing(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, jump: &mut Option<Jump>
     };
     let first = 0..s.decisions.len().min(1);
     let recent = 0..s.agents.len().min(2);
-    if ui.available_width() >= 700.0 {
+    if ui.available_width() >= 700.0 && ui.available_height() >= 610.0 {
+        decisions(ui, s, first, jump);
+        recommendation(ui, o, jump);
+        ui.add_space(4.0);
+        ui.columns(2, |cols| {
+            changes(&mut cols[0], jump);
+            uncertainty(&mut cols[1], o, uncertain, jump);
+            activity(&mut cols[1], s, pd, recent, jump);
+        });
+    } else if ui.available_width() >= 700.0 {
         ui.columns(2, |cols| {
             decisions(&mut cols[0], s, first, jump);
             changes(&mut cols[0], jump);

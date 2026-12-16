@@ -32,8 +32,9 @@ impl Preview {
     pub(super) fn show(&mut self, ui: &mut Ui, pd: &ProjectData, board: &Board) -> bool {
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
-            close = ghost(ui, "Back to knowledge").clicked();
-            ui.heading("Context preview");
+            close = link_btn(ui, "Back to knowledge").clicked();
+            ui.separator();
+            ui.label(RichText::new("Context preview").strong().size(19.0).color(CREAM()));
         });
         let inline = ui.available_width() >= 520.0;
         let mut changed = false;
@@ -135,7 +136,8 @@ fn summary(ui: &mut Ui, packet: &ContextPreview) {
 
 fn entry_card(ui: &mut Ui, pd: &ProjectData, task: Option<&str>, i: usize, entry: &ContextEntry, body: &str) {
     let color = if entry.stale { AMBER() } else { status_color(&entry.status) };
-    let card = card_frame().inner_margin(egui::Margin::symmetric(12, 9)).show(ui, |ui| {
+    let card = card_frame().fill(mix(PANEL(), color, 0.04)).corner_radius(5.0)
+        .inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("#{:02}", i + 1)).color(CREAM()).strong());
@@ -145,7 +147,7 @@ fn entry_card(ui: &mut Ui, pd: &ProjectData, task: Option<&str>, i: usize, entry
             if entry.excerpt { chip(ui, "Excerpt", GRAY()); }
             copyable(ui, mono(format!("{}@{}", entry.id, entry.revision)));
         });
-        copyable(ui, RichText::new(one_line(&entry.title)).family(bold_family()).size(17.0).color(CREAM()));
+        copyable(ui, RichText::new(one_line(&entry.title)).strong().size(18.0).color(CREAM()));
         why_included(ui, pd, task, entry);
         if !body.is_empty() {
             copyable(ui, sanitize_display(body));
