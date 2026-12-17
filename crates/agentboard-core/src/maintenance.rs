@@ -47,6 +47,7 @@ pub enum IssueKind {
     StaleDependency,
     MissingEvidence,
     UntestedHypothesis,
+    AwaitingResult,
     UnansweredQuestion,
     UnaddressedRisk,
     Duplicate,
@@ -64,6 +65,7 @@ impl IssueKind {
             Self::StaleDependency => "stale dependency",
             Self::MissingEvidence => "missing evidence",
             Self::UntestedHypothesis => "untested hypothesis",
+            Self::AwaitingResult => "awaiting result",
             Self::UnansweredQuestion => "unanswered question",
             Self::UnaddressedRisk => "unaddressed risk",
             Self::Duplicate => "likely duplicate",
@@ -75,7 +77,7 @@ impl IssueKind {
 
     /// Issues that describe missing evidence or missing tests.
     pub fn is_gap(self) -> bool {
-        matches!(self, Self::MissingEvidence | Self::UntestedHypothesis | Self::UnansweredQuestion | Self::UnaddressedRisk)
+        matches!(self, Self::MissingEvidence | Self::UntestedHypothesis | Self::AwaitingResult | Self::UnansweredQuestion | Self::UnaddressedRisk)
     }
 }
 
@@ -90,7 +92,7 @@ pub struct AuditIssue {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Suggestion {
     pub rank: usize,
-    /// answer_question, resolve_contradiction, resolve_dispute, test_hypothesis, investigate_risk,
+    /// answer_question, resolve_contradiction, resolve_dispute, test_hypothesis, record_result, investigate_risk,
     /// add_evidence, review_proposals, update_dependency, merge_duplicates, revalidate, connect_record.
     pub action: &'static str,
     /// Whether the next step is an experiment or investigation rather than bookkeeping.
@@ -110,6 +112,47 @@ pub struct ProposalQueue {
     pub oldest_age_days: Option<i64>,
 }
 
+/// A reported result is not a verdict about the hypothesis it tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExperimentStage {
+    Planned,
+    Active,
+    Reported,
+    NeedsReview,
+}
+
+impl ExperimentStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Planned => "Planned",
+            Self::Active => "In progress",
+            Self::Reported => "Result reported",
+            Self::NeedsReview => "Needs review",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ExperimentProgress {
+    pub planned: usize,
+    pub active: usize,
+    pub reported: usize,
+    pub needs_review: usize,
+}
+
+impl ExperimentProgress {
+    pub fn total(&self) -> usize {
+        self.planned + self.active + self.reported + self.needs_review
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ExperimentRow {
+    pub experiment: NodeRef,
+    pub stage: ExperimentStage,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct KnowledgeAudit {
     pub project_id: String,
@@ -118,6 +161,7 @@ pub struct KnowledgeAudit {
     /// Number of issues per kind, including issues beyond the list cap.
     pub counts: BTreeMap<IssueKind, usize>,
     pub proposals: ProposalQueue,
+    pub experiment_progress: ExperimentProgress,
     /// True when common terms or the pair budget limited the title similarity search.
     pub duplicate_search_limited: bool,
     pub issues_total: usize,
@@ -146,6 +190,7 @@ pub struct BoardDecision {
     pub id: String,
     pub title: String,
     pub task_id: Option<String>,
+    pub knowledge_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -175,15 +220,39 @@ pub struct ResearchOverview {
     pub uncertain: Vec<NodeRef>,
     pub next_experiments_total: usize,
     pub next_experiments: Vec<Suggestion>,
+    /// Actual experiment records, distinct from ranked suggestions.
+    pub experiments: Vec<ExperimentRow>,
     pub audit: KnowledgeAudit,
+    /// Event snapshots only. Shared dependencies are indexed once, not copied per decision.
+    #[serde(skip)]
+    pub decision_trails: HashMap<String, Vec<ReviewLink>>,
     /// Event snapshots only: labels for audit links from the very same project revision.
     #[serde(skip)]
     pub node_titles: HashMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewRelation {
+    Dependency,
+    Conflict,
+    Support,
+    Answer,
+    Test,
+    Context,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewLink {
+    pub relation: ReviewRelation,
+    pub node_id: String,
+    pub status: String,
+    pub needs_review: bool,
+}
+
 struct Node {
     r: NodeRef,
     has_source: bool,
+    has_result: bool,
     seq: i64,
     author: String,
     created_at: String,
@@ -200,13 +269,24 @@ impl Node {
         !self.retired() && self.r.status != "proposed"
     }
 
-    // A link is a provenance hint, not proof. Plans can cover a test, not a result.
     fn evidence(&self) -> bool {
+        // A plan must not become the evidence for its own finding via `produces`.
+        if self.r.kind == "experiment" {
+            return !self.r.stale && matches!(self.r.status.as_str(), "observed" | "reproduced");
+        }
         !self.r.stale && (ESTABLISHED.contains(&self.r.status.as_str()) || self.r.status == "active")
     }
 
-    fn experiment(&self) -> bool {
-        self.r.kind == "experiment" && (self.evidence() || (!self.r.stale && matches!(self.r.status.as_str(), "planned" | "open")))
+    fn experiment(&self) -> Option<ExperimentStage> {
+        if self.r.kind != "experiment" || !self.current() { return None; }
+        Some(match self.r.status.as_str() {
+            _ if self.r.stale => ExperimentStage::NeedsReview,
+            "disputed" | "unverified" | "hypothesis" => ExperimentStage::NeedsReview,
+            "observed" | "reproduced" => ExperimentStage::Reported,
+            _ if self.has_result => ExperimentStage::Reported,
+            "active" => ExperimentStage::Active,
+            _ => ExperimentStage::Planned,
+        })
     }
 }
 
@@ -241,7 +321,7 @@ impl Graph {
              LEFT JOIN tasks t ON t.id=n.task_id AND t.project_id=n.project_id
              WHERE n.project_id=?1 ORDER BY n.id",
         )?;
-        let nodes: Vec<Node> = st.query_map(params![project, DUP_BODY_CHARS], |r| {
+        let mut nodes: Vec<Node> = st.query_map(params![project, DUP_BODY_CHARS], |r| {
             Ok(Node {
                 r: NodeRef {
                     id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, status: r.get(3)?, stale: r.get(4)?,
@@ -250,6 +330,7 @@ impl Graph {
                 has_source: !r.get_ref(7)?.as_str().map_err(|e| rusqlite::Error::FromSqlConversionFailure(
                     7, rusqlite::types::Type::Text, Box::new(e),
                 ))?.trim().is_empty(),
+                has_result: false,
                 author: r.get(9)?, body: r.get(10)?,
                 created_at: r.get(11)?, seq: r.get(12)?, pending_since: r.get(13)?,
             })
@@ -267,9 +348,15 @@ impl Graph {
         }
         let mut out = vec![Vec::new(); nodes.len()];
         let mut inc = vec![Vec::new(); nodes.len()];
-        for (e, (a, _, z)) in edges.iter().enumerate() {
+        for (e, (a, rel, z)) in edges.iter().enumerate() {
             out[*a].push(e);
             inc[*z].push(e);
+            let result = &nodes[*z].r;
+            if rel == "produces" && matches!(result.kind.as_str(), "finding" | "observation" | "failure")
+                && !result.stale && ESTABLISHED.contains(&result.status.as_str())
+            {
+                nodes[*a].has_result = true;
+            }
         }
         Ok(Self { nodes, edges, out, inc })
     }
@@ -303,6 +390,73 @@ impl Graph {
         let n = &self.nodes[i].r;
         n.kind == "question" && !SETTLED_QUESTION.contains(&n.status.as_str())
             && !self.incoming(i, "answers").any(|a| self.nodes[a].evidence())
+    }
+
+    fn current_test(&self, hypothesis: usize) -> Option<(usize, ExperimentStage)> {
+        let mut pending = None;
+        for i in self.incoming(hypothesis, "tests") {
+            match self.nodes[i].experiment() {
+                Some(ExperimentStage::Reported) => return Some((i, ExperimentStage::Reported)),
+                Some(ExperimentStage::Active) => pending = Some((i, ExperimentStage::Active)),
+                Some(ExperimentStage::Planned) if pending.is_none() => pending = Some((i, ExperimentStage::Planned)),
+                _ => {}
+            }
+        }
+        pending
+    }
+
+    fn review_link(&self, i: usize, relation: ReviewRelation) -> ReviewLink {
+        let n = &self.nodes[i];
+        let (label, needs_review) = match n.r.kind.as_str() {
+            _ if n.r.stale => ("stale", true),
+            _ if !n.current() || n.r.status == "disputed" => (n.r.status.as_str(), true),
+            "question" if self.unanswered(i) => ("unanswered", true),
+            "question" => ("answered", false),
+            "hypothesis" if !ESTABLISHED.contains(&n.r.status.as_str()) => match self.current_test(i) {
+                None => ("no test", true),
+                Some((_, ExperimentStage::Reported)) => ("interpret result", true),
+                Some(_) => ("awaiting result", true),
+            },
+            "experiment" => {
+                let stage = n.experiment().unwrap();
+                (stage.label(), stage != ExperimentStage::Reported)
+            }
+            _ => (n.r.status.as_str(), !ESTABLISHED.contains(&n.r.status.as_str())),
+        };
+        ReviewLink { relation, node_id: n.r.id.clone(), status: label.into(), needs_review }
+    }
+
+    /// Keep a link's actual target. Support for a prerequisite is not support for a decision.
+    fn decision_trails(&self) -> HashMap<String, Vec<ReviewLink>> {
+        use ReviewRelation::*;
+        let mut trails = HashMap::new();
+        let decisions = (0..self.nodes.len()).filter(|&i| self.open_decision(i));
+        for d in decisions {
+            let dependencies = self.outgoing(d, "depends_on").filter(|&j| self.nodes[j].current());
+            for i in std::iter::once(d).chain(dependencies) {
+                if trails.contains_key(&self.nodes[i].r.id) { continue; }
+                let mut links = Vec::new();
+                if self.open_decision(i) {
+                    links.extend(self.outgoing(i, "depends_on").map(|j| self.review_link(j, Dependency)));
+                }
+                let conflicts: BTreeSet<_> = self.incoming(i, "contradicts").chain(self.outgoing(i, "contradicts"))
+                    .filter(|&j| self.nodes[j].current()).collect();
+                links.extend(conflicts.into_iter().map(|j| self.review_link(j, Conflict)));
+                for (edge, relation) in [("supports", Support), ("answers", Answer), ("tests", Test), ("informs", Context)] {
+                    for j in self.incoming(i, edge) {
+                        let n = &self.nodes[j];
+                        let usable = match relation {
+                            Support | Answer => n.evidence(),
+                            Test => n.experiment().is_some(),
+                            _ => n.current(),
+                        };
+                        if usable { links.push(self.review_link(j, relation)); }
+                    }
+                }
+                trails.insert(self.nodes[i].r.id.clone(), links);
+            }
+        }
+        trails
     }
 
     /// Only explicit dependencies are blockers. Keep softer links as context, after blockers.
@@ -445,10 +599,12 @@ impl Board {
         let full = after.is_some();
         let limit = if full { usize::MAX } else { LIST_CAP };
         let board_decisions = tx.prepare(
-            "SELECT d.id,d.title,t.id FROM decisions d LEFT JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id
+            "SELECT d.id,d.title,t.id,k.id FROM decisions d LEFT JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id
+             LEFT JOIN decision_knowledge l ON l.decision_id=d.id
+             LEFT JOIN knowledge_nodes k ON k.id=l.knowledge_id AND k.project_id=d.project_id
              WHERE d.project_id=? AND d.status='open' ORDER BY d.created_at,d.id LIMIT ?",
         )?.query_map(params![project, if full { -1 } else { LIST_CAP as i64 }], |r| Ok(BoardDecision {
-            id: r.get(0)?, title: r.get(1)?, task_id: r.get(2)?,
+            id: r.get(0)?, title: r.get(1)?, task_id: r.get(2)?, knowledge_id: r.get(3)?,
         }))?.collect::<Result<Vec<_>, _>>()?;
         let board_decisions_total = if board_decisions.len() < limit {
             board_decisions.len()
@@ -508,9 +664,14 @@ impl Board {
         let pending = g.pending();
         let pending_proposals = pending.iter().take(limit).map(|n| n.r.clone()).collect();
         let audit = audit(project, &g, &pending);
-        let mut experiments = audit.suggestions.iter().filter(|s| s.experiment);
-        let next_experiments: Vec<_> = experiments.by_ref().take(limit).cloned().collect();
-        let next_experiments_total = next_experiments.len() + experiments.count();
+        let mut suggestions = audit.suggestions.iter().filter(|s| s.experiment);
+        let next_experiments: Vec<_> = suggestions.by_ref().take(limit).cloned().collect();
+        let next_experiments_total = next_experiments.len() + suggestions.count();
+        let experiments = order.iter().filter_map(|&i| {
+            let node = &g.nodes[i];
+            Some(ExperimentRow { stage: node.experiment()?, experiment: node.r.clone() })
+        }).take(limit).collect();
+        let decision_trails = if full { g.decision_trails() } else { HashMap::new() };
         let node_titles = if full {
             g.nodes.into_iter().map(|n| (n.r.id, n.r.title)).collect()
         } else {
@@ -518,7 +679,8 @@ impl Board {
         };
         Ok((ResearchOverview {
             project_id: project.into(), changes, open_decisions_total, open_decisions, board_decisions_total, board_decisions,
-            pending_proposals, uncertain_total, uncertain, next_experiments_total, next_experiments, audit, node_titles,
+            pending_proposals, uncertain_total, uncertain, next_experiments_total, next_experiments, experiments, audit,
+            decision_trails, node_titles,
         }, cursor))
     }
 }
@@ -533,6 +695,7 @@ impl Graph {
 
 fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
     let mut c = Collector { issues: Vec::new() };
+    let mut experiment_progress = ExperimentProgress::default();
     let mut suggestions: Vec<(u8, std::cmp::Reverse<usize>, Suggestion)> = Vec::new();
     let mut suggest = |tier: u8, weight: usize, action: &'static str, experiment_reason: Option<&'static str>, node_ids: Vec<String>, text: String| {
         suggestions.push((tier, std::cmp::Reverse(weight), Suggestion {
@@ -562,6 +725,13 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
     for (i, n) in g.nodes.iter().enumerate() {
         let r = &n.r;
         let status = r.status.as_str();
+        match n.experiment() {
+            Some(ExperimentStage::Planned) => experiment_progress.planned += 1,
+            Some(ExperimentStage::Active) => experiment_progress.active += 1,
+            Some(ExperimentStage::Reported) => experiment_progress.reported += 1,
+            Some(ExperimentStage::NeedsReview) => experiment_progress.needs_review += 1,
+            None => {}
+        }
         if status == "disputed" {
             c.push(IssueKind::Disputed, Severity::High, vec![id(i)], format!("{} is disputed.", g.name(i)));
             if !contested.contains(&i) {
@@ -582,19 +752,26 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
                 format!("Cite a source or link supporting evidence for {} {}.", r.kind, g.name(i)));
         }
 
-        if r.kind == "hypothesis" && n.current() && !ESTABLISHED.contains(&status)
-            && !g.incoming(i, "tests").any(|j| g.nodes[j].experiment())
-        {
-            let (blocking, decisions) = g.decisions(i);
-            let severity = if blocking { Severity::High } else { Severity::Medium };
-            let mut ids = vec![id(i)];
-            ids.extend(decisions.iter().copied().map(id));
-            c.push(IssueKind::UntestedHypothesis, severity, ids.clone(), format!("Hypothesis {} has no current experiment linked via tests.", g.name(i)));
-            let extra = decisions.first().map(|&d| format!(" It bears on the open decision {}.", g.name(d))).unwrap_or_default();
-            let why = if blocking { "An open technical decision depends on this untested hypothesis." }
-                else { "No current experiment is linked to test this hypothesis." };
-            suggest(if blocking { 1 } else { 2 }, g.degree(i), "test_hypothesis", Some(why), ids,
-                format!("Compare hypothesis {} with a baseline; define what would refute it.{extra}", g.name(i)));
+        if r.kind == "hypothesis" && n.current() && !ESTABLISHED.contains(&status) {
+            let test = g.current_test(i);
+            if !matches!(test, Some((_, ExperimentStage::Reported))) {
+                let (blocking, decisions) = g.decisions(i);
+                let severity = if blocking { Severity::High } else { Severity::Medium };
+                let mut ids = vec![id(i)];
+                if let Some((j, _)) = test { ids.push(id(j)); }
+                ids.extend(decisions.iter().copied().map(id));
+                let extra = decisions.first().map(|&d| format!(" It bears on the open decision {}.", g.name(d))).unwrap_or_default();
+                let (kind, action, problem, step) = if let Some((j, _)) = test {
+                    (IssueKind::AwaitingResult, "record_result", "A test is planned or active, but no current result is recorded.",
+                        format!("After running {}, link the outcome and its source via produces, even if negative.{extra}", g.name(j)))
+                } else {
+                    (IssueKind::UntestedHypothesis, "test_hypothesis", "No current experiment is linked via tests.",
+                        format!("Compare hypothesis {} with a baseline; define what would refute it.{extra}", g.name(i)))
+                };
+                c.push(kind, severity, ids.clone(), format!("Hypothesis {}: {problem}", g.name(i)));
+                let why = if blocking { "An open technical decision depends on this hypothesis." } else { problem };
+                suggest(if blocking { 1 } else { 2 }, g.degree(i), action, Some(why), ids, step);
+            }
         }
 
         if n.current() && g.unanswered(i) {
@@ -618,7 +795,8 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
         }
 
         if matches!(r.kind.as_str(), "risk" | "unknown") && n.current() && r.task_id.is_none()
-            && !g.neighbors(i).any(|j| g.nodes[j].experiment() || (g.nodes[j].current() && g.nodes[j].r.task_id.is_some()))
+            && !g.neighbors(i).any(|j| matches!(g.nodes[j].experiment(), Some(ExperimentStage::Planned | ExperimentStage::Active | ExperimentStage::Reported))
+                || (g.nodes[j].current() && g.nodes[j].r.task_id.is_some()))
         {
             let severity = if r.kind == "risk" { Severity::Medium } else { Severity::Low };
             c.push(IssueKind::UnaddressedRisk, severity, vec![id(i)],
@@ -743,7 +921,7 @@ fn audit(project: &str, g: &Graph, pending: &[&Node]) -> KnowledgeAudit {
     let suggestions: Vec<_> = suggestions.into_iter().enumerate()
         .map(|(rank, (_, _, s))| Suggestion { rank: rank + 1, ..s }).collect();
     KnowledgeAudit {
-        project_id: project.into(), node_count: g.nodes.len(), edge_count: g.edges.len(), counts, proposals,
+        project_id: project.into(), node_count: g.nodes.len(), edge_count: g.edges.len(), counts, proposals, experiment_progress,
         duplicate_search_limited, issues_total: issues.len(), suggestions_total: suggestions.len(), issues, suggestions,
     }
 }
@@ -773,6 +951,7 @@ pub(crate) fn bridge_page(b: &Board, project: &str, a: AuditArgs) -> AbResult<se
         "node_count": audit.node_count, "edge_count": audit.edge_count, "counts": audit.counts,
         "issues_total": audit.issues_total, "duplicate_search_limited": audit.duplicate_search_limited,
         "proposals": audit.proposals, "issues": page, "next_offset": next,
+        "experiment_progress": audit.experiment_progress,
         "note": "Suggestions only; nothing was changed. Propose corrections with board_knowledge_propose; the owner decides.",
     });
     if a.offset == 0 {

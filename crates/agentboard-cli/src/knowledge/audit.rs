@@ -26,12 +26,20 @@ pub(super) fn overview(ctx: &Ctx, project: &str, since: Option<&str>) -> AbResul
         if o.board_decisions_total > 0 {
             heading(&mut out, "Open board decisions", o.board_decisions.len(), o.board_decisions_total);
             for d in &o.board_decisions {
-                writeln!(out, "  {}  {}  {}", d.id, d.task_id.as_deref().unwrap_or("project"), one_line(&d.title)).unwrap();
+                write!(out, "  {}  {}  {}", d.id, d.task_id.as_deref().unwrap_or("project"), one_line(&d.title)).unwrap();
+                if let Some(id) = &d.knowledge_id { write!(out, "  [linked: {id}]").unwrap(); }
+                out.push('\n');
             }
         }
         nodes(&mut out, "Open decisions (technical knowledge)", &o.open_decisions, o.open_decisions_total);
         nodes(&mut out, "Uncertain", &o.uncertain, o.uncertain_total);
         nodes(&mut out, "Pending proposals", &o.pending_proposals, o.audit.proposals.count);
+        if !o.experiments.is_empty() {
+            heading(&mut out, "Experiment records", o.experiments.len(), o.audit.experiment_progress.total());
+            for row in &o.experiments {
+                writeln!(out, "  {}  {}  {}", row.experiment.id, row.stage.label(), one_line(&row.experiment.title)).unwrap();
+            }
+        }
         suggestions(&mut out, "Next experiments", &o.next_experiments, o.next_experiments_total);
         out.push('\n');
         out + &render_audit(&o.audit)
@@ -40,12 +48,16 @@ pub(super) fn overview(ctx: &Ctx, project: &str, since: Option<&str>) -> AbResul
 }
 
 fn render_audit(a: &KnowledgeAudit) -> String {
-    let mut out = format!("{} nodes, {} links, {} issues", a.node_count, a.edge_count, a.issues_total);
+    let mut out = format!("Nodes: {}  /  Links: {}  /  Issues: {}", a.node_count, a.edge_count, a.issues_total);
     if a.proposals.count > 0 {
         let age = a.proposals.oldest_age_days.map(|d| format!(", oldest {d}d")).unwrap_or_default();
         write!(out, ", {} pending proposals{age}", a.proposals.count).unwrap();
     }
     out.push('\n');
+    let e = &a.experiment_progress;
+    if e.total() > 0 {
+        writeln!(out, "Experiments: {} planned, {} active, {} results reported, {} need review", e.planned, e.active, e.reported, e.needs_review).unwrap();
+    }
     if a.issues.is_empty() {
         out.push_str("no issues found\n");
     } else if a.issues.len() < a.issues_total {

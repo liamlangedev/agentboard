@@ -358,25 +358,96 @@ fn network_search_opens_the_selected_node_and_never_follows_it_into_another_proj
 }
 
 #[test]
-fn research_groups_matching_titles_but_decide_targets_only_the_board() {
+fn research_links_decisions_explicitly_but_decide_targets_only_the_board() {
     use agentboard_core::knowledge::KnowledgeDraft;
     let mut g = Gui::new();
     let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
     let task = g.task(&p.id, "Check current draw");
     let title = "Add a second sensor?";
     let decision = g.other.add_decision(&user(), &p.id, Some(&task.id), title, "", None).unwrap();
-    g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+    let technical = g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
         title: title.into(), kind: "decision".into(), status: "open".into(), task_id: Some(task.id), ..Default::default()
     }).unwrap();
     g.app.open_project(&p.id);
     g.click_label("Research");
     g.click_label("Decisions");
+    assert_eq!(g.labels().iter().filter(|(s, _)| s == title).count(), 2);
+    g.click_label("Link technical decision");
+    g.click_label(&format!("{title}  ·  {}", technical.id));
     let labels = g.labels();
     assert!(labels.iter().any(|(s, _)| s == "1 board  /  1 technical"));
     assert_eq!(labels.iter().filter(|(s, _)| s == title).count(), 1);
     assert!(labels.iter().any(|(s, _)| s == "Open in Knowledge"));
+    g.click_label("Unlink");
+    assert_eq!(g.labels().iter().filter(|(s, _)| s == title).count(), 2);
     g.click_label("Decide");
     assert!(matches!(g.app.dialog, Some(Dialog::Decide { ref id, .. }) if id == &decision.id));
+    g.escape();
+    g.other.link_decision(&user(), &decision.id, &technical.id).unwrap();
+    g.other.decide(&user(), &decision.id, "Yes").unwrap();
+    g.app.refresh();
+    g.settle();
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Board request decided")));
+    g.click_label("Unlink");
+    let decided = g.other.get_decision(&decision.id).unwrap();
+    assert!(decided.knowledge_id.is_none());
+    assert_eq!(decided.outcome, "Yes");
+}
+
+#[test]
+fn research_decision_trail_follows_dependencies_and_opens_counterevidence() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let add = |title: &str, kind: &str, status: &str| g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: title.into(), kind: kind.into(), status: status.into(), source: format!("Source for {title}"),
+        ..Default::default()
+    }).unwrap().id;
+    let d = add("Choose a sensor", "decision", "open");
+    let h = add("One view is enough", "hypothesis", "hypothesis");
+    let plan = add("Compare two views", "experiment", "planned");
+    let negative = add("Far corner is hidden", "observation", "observed");
+    let positive = add("Both corners visible", "finding", "supported");
+    let draft = add("Unreviewed result", "finding", "proposed");
+    for (a, rel, b) in [
+        (&d, "depends_on", &h), (&plan, "tests", &h), (&positive, "supports", &h),
+        (&negative, "contradicts", &h), (&h, "contradicts", &negative), (&draft, "supports", &h),
+    ] { g.other.knowledge_link(&user(), &p.id, a, rel, b).unwrap(); }
+    g.app.open_project(&p.id);
+    g.click_label("Research");
+    g.click_label("Decisions");
+    g.click_label("Evidence trail  /  To review: 1  /  Conflicts: 1");
+    let rows = g.labels();
+    for title in ["awaiting result", "Compare two views", "Both corners visible", "Far corner is hidden"] {
+        assert!(rows.iter().any(|(s, _)| s == title), "{title} missing from evidence trail");
+    }
+    assert!(!rows.iter().any(|(s, _)| s == "Unreviewed result"));
+    g.click_label("Far corner is hidden");
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Source for Far corner is hidden")));
+}
+
+#[test]
+fn research_separates_experiment_records_from_suggestions_and_opens_the_actual_test() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let h = g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: "Housing reduces noise".into(), kind: "hypothesis".into(), status: "hypothesis".into(), ..Default::default()
+    }).unwrap();
+    let exp = g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: "Paired noise test".into(), kind: "experiment".into(), status: "planned".into(),
+        body: "Compare lab and field runs".into(), ..Default::default()
+    }).unwrap();
+    g.other.knowledge_link(&user(), &p.id, &exp.id, "tests", &h.id).unwrap();
+    g.app.open_project(&p.id);
+    g.click_label("Research");
+    assert!(g.labels().iter().any(|(s, _)| s == "Awaiting results: 1"));
+    g.click_label("Suggestions  1");
+    assert!(g.labels().iter().any(|(s, _)| s.contains("record result")));
+    g.click_label("Experiments  1");
+    assert!(g.labels().iter().any(|(s, _)| s == "Planned"));
+    g.click_label("Paired noise test");
+    assert!(g.labels().iter().any(|(s, _)| s == "Compare lab and field runs"));
 }
 
 #[test]

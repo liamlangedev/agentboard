@@ -120,8 +120,81 @@ fn established_claims_need_evidence_and_hypotheses_need_an_experiment() {
     }
     assert!(involves(&audit, IssueKind::UntestedHypothesis, &untested.id));
     assert!(!involves(&audit, IssueKind::UntestedHypothesis, &tested.id));
+    assert!(involves(&audit, IssueKind::AwaitingResult, &tested.id));
+    assert_eq!(audit.experiment_progress.planned, 1);
     let s = audit.suggestions.iter().find(|s| s.action == "test_hypothesis").unwrap();
     assert!(s.experiment && s.text.contains("Shielding removes noise"), "{s:?}");
+}
+
+#[test]
+fn plans_do_not_answer_questions_and_negative_results_survive_a_planned_replication() {
+    use agentboard_core::maintenance::{ExperimentProgress, ExperimentStage};
+    let (_d, b, p) = fixture();
+    let h = node(&b, &p, "hypothesis", "Shielding helps", "hypothesis");
+    let q = node(&b, &p, "question", "Is shielding enough?", "open");
+    let plan = node(&b, &p, "experiment", "Follow-up", "planned");
+    let active = node(&b, &p, "experiment", "Paired measurements", "active");
+    let disputed = node(&b, &p, "experiment", "Inconclusive", "disputed");
+    for test in [&plan, &active, &disputed] { link(&b, &p, test, "tests", &h); }
+    for status in ["proposed", "superseded", "refuted", "closed"] {
+        node(&b, &p, "experiment", status, status);
+    }
+    link(&b, &p, &active, "answers", &q);
+    let unrelated = node(&b, &p, "source", "Review article", "accepted");
+    link(&b, &p, &active, "produces", &unrelated);
+    let invalid = node(&b, &p, "observation", "Provisional reading", "proposed");
+    link(&b, &p, &active, "produces", &invalid);
+    let outcome = node(&b, &p, "failure", "Interference increased", "observed");
+    link(&b, &p, &outcome, "produces", &active);
+    let a = b.knowledge_audit(&p).unwrap();
+    assert_eq!(a.experiment_progress, ExperimentProgress { planned: 1, active: 1, reported: 0, needs_review: 1 });
+    assert!(involves(&a, IssueKind::UnansweredQuestion, &q.id));
+    assert_eq!(issues(&a, IssueKind::AwaitingResult)[0].node_ids, [h.id.clone(), active.id.clone()]);
+    assert!(!a.suggestions.iter().any(|s| s.action == "test_hypothesis"));
+    assert!(a.suggestions.iter().any(|s| s.action == "record_result" && s.node_ids.contains(&active.id)));
+    b.knowledge_unlink(&owner(), &p, &outcome.id, "produces", &active.id).unwrap();
+    link(&b, &p, &active, "produces", &outcome);
+    let o = b.research_overview(&p, None).unwrap();
+    assert_eq!(o.audit.experiment_progress, ExperimentProgress { planned: 1, active: 0, reported: 1, needs_review: 1 });
+    assert!(o.experiments.iter().any(|r| r.stage == ExperimentStage::Reported && r.experiment.id == active.id));
+    assert!(!involves(&o.audit, IssueKind::AwaitingResult, &h.id));
+    assert!(o.uncertain.iter().any(|row| row.id == h.id), "reporting a result does not settle a hypothesis");
+    let upstream = node(&b, &p, "source", "Calibration", "observed");
+    link(&b, &p, &outcome, "derived_from", &upstream);
+    b.knowledge_update(&owner(), &p, &upstream.id, 1, KnowledgeDraft { body: "Correction".into(), ..upstream.data }).unwrap();
+    let a = b.knowledge_audit(&p).unwrap();
+    assert!(involves(&a, IssueKind::AwaitingResult, &h.id), "a stale outcome no longer counts");
+    assert_eq!(a.experiment_progress.reported, 0);
+}
+
+#[test]
+fn a_planned_experiment_cannot_be_its_own_findings_only_source() {
+    let (_d, b, p) = fixture();
+    let plan = node(&b, &p, "experiment", "Benchmark", "planned");
+    let result = node(&b, &p, "finding", "Latency decreased", "accepted");
+    link(&b, &p, &plan, "produces", &result);
+    let audit = b.knowledge_audit(&p).unwrap();
+    assert_eq!(audit.experiment_progress.reported, 1, "there is a result record");
+    assert!(involves(&audit, IssueKind::MissingEvidence, &result.id), "it still needs a source");
+}
+
+#[test]
+fn linked_decisions_survive_renames_and_require_unlinking_before_reclassification() {
+    let (_d, b, p) = fixture();
+    let decision = b.add_decision(&owner(), &p, None, "Purchase?", "", None).unwrap();
+    let entry = node(&b, &p, "decision", "Supplier", "open");
+    b.link_decision(&owner(), &decision.id, &entry.id).unwrap();
+    let edited = b.knowledge_update(&owner(), &p, &entry.id, 1, KnowledgeDraft {
+        title: "Long-term supplier".into(), ..entry.data
+    }).unwrap();
+    let change = KnowledgeDraft { kind: "question".into(), ..edited.data };
+    assert_eq!(b.knowledge_update(&owner(), &p, &entry.id, 2, change.clone()).unwrap_err().kind(), "conflict");
+    let snapshot = b.research_overview(&p, None).unwrap();
+    assert_eq!(snapshot.board_decisions[0].knowledge_id.as_ref(), Some(&entry.id));
+    assert_eq!(snapshot.open_decisions[0].title, "Long-term supplier");
+    b.unlink_decision(&owner(), &decision.id).unwrap();
+    b.knowledge_update(&owner(), &p, &entry.id, 2, change).unwrap();
+    assert!(b.research_overview(&p, None).unwrap().board_decisions[0].knowledge_id.is_none());
 }
 
 #[test]

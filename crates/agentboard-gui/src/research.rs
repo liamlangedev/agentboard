@@ -4,8 +4,11 @@ use crate::app::{Action, App, Dialog};
 use crate::state::ProjectData;
 use crate::theme::*;
 use agentboard_core::ids::{check_id, IdKind};
-use agentboard_core::maintenance::{BoardDecision, IssueKind, KnowledgeChanges, NodeRef, ResearchOverview, Severity, Suggestion};
-use agentboard_core::model::{Run, RunStatus};
+use agentboard_core::maintenance::{
+    BoardDecision, ExperimentStage, IssueKind, KnowledgeChanges, NodeRef, ResearchOverview, ReviewLink,
+    ReviewRelation, Severity, Suggestion,
+};
+use agentboard_core::model::{Decision, DecisionStatus, Run, RunStatus};
 use agentboard_core::util::{ago, one_line, write_atomic};
 use agentboard_core::{AbError, AbResult, Board};
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
@@ -21,6 +24,7 @@ enum Focus {
     Briefing,
     Decisions,
     Experiments,
+    Suggestions,
     Uncertain,
     Proposals,
     Actions,
@@ -31,23 +35,24 @@ enum Focus {
     NewProposals,
 }
 
-// A visual pairing only. Even duplicate titles on one task keep every action and ID.
+// Pair only explicit links. Renames and duplicate titles must not change who gets decided.
 #[derive(Debug, PartialEq, Eq)]
 enum DecisionCard {
     Board(usize, Option<usize>),
-    Technical(usize),
+    Technical(usize, Option<usize>),
 }
 
-fn decision_cards(board: &[BoardDecision], technical: &[NodeRef]) -> Vec<DecisionCard> {
-    let mut available: HashMap<_, Vec<usize>> = HashMap::new();
-    for (i, d) in board.iter().enumerate().rev() {
-        if let Some(task) = &d.task_id { available.entry((task, &d.title)).or_default().push(i); }
-    }
-    let mut cards: Vec<_> = (0..board.len()).map(|i| DecisionCard::Board(i, None)).collect();
-    for (i, d) in technical.iter().enumerate() {
-        let paired = d.task_id.as_ref().and_then(|task| available.get_mut(&(task, &d.title))).and_then(Vec::pop);
-        if let Some(b) = paired { cards[b] = DecisionCard::Board(b, Some(i)); }
-        else { cards.push(DecisionCard::Technical(i)); }
+fn decision_cards(board: &[BoardDecision], technical: &[NodeRef], all: &[Decision]) -> Vec<DecisionCard> {
+    let mut available: HashMap<_, _> = technical.iter().enumerate().map(|(i, n)| (&n.id, i)).collect();
+    let mut cards: Vec<_> = board.iter().enumerate().map(|(i, d)| {
+        DecisionCard::Board(i, d.knowledge_id.as_ref().and_then(|id| available.remove(id)))
+    }).collect();
+    // A settled request no longer needs a board card. Its technical partner can still be open.
+    if !available.is_empty() {
+        let settled: HashMap<_, _> = all.iter().enumerate().filter(|(_, d)| d.status != DecisionStatus::Open)
+            .filter_map(|(i, d)| d.knowledge_id.as_ref().map(|id| (id, i))).collect();
+        cards.extend(technical.iter().enumerate().filter(|(_, n)| available.contains_key(&n.id))
+            .map(|(i, n)| DecisionCard::Technical(i, settled.get(&n.id).copied())));
     }
     cards
 }
@@ -67,7 +72,7 @@ fn run_time(run: &Run) -> &str {
 
 impl Snapshot {
     fn new(overview: ResearchOverview, pd: &ProjectData) -> Self {
-        let decisions = decision_cards(&overview.board_decisions, &overview.open_decisions);
+        let decisions = decision_cards(&overview.board_decisions, &overview.open_decisions, &pd.decisions);
         let mut agents = Vec::new();
         let (mut active, mut unknown) = (0, 0);
         for (i, card) in pd.cards.iter().enumerate() {
@@ -93,7 +98,8 @@ impl Snapshot {
         match focus {
             Focus::Briefing => 0,
             Focus::Decisions => self.decisions.len(),
-            Focus::Experiments => o.next_experiments.len(),
+            Focus::Experiments => o.experiments.len(),
+            Focus::Suggestions => o.next_experiments.len(),
             Focus::Uncertain => o.uncertain.len(),
             Focus::Proposals => o.pending_proposals.len(),
             Focus::Actions => o.audit.suggestions.len(),
@@ -158,6 +164,8 @@ enum Jump {
     Entry(String),
     Task(String),
     Decision(String, String),
+    Link(String, String),
+    Unlink(String),
     Knowledge,
 }
 
@@ -206,6 +214,16 @@ impl App {
             }
             Some(Jump::Task(id)) => self.acts.push(Action::OpenTask(id)),
             Some(Jump::Decision(id, title)) => self.dialog = Some(Dialog::Decide { id, title, outcome: String::new() }),
+            Some(Jump::Link(d, k)) => {
+                let result = self.board.link_decision(&self.actor(), &d, &k);
+                if self.result(result).is_some() { self.ok("Technical decision linked"); }
+                self.refresh();
+            }
+            Some(Jump::Unlink(d)) => {
+                let result = self.board.unlink_decision(&self.actor(), &d);
+                if self.result(result).is_some() { self.ok("Decision link removed"); }
+                self.refresh();
+            }
             Some(Jump::Knowledge) => self.proj_tab = crate::knowledge::TAB,
             None => {}
         }
@@ -231,7 +249,8 @@ fn navigation(ui: &mut Ui, s: &Snapshot, first: bool, focus: &mut Focus) {
             if tab(ui, name, *focus == f).clicked() { *focus = f; }
         }
         for (f, name) in [
-            (Focus::Experiments, "Experiments"), (Focus::Uncertain, "Uncertain"), (Focus::Proposals, "Proposals"),
+            (Focus::Experiments, "Experiments"), (Focus::Suggestions, "Suggestions"),
+            (Focus::Uncertain, "Uncertain"), (Focus::Proposals, "Proposals"),
             (Focus::Actions, "All actions"), (Focus::Issues, "Audit issues"),
         ] {
             if tab(ui, &format!("{name}  {}", s.count(f)), *focus == f).clicked() { *focus = f; }
@@ -321,14 +340,72 @@ fn entry(ui: &mut Ui, row: &NodeRef, jump: &mut Option<Jump>) {
     });
 }
 
-fn decisions(ui: &mut Ui, s: &Snapshot, range: Range<usize>, jump: &mut Option<Jump>) {
+fn trail_row(ui: &mut Ui, o: &ResearchOverview, link: &ReviewLink, jump: &mut Option<Jump>) {
+    use ReviewRelation::*;
+    let (label, color) = match link.relation {
+        Dependency => ("Depends on", if link.needs_review { AMBER() } else { BLUE() }),
+        Conflict => ("Conflicts with", RED()),
+        Support => ("Supported by", GREEN()),
+        Answer => ("Answered by", AQUA()),
+        Test => ("Experiment", BLUE()),
+        Context => ("Informed by", PURPLE()),
+    };
+    ui.horizontal_wrapped(|ui| {
+        chip(ui, label, color);
+        ui.label(dim(&link.status));
+        if title_link(ui, &o.node_titles[&link.node_id], "Inspect the entry and source in Knowledge") {
+            *jump = Some(Jump::Entry(link.node_id.clone()));
+        }
+    });
+}
+
+fn evidence_trail(ui: &mut Ui, o: &ResearchOverview, id: &str, jump: &mut Option<Jump>) {
+    use ReviewRelation::*;
+    let Some(links) = o.decision_trails.get(id) else { return };
+    if links.is_empty() {
+        ui.label(dim("No dependencies or evidence linked."));
+        return;
+    }
+    let related = |id: &str| o.decision_trails.get(id).into_iter().flatten().filter(|l| l.relation != Dependency);
+    let mut check = 0;
+    let mut conflicts = 0;
+    for link in links {
+        if link.relation == Dependency {
+            check += usize::from(link.needs_review);
+            conflicts += related(&link.node_id).filter(|l| l.relation == Conflict).count();
+        } else if link.relation == Conflict { conflicts += 1; }
+    }
+    let title = format!("Evidence trail  /  To review: {check}  /  Conflicts: {conflicts}");
+    egui::CollapsingHeader::new(title).id_salt(("evidence", id)).show(ui, |ui| {
+        for link in links {
+            trail_row(ui, o, link, jump);
+            if link.relation == Dependency {
+                ui.indent(&link.node_id, |ui| {
+                    for row in related(&link.node_id) { trail_row(ui, o, row, jump); }
+                });
+            }
+        }
+    });
+}
+
+fn decisions(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, range: Range<usize>, jump: &mut Option<Jump>) {
     let o = &s.overview;
     let counts = format!("{} board  /  {} technical", o.board_decisions_total, o.open_decisions_total);
     section(ui, "Needs your decision", &counts, AMBER());
     if o.board_decisions.is_empty() { ui.label(dim("No board decisions waiting for you.")); }
     for group in &s.decisions[range] {
         match *group {
-            DecisionCard::Technical(i) => entry(ui, &o.open_decisions[i], jump),
+            DecisionCard::Technical(i, settled) => {
+                entry(ui, &o.open_decisions[i], jump);
+                evidence_trail(ui, o, &o.open_decisions[i].id, jump);
+                if let Some(index) = settled {
+                    let d = &pd.decisions[index];
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(dim(format!("Board request {} · {}", d.status, one_line(&d.title))));
+                        if link_btn(ui, "Unlink").clicked() { *jump = Some(Jump::Unlink(d.id.clone())); }
+                    });
+                }
+            }
             DecisionCard::Board(b, technical) => card(ui, AMBER(), |ui| {
                 let d = &o.board_decisions[b];
                 copyable(ui, RichText::new(one_line(&d.title)).size(18.0).color(CREAM()).strong());
@@ -339,25 +416,51 @@ fn decisions(ui: &mut Ui, s: &Snapshot, range: Range<usize>, jump: &mut Option<J
                     }
                     task_link(ui, d.task_id.as_deref(), jump);
                 });
-                if let Some(t) = technical {
-                    let row = &o.open_decisions[t];
-                    ui.horizontal_wrapped(|ui| {
-                        chip(ui, "technical decision", BLUE());
-                        status(ui, row);
-                        if link_btn(ui, "Open in Knowledge").on_hover_text("Same task and title; reviewed separately").clicked() {
-                            *jump = Some(Jump::Entry(row.id.clone()));
-                        }
-                    });
-                }
+                ui.push_id(&d.id, |ui| {
+                    if let Some(id) = &d.knowledge_id {
+                        ui.horizontal_wrapped(|ui| {
+                            chip(ui, "technical decision", BLUE());
+                            if let Some(t) = technical { status(ui, &o.open_decisions[t]); }
+                            if let Some(title) = o.node_titles.get(id).filter(|title| **title != d.title) {
+                                ui.label(one_line(title));
+                            }
+                            if link_btn(ui, "Open in Knowledge").on_hover_text("Linked by ID; reviewed separately").clicked() {
+                                *jump = Some(Jump::Entry(id.clone()));
+                            }
+                            if link_btn(ui, "Unlink").on_hover_text("Remove only the link, keeping both decisions").clicked() {
+                                *jump = Some(Jump::Unlink(d.id.clone()));
+                            }
+                        });
+                        evidence_trail(ui, o, id, jump);
+                    } else if !o.open_decisions.is_empty() {
+                        ui.menu_button("Link technical decision", |ui| {
+                            ui.set_max_width(360.0);
+                            ui.label(dim("Link only · outcomes are reviewed separately"));
+                            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                let mut any = false;
+                                for group in &s.decisions {
+                                    let DecisionCard::Technical(t, None) = *group else { continue };
+                                    any = true;
+                                    let row = &o.open_decisions[t];
+                                    if ui.button(format!("{}  ·  {}", one_line(&row.title), row.id)).clicked() {
+                                        *jump = Some(Jump::Link(d.id.clone(), row.id.clone()));
+                                        ui.close_menu();
+                                    }
+                                }
+                                if !any { ui.label(dim("All open technical decisions are linked.")); }
+                            });
+                        });
+                    }
+                });
             }),
         }
     }
 }
 
 fn recommendation(ui: &mut Ui, o: &ResearchOverview, jump: &mut Option<Jump>) {
-    section(ui, "Recommended next experiment", "", GREEN());
+    section(ui, "Next research step", "", GREEN());
     let Some(s) = o.next_experiments.first() else {
-        ui.label(dim("No experiment suggested by the current evidence."));
+        ui.label(dim("No investigation suggested by the current audit."));
         return;
     };
     card(ui, GREEN(), |ui| {
@@ -372,11 +475,35 @@ fn recommendation(ui: &mut Ui, o: &ResearchOverview, jump: &mut Option<Jump>) {
     });
 }
 
+fn progress(ui: &mut Ui, o: &ResearchOverview) {
+    let p = &o.audit.experiment_progress;
+    if p.total() == 0 { return; }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Experiments").strong().color(CREAM()));
+        chip(ui, &format!("{} planned", p.planned), GRAY());
+        chip(ui, &format!("{} active", p.active), AQUA());
+        chip(ui, &format!("{} reported", p.reported), GREEN());
+        if p.needs_review > 0 { chip(ui, &format!("{} need review", p.needs_review), AMBER()); }
+    });
+}
+
 fn uncertainty(ui: &mut Ui, o: &ResearchOverview, row: Option<&NodeRef>, jump: &mut Option<Jump>) {
     section(ui, "What's uncertain", &o.uncertain_total.to_string(), ORANGE());
-    let count = |k| o.audit.counts.get(&k).copied().unwrap_or_default();
-    ui.label(dim(format!("Evidence gaps: {}  /  Unanswered questions: {}  /  Contradictions: {}",
-        count(IssueKind::MissingEvidence), count(IssueKind::UnansweredQuestion), count(IssueKind::Contradiction))));
+    progress(ui, o);
+    ui.horizontal_wrapped(|ui| {
+        for (kind, label) in [
+            (IssueKind::AwaitingResult, "Awaiting results"),
+            (IssueKind::UntestedHypothesis, "No test"),
+            (IssueKind::MissingEvidence, "Missing evidence"),
+            (IssueKind::UnansweredQuestion, "Unanswered questions"),
+            (IssueKind::UnaddressedRisk, "Unaddressed risks"),
+            (IssueKind::Contradiction, "Contradictions"),
+        ] {
+            if let Some(n) = o.audit.counts.get(&kind) {
+                chip(ui, &format!("{label}: {n}"), if kind == IssueKind::Contradiction { RED() } else { AMBER() });
+            }
+        }
+    });
     if let Some(row) = row { entry(ui, row, jump); }
 }
 
@@ -406,7 +533,7 @@ fn briefing(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, jump: &mut Option<Jump>
     // Avoid showing the same title as a decision, a recommendation, an uncertainty and
     // a change. Only the short briefing previews omit repeats; detail lists stay complete.
     let technical = match s.decisions.first() {
-        Some(DecisionCard::Board(_, Some(i)) | DecisionCard::Technical(i)) => Some(&o.open_decisions[*i].id),
+        Some(DecisionCard::Board(_, Some(i)) | DecisionCard::Technical(i, _)) => Some(&o.open_decisions[*i].id),
         _ => None,
     };
     let recommended = o.next_experiments.first().map(|r| r.node_ids.as_slice()).unwrap_or_default();
@@ -442,7 +569,7 @@ fn briefing(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, jump: &mut Option<Jump>
     let first = 0..s.decisions.len().min(1);
     let recent = 0..s.agents.len().min(2);
     if ui.available_width() >= 700.0 && ui.available_height() >= 610.0 {
-        decisions(ui, s, first, jump);
+        decisions(ui, s, pd, first, jump);
         recommendation(ui, o, jump);
         ui.add_space(4.0);
         ui.columns(2, |cols| {
@@ -452,14 +579,14 @@ fn briefing(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, jump: &mut Option<Jump>
         });
     } else if ui.available_width() >= 700.0 {
         ui.columns(2, |cols| {
-            decisions(&mut cols[0], s, first, jump);
+            decisions(&mut cols[0], s, pd, first, jump);
             changes(&mut cols[0], jump);
             recommendation(&mut cols[1], o, jump);
             uncertainty(&mut cols[1], o, uncertain, jump);
             activity(&mut cols[1], s, pd, recent, jump);
         });
     } else {
-        decisions(ui, s, first, jump);
+        decisions(ui, s, pd, first, jump);
         recommendation(ui, o, jump);
         uncertainty(ui, o, uncertain, jump);
         changes(ui, jump);
@@ -472,7 +599,7 @@ fn details(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, focus: Focus, range: Ran
     let audit = &o.audit;
     match focus {
         Focus::Briefing => unreachable!(),
-        Focus::Decisions => decisions(ui, s, range, jump),
+        Focus::Decisions => decisions(ui, s, pd, range, jump),
         Focus::Agents => activity(ui, s, pd, range, jump),
         Focus::New | Focus::Updated | Focus::NewProposals | Focus::Uncertain | Focus::Proposals => {
             let c = s.changes();
@@ -488,8 +615,31 @@ fn details(ui: &mut Ui, s: &Snapshot, pd: &ProjectData, focus: Focus, range: Ran
             if rows.is_empty() { ui.label(dim("No entries in this list.")); }
             for row in &rows[range] { entry(ui, row, jump); }
         }
-        Focus::Experiments | Focus::Actions => {
-            let rows = if focus == Focus::Experiments { &o.next_experiments } else { &audit.suggestions };
+        Focus::Experiments => {
+            progress(ui, o);
+            if o.experiments.is_empty() {
+                ui.label(dim("No experiment records yet. In Knowledge, link an experiment to a hypothesis with tests."));
+            } else {
+                ui.label(dim("A reported result can be negative. A plan alone is not evidence."));
+            }
+            for item in &o.experiments[range] {
+                let row = &item.experiment;
+                let tint = match item.stage {
+                    ExperimentStage::Planned => GRAY(), ExperimentStage::Active => AQUA(),
+                    ExperimentStage::Reported => GREEN(), ExperimentStage::NeedsReview => AMBER(),
+                };
+                card(ui, tint, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        chip(ui, item.stage.label(), tint);
+                        ui.label(dim(ago(&row.updated_at)));
+                        task_link(ui, row.task_id.as_deref(), jump);
+                    });
+                    if title_link(ui, &row.title, "Open experiment in Knowledge") { *jump = Some(Jump::Entry(row.id.clone())); }
+                });
+            }
+        }
+        Focus::Suggestions | Focus::Actions => {
+            let rows = if focus == Focus::Suggestions { &o.next_experiments } else { &audit.suggestions };
             if rows.is_empty() { ui.label(dim("No suggestions in this category.")); }
             else { ui.label(dim("Ranked suggestions only. No tasks are created or started.")); }
             for Suggestion { rank, action, experiment, experiment_reason, text, node_ids } in &rows[range] {
@@ -527,15 +677,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_shared_task_and_exact_title_pair_once_per_record() {
-        let board = |id: &str, task: Option<&str>| BoardDecision {
-            id: id.into(), task_id: task.map(str::to_owned), title: "Lüftung prüfen?".into(),
+    fn explicit_ids_survive_renames_and_duplicate_titles_do_not_pair() {
+        let board = |id: &str, knowledge: Option<&str>| BoardDecision {
+            id: id.into(), task_id: Some("x".into()), title: "Lüftung prüfen?".into(), knowledge_id: knowledge.map(str::to_owned),
         };
         let technical = |id: &str, task: Option<&str>, title: &str| NodeRef {
             id: id.into(), task_id: task.map(str::to_owned), title: title.into(), kind: "decision".into(),
             status: "open".into(), stale: false, revision: 1, updated_at: "2025-01-01T00:00:00Z".into(),
         };
-        let owners = [board("a", Some("x")), board("b", Some("x")), board("c", None)];
+        let owners = [board("a", Some("3")), board("b", Some("2")), board("c", None)];
         let entries = [
             technical("1", Some("y"), "Lüftung prüfen?"),
             technical("2", None, "Lüftung prüfen?"),
@@ -545,9 +695,9 @@ mod tests {
             technical("6", Some("x"), "Lüftung prüfen?"),
         ];
         use DecisionCard::{Board, Technical};
-        assert_eq!(decision_cards(&owners, &entries), [
-            Board(0, Some(3)), Board(1, Some(4)), Board(2, None),
-            Technical(0), Technical(1), Technical(2), Technical(5),
+        assert_eq!(decision_cards(&owners, &entries, &[]), [
+            Board(0, Some(2)), Board(1, Some(1)), Board(2, None),
+            Technical(0, None), Technical(3, None), Technical(4, None), Technical(5, None),
         ]);
     }
 }
