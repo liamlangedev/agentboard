@@ -30,6 +30,7 @@ pub struct ProjectData {
     pub events: Vec<Event>,
     /// What waits for the owner in this project (derived from the database on every load).
     pub needs_you: Vec<agentboard_core::needsyou::NeedsItem>,
+    pub overview_actions: std::cell::OnceCell<crate::views::Cockpit>,
     /// The change feed: events after the moment the owner last looked at this project (empty when never).
     pub changes: Vec<agentboard_core::visibility::Change>,
     /// Token totals (and the estimate, when prices are configured) of this project's runs, from their session logs.
@@ -106,6 +107,7 @@ pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<Pr
         requests: b.list_start_requests(Some(id), true)?,
         events,
         needs_you: agentboard_core::needsyou::needs_you(b, Some(id))?,
+        overview_actions: std::cell::OnceCell::new(),
         changes: match feed_after { Some(e) => b.changes_after(Some(id), e)?, None => vec![] },
     })
 }

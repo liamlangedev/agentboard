@@ -1114,6 +1114,33 @@ fn the_agents_header_shows_the_provider_windows_with_their_age_and_unknown_with_
 }
 
 #[test]
+fn overview_keeps_owner_decisions_out_of_ready_work_and_opens_the_requested_task() {
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let pending = g.task(&p.id, "Mount camera");
+    let ready = g.task(&p.id, "Check field of view");
+    for t in [&pending, &ready] {
+        g.other.move_task(&user(), &t.id, TaskStatus::Ready, &MoveOpts::default()).unwrap();
+    }
+    let d = g.other.add_decision(&user(), &p.id, Some(&pending.id), "Which side?", "", None).unwrap();
+    g.app.open_project(&p.id);
+    g.click_label(&crate::theme::it(crate::theme::I_EYE, "Overview"));
+    let labels = g.labels();
+    assert_eq!(labels.iter().filter(|(s, _)| s == "Open task").count(), 1);
+    assert!(labels.iter().any(|(s, _)| s == &ready.title));
+    g.click_label("Decide");
+    assert!(matches!(g.app.dialog, Some(Dialog::Decide { ref id, .. }) if id == &d.id));
+    g.escape();
+    g.width = 530.0;
+    g.height = 850.0;
+    g.settle();
+    g.click_label("Open task");
+    assert_eq!(g.app.td.as_ref().unwrap().task.id, ready.id);
+    assert!(g.other.list_runs_for_task(&ready.id).unwrap().is_empty());
+    assert_eq!(g.other.get_decision(&d.id).unwrap().status, DecisionStatus::Open);
+}
+
+#[test]
 fn the_task_view_and_the_overview_show_tokens_from_the_session_log_and_an_estimate_only_with_prices() {
     let mut g = Gui::with_config(|cfg, _| {
         cfg.prices.insert("prov/m1".into(), agentboard_core::config::ModelPrice { input: 2.0, cache_read: 1.0, output: 10.0 });

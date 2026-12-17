@@ -6,6 +6,10 @@ use agentboard_core::overview::{ReportState, TaskCard};
 use agentboard_core::util::{ago, clip, one_line, sanitize_display};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 
+mod action_cockpit;
+pub(crate) use action_cockpit::Cockpit;
+use action_cockpit::{Row as CockpitRow, Target as CockpitTarget, Tone as CockpitTone};
+
 pub fn moves(s: TaskStatus) -> Vec<(&'static str, TaskStatus)> {
     match s {
         TaskStatus::Backlog => vec![("Ready to start (well defined)", TaskStatus::Ready)],
@@ -64,6 +68,77 @@ fn live_card(c: &TaskCard) -> bool {
 
 fn blocked_card(c: &TaskCard) -> bool {
     c.task.status == TaskStatus::Blocked || !c.blocked_dependencies.is_empty()
+}
+fn cockpit_rows(ui: &mut egui::Ui, rows: &[CockpitRow], go: &mut Option<CockpitTarget>) {
+    for row in rows {
+        let color = match row.tone {
+            CockpitTone::Start => BLUE(),
+            CockpitTone::Question | CockpitTone::Decision => AMBER(),
+            CockpitTone::Review => PURPLE(),
+            CockpitTone::Dependency => ORANGE(),
+            CockpitTone::Danger => RED(),
+            CockpitTone::Ready => AQUA(),
+            CockpitTone::Idea => GRAY(),
+        };
+        banner(ui, color, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    chip(ui, row.label, color);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let action = match row.target {
+                            CockpitTarget::Task(_) => "Open task",
+                            CockpitTarget::Decision { .. } => "Decide",
+                            CockpitTarget::Needs => "Review request",
+                            CockpitTarget::Agents => "Open Agents",
+                        };
+                        if link_btn(ui, action).clicked() { *go = Some(row.target.clone()); }
+                    });
+                });
+                ui.add(egui::Label::new(RichText::new(&row.title).color(CREAM()).strong()).truncate()).on_hover_text(&row.title);
+                ui.add(egui::Label::new(dim(&row.why)).truncate()).on_hover_text(&row.why);
+            });
+        });
+    }
+}
+
+fn cockpit_needs_section(ui: &mut egui::Ui, plan: &Cockpit, go: &mut Option<CockpitTarget>, filter: &mut Option<BoardFilter>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Needs you").family(bold_family()).color(CREAM()));
+        ui.label(dim(plan.needs_total.to_string()));
+    });
+    if plan.needs.is_empty() { ui.label(dim("Nothing waiting for you.")); }
+    cockpit_rows(ui, &plan.needs, go);
+    ui.horizontal_wrapped(|ui| {
+        if plan.needs_total > plan.needs.len() {
+            if link_btn(ui, "Owner inbox").clicked() { *filter = Some(BoardFilter::Needs); }
+            if link_btn(ui, "Blockers").clicked() { *filter = Some(BoardFilter::Blocked); }
+        }
+        if plan.open_decisions > 0 && link_btn(ui, &format!("All decisions ({})", plan.open_decisions)).clicked() {
+            *filter = Some(BoardFilter::Decisions);
+        }
+    });
+}
+
+fn cockpit_work_section(ui: &mut egui::Ui, plan: &Cockpit, go: &mut Option<CockpitTarget>, filter: &mut Option<BoardFilter>) {
+    let ideas = plan.ready_total == 0 && !plan.ideas.is_empty();
+    let (heading, count, rows, more) = if ideas {
+        ("Ideas to move forward", plan.ideas.len() + plan.ideas_more, &plan.ideas, plan.ideas_more)
+    } else {
+        ("Ready to work on", plan.ready_total, &plan.ready, plan.ready_more)
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(heading).family(bold_family()).color(CREAM()));
+        ui.label(dim(count.to_string()));
+    });
+    cockpit_rows(ui, rows, go);
+    if count == 0 {
+        ui.label(dim(if plan.backlog_total > 0 { "No ready work. Review blocked or incomplete ideas." } else { "No ready tasks." }));
+    }
+    if more > 0 { ui.label(dim(format!("+{more} more"))); }
+    if (count == 0 || more > 0) && link_btn(ui, "Open board").clicked() {
+        *filter = Some(BoardFilter::All);
+    }
 }
 
 fn session_time(start: Option<&str>, end: Option<&str>, active: bool) -> String {
@@ -569,6 +644,46 @@ impl App {
         }
     }
 
+    fn overview_filter(&mut self, filter: BoardFilter) {
+        self.proj_tab = 0;
+        self.board_filter = filter;
+        self.navigation.search = None;
+        self.list_mode = false;
+        self.reset_selection();
+    }
+
+    fn overview_actions(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
+        let plan = pd.overview_actions.get_or_init(|| action_cockpit::build(&pd.cards, &pd.needs_you, &pd.decisions));
+        let mut go = None;
+        let mut filter = None;
+        panel_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            caption(ui, "Next actions");
+            if pd.cards.is_empty() && plan.needs_total == 0 {
+                ui.label(dim("Nothing here yet. Create a task or open a decision from Project."));
+                return;
+            }
+            if ui.available_width() > 820.0 {
+                ui.columns(2, |cols| {
+                    cockpit_needs_section(&mut cols[0], plan, &mut go, &mut filter);
+                    cockpit_work_section(&mut cols[1], plan, &mut go, &mut filter);
+                });
+            } else {
+                cockpit_needs_section(ui, plan, &mut go, &mut filter);
+                ui.add_space(4.0);
+                cockpit_work_section(ui, plan, &mut go, &mut filter);
+            }
+        });
+        if let Some(f) = filter { self.overview_filter(f); }
+        match go {
+            Some(CockpitTarget::Task(id)) => self.acts.push(Action::OpenTask(id)),
+            Some(CockpitTarget::Decision { id, title }) => self.dialog = Some(Dialog::Decide { id, title, outcome: String::new() }),
+            Some(CockpitTarget::Needs) => self.overview_filter(BoardFilter::Needs),
+            Some(CockpitTarget::Agents) => self.acts.push(Action::Go(View::Agents)),
+            None => {}
+        }
+    }
+
     fn view_overview(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).drag_to_scroll(false).id_salt("overview").auto_shrink([false, false]).show(ui, |ui| {
             let wide = ui.available_width() > 820.0;
@@ -602,6 +717,8 @@ impl App {
                 }
             });
             ui.add_space(5.0);
+            self.overview_actions(ui, pd);
+            ui.add_space(5.0);
             ui.columns(if wide { 2 } else { 1 }, |cols| {
                 let (left, right) = if wide { let (a, b) = cols.split_at_mut(1); (&mut a[0], Some(&mut b[0])) } else { (&mut cols[0], None) };
                 section(left, "Goal", &mut |ui| {
@@ -634,25 +751,23 @@ impl App {
                 });
                 let right = right.unwrap_or(left);
                 if wide { right.add_space(0.0); } else { right.add_space(5.0); }
-                section(right, "Decisions", &mut |ui| {
-                    if pd.decisions.is_empty() {
-                        ui.label(dim("No decisions recorded yet."));
-                    }
-                    for d in pd.decisions.iter().rev().take(8) {
+                section(right, "Decision history", &mut |ui| {
+                    let mut history = pd.decisions.iter().rev().filter(|d| d.status != DecisionStatus::Open).take(8).peekable();
+                    if history.peek().is_none() { ui.label(dim("No past decisions.")); }
+                    for d in history {
                         ui.horizontal_wrapped(|ui| {
-                            let (txt, col) = match d.status { DecisionStatus::Open => ("open", AMBER()), DecisionStatus::Decided => ("decided", GREEN()), DecisionStatus::Superseded => ("superseded", MUTED()) };
-                            chip(ui, txt, col);
-                            if let Some(from) = d.unseen_from() {
-                                chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}; shown until you have opened it"));
-                            }
+                            let color = if d.status == DecisionStatus::Decided { GREEN() } else { MUTED() };
+                            chip(ui, d.status.as_str(), color);
+                            if let Some(from) = d.unseen_from() { chip(ui, "new", BLUE()).on_hover_text(format!("new from {from}")); }
                             ui.label(RichText::new(clip(&one_line(&d.title), 70)).color(CREAM()));
-                            if d.status == DecisionStatus::Open && ghost(ui, "Decide").clicked() {
-                                self.dialog = Some(Dialog::Decide { id: d.id.clone(), title: d.title.clone(), outcome: String::new() });
+                            if let Some(id) = &d.knowledge_id {
+                                if link_btn(ui, "Knowledge").clicked() {
+                                    self.knowledge.open_entry(&pd.project.id, id.clone());
+                                    self.proj_tab = crate::knowledge::TAB;
+                                }
                             }
                         });
-                        if !d.outcome.is_empty() {
-                            ui.label(dim(format!("   {}", clip(&one_line(&d.outcome), 110))));
-                        }
+                        if !d.outcome.is_empty() { ui.label(dim(clip(&one_line(&d.outcome), 110))); }
                     }
                 });
                 right.add_space(5.0);
