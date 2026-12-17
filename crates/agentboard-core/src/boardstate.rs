@@ -97,6 +97,7 @@ impl Board {
                 DecisionStatus::Decided => s.push_str(&format!("- decided {} {}{task}: {} (by {})\n", d.id, d.title, d.outcome.trim(), d.decided_by.clone().unwrap_or_default())),
                 DecisionStatus::Superseded => s.push_str(&format!("- superseded {} {}{task}\n", d.id, d.title)),
             }
+            if let Some(id) = &d.knowledge_id { s.push_str(&format!("  Technical decision: {id} (reviewed separately)\n")); }
         }
         s.push('\n');
 

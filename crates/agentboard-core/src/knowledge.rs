@@ -259,12 +259,17 @@ impl Board {
                 author: actor.label(), updated_at: now(), stale: false, data: draft,
             };
             let d = &node.data;
-            c.execute(
+            let updated = c.execute(
                 "UPDATE knowledge_nodes SET seq=(SELECT max(seq)+1 FROM knowledge_nodes), revision=revision+1,
                  kind=?, title=?, body=?, status=?, source=?, task_id=?, author=?, updated_at=?, stale=0
-                 WHERE project_id=? AND id=?",
+                 WHERE project_id=? AND id=?
+                   AND (kind!='decision' OR ?1='decision' OR NOT EXISTS (
+                     SELECT 1 FROM decision_knowledge WHERE knowledge_id=knowledge_nodes.id))",
                 params![d.kind, d.title, d.body, d.status, d.source, d.task_id, node.author, node.updated_at, project, id],
             )?;
+            if updated == 0 {
+                return Err(conflict!("unlink the board decision before changing the kind of {id}"));
+            }
             log_revision(c, &node)?;
             Ok(node)
         })

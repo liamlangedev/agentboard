@@ -113,6 +113,7 @@ pub fn export_markdown(board: &Board, project_id: &str) -> AbResult<String> {
     }
     for d in &decisions {
         s.push_str(&format!("- **{}** [{}] `{}`{}\n", d.title, d.status, d.id, d.task_id.as_ref().map(|t| format!(" (task `{t}`)")).unwrap_or_default()));
+        if let Some(id) = &d.knowledge_id { s.push_str(&format!("  - technical decision: `{id}`\n")); }
         if !d.body.trim().is_empty() {
             s.push_str(&format!("  - question: {}\n", d.body.trim().replace('\n', " ")));
         }

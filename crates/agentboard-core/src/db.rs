@@ -487,6 +487,27 @@ const MIGRATIONS: &[&str] = &[
     // v15: separate the original references from generated provenance and later owner edits.
     "ALTER TABLE knowledge_extractions ADD COLUMN evidence TEXT NOT NULL DEFAULT '';
      ALTER TABLE knowledge_extractions ADD COLUMN source_ref TEXT NOT NULL DEFAULT '';",
+    // v16: persistent one-to-one links between board decisions and technical knowledge decisions.
+    // Existing rows are paired only when project, task and title match exactly, both items are open, and
+    // the match is unique on both sides; ambiguous legacy duplicates stay unlinked.
+    r#"
+    CREATE TABLE decision_knowledge (
+        decision_id TEXT PRIMARY KEY REFERENCES decisions(id),
+        knowledge_id TEXT NOT NULL UNIQUE REFERENCES knowledge_nodes(id)
+    );
+    WITH requests AS (
+        SELECT project_id, task_id, title, min(id) AS id FROM decisions
+        WHERE task_id IS NOT NULL AND status='open'
+        GROUP BY project_id, task_id, title HAVING count(*)=1
+    ), technical AS (
+        SELECT project_id, task_id, title, min(id) AS id FROM knowledge_nodes
+        WHERE task_id IS NOT NULL AND kind='decision' AND status='open'
+        GROUP BY project_id, task_id, title HAVING count(*)=1
+    )
+    INSERT INTO decision_knowledge(decision_id, knowledge_id)
+    SELECT d.id, k.id FROM requests d JOIN technical k USING(project_id, task_id, title)
+    JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id;
+    "#,
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -587,6 +608,79 @@ mod tests {
             [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).unwrap();
         assert_eq!(row, (String::new(), "Field notes".into(), "o".into()));
+    }
+
+    #[test]
+    fn migration_v16_pairs_only_unambiguous_open_decisions_with_legacy_duplicates_left_unlinked() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for sql in &MIGRATIONS[..15] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(r#"
+            PRAGMA user_version=15;
+            INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','project','now','now'),('q','other','now','now');
+            INSERT INTO tasks(id,project_id,title,type,status,created_at,updated_at,status_changed_at)
+                VALUES('t','p','task','general','backlog','now','now','now'),('u','p','other task','general','backlog','now','now','now');
+            INSERT INTO decisions(id,project_id,task_id,title,status,created_by,created_at)
+                VALUES
+                ('d-pair','p','t','Unique open','open','user','now'),
+                ('d-dup','p','t','Duplicate','open','user','now'),
+                ('d-dup2','p','u','Duplicate','open','user','now'),
+                ('d-closed','p','t','Closed','decided','user','now'),
+                ('d-notask','p',NULL,'No task','open','user','now'),
+                ('d-other','q','t','Other project','open','user','now');
+            INSERT INTO knowledge_nodes(id,project_id,task_id,revision,kind,title,body,status,source,author,updated_at)
+                VALUES
+                ('k-pair','p','t',1,'decision','Unique open','','open','notes','user','now'),
+                ('k-dup','p','t',1,'decision','Duplicate','','open','notes','user','now'),
+                ('k-dup2','p','t',1,'decision','Duplicate','','open','notes','user','now'),
+                ('k-closed','p','t',1,'decision','Closed','','open','notes','user','now'),
+                ('k-accepted','p','t',1,'decision','Unique open','','accepted','notes','user','now'),
+                ('k-wrong-kind','p','t',1,'finding','Unique open','','open','notes','user','now'),
+                ('k-notask','p',NULL,1,'decision','No task','','open','notes','user','now'),
+                ('k-other','p','t',1,'decision','Other project','','open','notes','user','now');
+        "#).unwrap();
+        migrate(&conn).unwrap();
+        let links: Vec<(String, String)> = conn
+            .prepare("SELECT decision_id, knowledge_id FROM decision_knowledge ORDER BY decision_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(links, vec![("d-pair".into(), "k-pair".into())]);
+        assert_eq!(conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_v16_does_not_pair_when_either_side_has_open_duplicate_titles() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for sql in &MIGRATIONS[..15] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(r#"
+            PRAGMA user_version=15;
+            INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','project','now','now');
+            INSERT INTO tasks(id,project_id,title,type,status,created_at,updated_at,status_changed_at)
+                VALUES('t','p','task','general','backlog','now','now','now');
+            INSERT INTO decisions(id,project_id,task_id,title,status,created_by,created_at)
+                VALUES
+                ('d-board-1','p','t','Board duplicate','open','user','now'),
+                ('d-board-2','p','t','Board duplicate','open','user','now'),
+                ('d-knowledge-1','p','t','Knowledge duplicate','open','user','now'),
+                ('d-closed','p','t','Closed namesake','open','user','now');
+            INSERT INTO knowledge_nodes(id,project_id,task_id,revision,kind,title,body,status,source,author,updated_at)
+                VALUES
+                ('k-board','p','t',1,'decision','Board duplicate','','open','notes','user','now'),
+                ('k-knowledge-1','p','t',1,'decision','Knowledge duplicate','','open','notes','user','now'),
+                ('k-knowledge-2','p','t',1,'decision','Knowledge duplicate','','open','notes','user','now'),
+                ('k-closed','p','t',1,'decision','Closed namesake','','accepted','notes','user','now');
+        "#).unwrap();
+        migrate(&conn).unwrap();
+        let links: i64 = conn.query_row("SELECT count(*) FROM decision_knowledge", [], |r| r.get(0)).unwrap();
+        assert_eq!(links, 0);
     }
 
     #[test]

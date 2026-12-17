@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS decision_knowledge;
 -- v14+ provenance references knowledge nodes, tasks and host sessions.
 DROP TABLE IF EXISTS knowledge_extractions;
 DROP TABLE archived_projects;

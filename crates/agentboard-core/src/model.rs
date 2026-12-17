@@ -226,6 +226,9 @@ pub struct Decision {
     pub id: String,
     pub project_id: String,
     pub task_id: Option<String>,
+    /// Optional technical decision; its review lifecycle is independent of this request.
+    #[serde(default)]
+    pub knowledge_id: Option<String>,
     pub title: String,
     pub body: String,
     pub status: DecisionStatus,

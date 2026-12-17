@@ -175,6 +175,7 @@ fn row_decision(r: &Row) -> rusqlite::Result<Decision> {
         id: r.get("id")?,
         project_id: r.get("project_id")?,
         task_id: r.get("task_id")?,
+        knowledge_id: r.get("knowledge_id")?,
         title: r.get("title")?,
         body: r.get("body")?,
         status: parse_enum(r.get("status")?, DecisionStatus::parse)?,
@@ -617,7 +618,8 @@ impl Board {
     pub fn get_decision(&self, id: &str) -> AbResult<Decision> {
         check_id(IdKind::Decision, id)?;
         self.conn
-            .query_row("SELECT * FROM decisions WHERE id=?", [id], row_decision)
+            .query_row("SELECT d.*,l.knowledge_id FROM decisions d LEFT JOIN decision_knowledge l ON l.decision_id=d.id
+                        WHERE d.id=?", [id], row_decision)
             .optional()?
             .ok_or_else(|| AbError::NotFound(format!("decision {id}")))
     }
@@ -650,9 +652,98 @@ impl Board {
         self.get_decision(id)
     }
 
+    /// Link a board decision to one technical knowledge decision in the same project. This records
+    /// the association only; it does not decide either item or change an existing link.
+    pub fn link_decision(&self, actor: &Actor, decision: &str, knowledge: &str) -> AbResult<()> {
+        require_user(actor, "linking decisions")?;
+        check_id(IdKind::Decision, decision)?;
+        check_id(IdKind::Knowledge, knowledge)?;
+        with_tx(&self.conn, |c| {
+            let (project_id, task_id, title): (String, Option<String>, String) = c
+                .query_row(
+                    "SELECT project_id, task_id, title FROM decisions WHERE id=?",
+                    [decision],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| AbError::NotFound(format!("decision {decision}")))?;
+            let (knowledge_project, kind): (String, String) = c
+                .query_row(
+                    "SELECT project_id, kind FROM knowledge_nodes WHERE id=?",
+                    [knowledge],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| AbError::NotFound(format!("knowledge node {knowledge}")))?;
+            if knowledge_project != project_id {
+                return Err(invalid!(
+                    "decision {decision} and knowledge {knowledge} belong to different projects"
+                ));
+            }
+            if kind != "decision" {
+                return Err(invalid!("knowledge node {knowledge} is a {kind}, not a decision"));
+            }
+            let linked: Option<String> = c
+                .query_row("SELECT knowledge_id FROM decision_knowledge WHERE decision_id=?", [decision], |r| r.get(0))
+                .optional()?;
+            if let Some(existing) = linked {
+                if existing == knowledge {
+                    return Err(conflict!("decision {decision} is already linked to knowledge {knowledge}"));
+                }
+                return Err(conflict!(
+                    "decision {decision} is already linked to knowledge {existing}; unlink it first"
+                ));
+            }
+            let target: Option<String> = c
+                .query_row("SELECT decision_id FROM decision_knowledge WHERE knowledge_id=?", [knowledge], |r| r.get(0))
+                .optional()?;
+            if let Some(existing) = target {
+                return Err(conflict!(
+                    "knowledge {knowledge} is already linked to decision {existing}; unlink it first"
+                ));
+            }
+            c.execute(
+                "INSERT INTO decision_knowledge(decision_id, knowledge_id) VALUES (?,?)",
+                [decision, knowledge],
+            )?;
+            log_event(
+                c, &actor.label(), Some(&project_id), task_id.as_deref(), None,
+                "decision.linked", &title,
+                json!({"decision_id": decision, "knowledge_id": knowledge}),
+            )
+        })
+    }
+
+    /// Remove the explicit link of a board decision. The decision and knowledge node remain unchanged.
+    pub fn unlink_decision(&self, actor: &Actor, decision: &str) -> AbResult<()> {
+        require_user(actor, "unlinking decisions")?;
+        check_id(IdKind::Decision, decision)?;
+        with_tx(&self.conn, |c| {
+            let (project_id, task_id, title): (String, Option<String>, String) = c
+                .query_row(
+                    "SELECT project_id, task_id, title FROM decisions WHERE id=?",
+                    [decision],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?
+                .ok_or_else(|| AbError::NotFound(format!("decision {decision}")))?;
+            let knowledge: String = c
+                .query_row("SELECT knowledge_id FROM decision_knowledge WHERE decision_id=?", [decision], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| AbError::NotFound(format!("decision {decision} has no linked knowledge")))?;
+            c.execute("DELETE FROM decision_knowledge WHERE decision_id=?", [decision])?;
+            log_event(
+                c, &actor.label(), Some(&project_id), task_id.as_deref(), None,
+                "decision.unlinked", &title,
+                json!({"decision_id": decision, "knowledge_id": knowledge}),
+            )
+        })
+    }
+
     pub fn list_decisions(&self, project_id: &str, status: Option<DecisionStatus>) -> AbResult<Vec<Decision>> {
         let mut st = self.conn.prepare(
-            "SELECT * FROM decisions WHERE project_id=?1 AND (?2 IS NULL OR status=?2) ORDER BY created_at",
+            "SELECT d.*,l.knowledge_id FROM decisions d LEFT JOIN decision_knowledge l ON l.decision_id=d.id
+             WHERE d.project_id=?1 AND (?2 IS NULL OR d.status=?2) ORDER BY d.created_at",
         )?;
         let v = st
             .query_map(params![project_id, status.map(|s| s.as_str())], row_decision)?

@@ -69,7 +69,11 @@ fn decisions_block(d: &[Decision]) -> String {
         s.push_str("  (none)\n");
     }
     for x in d {
-        s.push_str(&format!("  [{}] {} {}{}{}\n", x.status, x.id, one_line(&x.title), if x.outcome.is_empty() { String::new() } else { format!(" -> {}", clip(&one_line(&x.outcome), 120)) }, chip(x.unseen_from())));
+        s.push_str(&format!("  [{}] {} {}", x.status, x.id, one_line(&x.title)));
+        if !x.outcome.is_empty() { s.push_str(&format!(" -> {}", clip(&one_line(&x.outcome), 120))); }
+        if let Some(id) = &x.knowledge_id { s.push_str(&format!("  [linked: {id}]")); }
+        s.push_str(&chip(x.unseen_from()));
+        s.push('\n');
     }
     s
 }

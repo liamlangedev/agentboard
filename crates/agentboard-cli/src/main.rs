@@ -319,6 +319,10 @@ enum DecisionCmd {
         #[arg(long, default_value = "")]
         note: String,
     },
+    /// Link a board decision to a technical knowledge decision (user only).
+    Link { decision: String, knowledge: String },
+    /// Remove the link of a board decision (user only).
+    Unlink { decision: String },
 }
 
 #[derive(Args, Clone, Default)]
@@ -968,6 +972,22 @@ fn decision(ctx: &Ctx, c: DecisionCmd) -> AbResult<()> {
         DecisionCmd::Supersede { id, note } => {
             let d = b.supersede_decision(&ctx.actor, &id, &note)?;
             emit(ctx, serde_json::to_value(&d)?, || format!("superseded {}\n", d.id));
+        }
+        DecisionCmd::Link { decision, knowledge } => {
+            b.link_decision(&ctx.actor, &decision, &knowledge)?;
+            emit(
+                ctx,
+                json!({"decision_id": decision, "knowledge_id": knowledge, "linked": true}),
+                || format!("linked decision {decision} to knowledge {knowledge}\n"),
+            );
+        }
+        DecisionCmd::Unlink { decision } => {
+            b.unlink_decision(&ctx.actor, &decision)?;
+            emit(
+                ctx,
+                json!({"decision_id": decision, "unlinked": true}),
+                || format!("unlinked decision {decision}\n"),
+            );
         }
     }
     Ok(())
