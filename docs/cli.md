@@ -51,6 +51,7 @@ knowledge create <p> <kind> <title> [--body --status --source --task]
           profile <p> <t> <role> [--budget <bytes>]
 decision add <p> <title> [--body --task --outcome] | list <p> [--open]
          decide <d> <outcome> | supersede <d> [--note]
+         link <d> <k> | unlink <d>
 task create <p> <title> [--type --description --goal --inputs --constraints --acceptance
                          --evidence --contract --repo --workdir --depends-on ... --ready]
      list <p> [--status --limit --offset] | show <t> | history <t>
@@ -117,6 +118,8 @@ agentboard knowledge history "$p" "$k"
 
 #### Research review
 
+`agentboard --actor user decision link "$d" "$k"` pairs a board decision with a technical `decision` in the same project. Each can have one partner. `decision unlink "$d"` removes only the pairing. Neither operation approves anything or changes a knowledge status. The connection survives renames; unlink before changing a linked entry's kind. `knowledge overview` shows `knowledge_id` on open board decisions. `decision list "$p"` also shows links on decided and superseded requests.
+
 ```sh
 agentboard knowledge overview "$p" --since 7d
 agentboard --json knowledge audit "$p"
@@ -126,6 +129,8 @@ agentboard knowledge proposals "$p" --advisory "$session"
 
 - `overview` reports current open board decisions, technical decision entries, uncertainty, pending proposals, ranked investigations and the audit. `--since` adds a changes section for new and revised entries, new proposals still awaiting review and links added or removed. The boundary is inclusive. Use an RFC 3339 timestamp, UTC date or non-negative age like `30m`, `2h` or `7d`. The time filter does not hide older unresolved issues or move the GUI visit marker.
 - `audit` identifies possible duplicates, explicit contradictions, missing evidence, unanswered questions, untested hypotheses, risks without a linked investigation, stale dependencies, pending proposals and isolated entries. Its suggestions never create tasks or start agents. In JSON, `counts` groups issues by kind. Check `issues_total`, `suggestions_total` and `duplicate_search_limited` before treating a short list as complete. Audit and overview show up to 100 issues per kind and 100 entries per other list.
+- `experiments` in `overview` lists actual experiments, not `next_experiments` suggestions. `experiment_progress` in the audit counts planned, active, reported and review-needed records across all pages. Proposed, closed, refuted and superseded experiments do not count.
+- Link `experiment → tests → hypothesis`. An unsettled hypothesis without a current test has `untested_hypothesis`; one with only planned or active tests has `awaiting_result`. A current `observed` or `reproduced` experiment reports an outcome directly. Alternatively link `experiment → produces → finding`, `observation` or `failure` with status `observed`, `reproduced`, `supported` or `accepted`. Stale outputs do not count. A reported outcome can be negative and does not settle the hypothesis or replace a missing citation.
 - `proposals` lists extractions from reports and orchestrator batches, newest first. The JSON array includes the current node status, original `source_ref` and `evidence`, stated `basis`, item number, run and report or advisory session, and suggested `relations`. Filter by either `--run` or `--advisory`. Use `knowledge review` for the full review queue, including single proposals. `proposal keep` is a separate command for follow-up task ideas.
 - Use `report show "$report" --raw` to compare a worker’s items with its original report. Review the reference itself, then change the entry with `knowledge update` and add justified edges with `knowledge link`. A suggested relation has no effect on the graph before you link it.
 
@@ -156,7 +161,9 @@ agentboard knowledge snapshots "$p" "$session"
 
 A profile sets the task's role and optionally its budget (1,024–256,000 bytes). `auto` without a budget removes the override. `snapshots` shows the recorded text for a run or advisory session ID, not a reconstruction from today's graph.
 
-With `--json`, `create` and `update` return a node, `show` returns `{node, edges}`, and `list`, `search`, `review`, `history`, `edges`, `import` and `snapshots` return arrays. `context` returns `{text}`. `export` returns `{markdown}` or, with `--output`, `{path, nodes, edges}` where nodes and edges are counts.
+With `--json`, `create` and `update` return a node, `show` returns `{node, edges}`, and `list`, `search`, `review`, `history`, `edges`, `import` and `snapshots` return arrays. `context` returns `{text, role, origin, budget, coverage}`. `export` returns `{markdown}` or, with `--output`, `{path, nodes, edges}` where nodes and edges are counts.
+
+`coverage` counts complete, excerpted and omitted candidates, not every entry in the project. Accepted decisions and constraints and active constraints have priority across roles. Check `required_total`, `required_complete`, `required_excerpt` and `required_omitted`. If `incomplete` is true, the packet itself warns that a required entry is missing or shortened. `missing` gives the IDs, titles and review flags of omitted candidates, required first. The diagnostics are outside the packet budget.
 
 ### Orchestrator, messages, Challenge
 

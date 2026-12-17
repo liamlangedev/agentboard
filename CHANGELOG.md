@@ -5,7 +5,10 @@ All notable user-visible changes are documented here.
 ## Unreleased
 
 - Explore evidence chains and contradictions in **Knowledge → Network**. Search, filter, pan and zoom, then open an entry without losing your map.
-- See pending decisions, the next experiment and agent activity in **Research**. Switch between a structured **Context preview** and the exact packet.
+- **Overview → Next actions** separates decisions, questions and blockers from ready work. If nothing is ready, it suggests well-defined, unblocked ideas. Opening a task does not start it.
+- **Research** separates planned experiments, work in progress, reported outcomes and suggestions. Expand a decision’s **Evidence trail** to inspect prerequisites, sources and conflicts.
+- Link a board decision to a technical decision without approving either. The upgrade keeps unambiguous open pairs on the same task with identical titles. Back up your board and update CLI and GUI together: older builds cannot open an upgraded database.
+- **Context preview** lists omissions and opens the full entries. The actual packet prioritizes accepted decisions and constraints and active constraints, warning when any are shortened or missing.
 - Narrow boards open on a populated lane. **Agents** hides ended sessions from archived projects unless you choose **Include archived**.
 
 - Link project questions, evidence and decisions in **Knowledge**. Search and import documents, review revisions, export Markdown and archive projects without deleting them.

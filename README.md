@@ -178,7 +178,9 @@ The task type selects a profile by default. `knowledge profile` can override the
 - **`orchestrator`** · 48,000 B · depth 2 · orchestrator opening and project-wide preview<br>
   Summary, question, objective, decision, risk, unknown.
 
-The `reviewer` and `orchestrator` profiles give extra weight to disputed and stale entries. Each body excerpt is limited to one fifth of the budget or 8,000 bytes, whichever is smaller. When traversal finds links, the selector reserves 10% of the budget for relations between selected entries.
+Accepted decisions and constraints, plus active constraints, take priority in every profile. **Context preview** shows which candidates fit in full, which were shortened and which did not fit. Open **Omitted** to inspect the originals. If required information is shortened or missing, the worker sees a warning too.
+
+The `reviewer` and `orchestrator` profiles give extra weight to disputed and stale entries. Each body excerpt is limited to one fifth of the budget or 8,000 bytes, whichever is smaller. When traversal finds links, optional entries leave 10% of the budget for relations between selected entries.
 
 
 <br>
@@ -186,6 +188,10 @@ The `reviewer` and `orchestrator` profiles give extra weight to disputed and sta
 ## 🔬 Research workflow
 
 Open **Research** for a founder’s view of the project. Start with the decision that needs your attention. Check what changed since your last visit, where evidence is missing, which experiment to try next and what agents are working on. A technical decision in Knowledge is distinct from a request for your approval.
+
+- **Experiments** lists actual tests and separates plans, work in progress, reported outcomes and records needing review. **Suggestions** lists investigations the audit recommends. A plan linked with `tests` still needs an outcome. Record it with `produces`, including failures.
+- **Decisions → Link technical decision** pairs a board request with a knowledge entry by ID. Renaming either record leaves the link intact. **Decide** affects only the board request; **Unlink** keeps both records.
+- Expand **Evidence trail** on an open technical decision. Check outstanding dependencies and inspect answers, experiments, support and counterevidence under the entry they refer to. Click a title to read the source. Evidence for one prerequisite is not automatically evidence for the entire decision.
 
 <p align="center">
   <img src="docs/assets/screenshots/research.png" alt="Founder dashboard with a priority decision, evidence gaps, suggested research and agent activity" width="100%">
