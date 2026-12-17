@@ -208,8 +208,13 @@ pub(super) fn run(ctx: &Ctx, cmd: KnowledgeCmd) -> AbResult<()> {
             emit(ctx, &edges, || links(&edges));
         }
         KnowledgeCmd::Context { project, task, role } => {
-            let text = b.knowledge_context(&project, task.as_deref(), &role)?;
-            emit(ctx, json!({"text": text}), || format!("{}\n", sanitize_display(&text)));
+            if ctx.json {
+                let preview = b.context_preview(&project, task.as_deref(), &role)?;
+                println!("{}", serde_json::to_string_pretty(&preview)?);
+            } else {
+                let text = b.knowledge_context(&project, task.as_deref(), &role)?;
+                println!("{}", sanitize_display(&text));
+            }
         }
         KnowledgeCmd::Profile { project, task, role, budget } => {
             b.set_context_profile(actor, &project, &task, &role, budget)?;

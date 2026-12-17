@@ -172,7 +172,7 @@ impl Workspace {
 
     pub(crate) fn preview_context(&mut self, project: &str, task: Option<String>) {
         *self = Self { project: project.into(), ..Self::default() };
-        self.explorer.preview = Some(Preview::new("research", task));
+        self.explorer.preview = Some(Preview::new(if task.is_some() { "auto" } else { "research" }, task));
     }
 
     pub(crate) fn open_graph(&mut self, project: &str) {
@@ -259,7 +259,16 @@ impl Explorer {
 
     fn show(&mut self, ui: &mut Ui, board: &Board, pd: &ProjectData, index: &Index, acts: &mut Vec<Action>) {
         if let Some(preview) = &mut self.preview {
-            if preview.show(ui, pd, board) { self.preview = None; }
+            match preview.show(ui, pd, board) {
+                preview::Outcome::Keep => {}
+                preview::Outcome::Close => self.preview = None,
+                preview::Outcome::Open(id) => {
+                    self.preview = None;
+                    self.filters = Filters::default();
+                    self.select(id, false);
+                    self.reset_scroll = true;
+                }
+            }
             return;
         }
         if self.show_graph {

@@ -226,3 +226,172 @@ fn research_report_ingest_is_idempotent_unverified_and_archive_is_reversible() {
     assert_eq!(b.list_projects().unwrap()[0].id, p);
     assert_eq!(b.knowledge_review(&p).unwrap()[0].id, review[0].id);
 }
+
+#[test]
+fn required_decisions_and_constraints_lead_over_candidate_limit_and_budget() {
+    let (_dir, b, user, p, task) = setup();
+    let other = b.create_project(&user, "Other", "", "").unwrap();
+    b.set_context_profile(&user, &p, &task, "ml", Some(1024)).unwrap();
+    let many: Vec<_> = (0..110)
+        .map(|i| KnowledgeDraft {
+            kind: "vision".into(),
+            title: format!("Optional optical background {i}"),
+            body: "Optional background baseline.".into(),
+            status: "accepted".into(),
+            ..Default::default()
+        })
+        .collect();
+    b.knowledge_create_many(&user, &p, many).unwrap();
+    let decision = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "decision".into(),
+        title: "Use sealed optics".into(),
+        body: "Überprüfung ‒ 測定".repeat(500),
+        status: "accepted".into(),
+        source: "lab log".into(),
+        ..Default::default()
+    }).unwrap();
+    let active = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "constraint".into(),
+        title: "Keep lens dry".into(),
+        body: "Feuchte vermeiden ".repeat(500),
+        status: "active".into(),
+        source: "lab log".into(),
+        ..Default::default()
+    }).unwrap();
+    let oversized = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "constraint".into(),
+        title: "測".repeat(180),
+        body: "short".into(),
+        status: "accepted".into(),
+        source: "定".repeat(1000),
+        ..Default::default()
+    }).unwrap();
+    let source = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "source".into(),
+        title: "Bench notebook".into(),
+        body: "original".into(),
+        status: "observed".into(),
+        ..Default::default()
+    }).unwrap();
+    let stale = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "finding".into(),
+        title: "Stale optical measurements".into(),
+        body: "old reading".into(),
+        status: "observed".into(),
+        source: "測".repeat(1000),
+        ..Default::default()
+    }).unwrap();
+    b.knowledge_link(&user, &p, &source.id, "supports", &stale.id).unwrap();
+    b.knowledge_update(&user, &p, &source.id, source.revision, KnowledgeDraft {
+        kind: "source".into(),
+        title: "Bench notebook".into(),
+        body: "corrected".into(),
+        status: "observed".into(),
+        ..Default::default()
+    }).unwrap();
+    let proposed = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "constraint".into(),
+        title: "Proposed hidden constraint".into(),
+        body: "must not leak".into(),
+        status: "proposed".into(),
+        ..Default::default()
+    }).unwrap();
+    let superseded = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "decision".into(),
+        title: "Superseded hidden decision".into(),
+        body: "must not leak".into(),
+        status: "superseded".into(),
+        ..Default::default()
+    }).unwrap();
+    b.knowledge_create(&user, &other.id, KnowledgeDraft {
+        kind: "constraint".into(),
+        title: "Foreign required constraint".into(),
+        body: "must not leak".into(),
+        status: "accepted".into(),
+        ..Default::default()
+    }).unwrap();
+
+    let preview = b.context_preview(&p, Some(&task), "auto").unwrap();
+    assert_eq!(preview.text, b.knowledge_context(&p, Some(&task), "auto").unwrap());
+    assert!(preview.text.len() <= 1024, "{}", preview.text.len());
+    assert!(preview.text.contains("Context warning"), "{}", preview.text);
+    assert_eq!(preview.coverage.required_total, 3);
+    assert!(preview.coverage.incomplete);
+    assert_eq!(preview.coverage.required_omitted, 1);
+    assert_eq!(preview.coverage.required_excerpt, 2);
+    assert_eq!(preview.coverage.required_complete, 0);
+    assert_eq!(preview.coverage.complete + preview.coverage.excerpt, preview.entries.len());
+    assert_eq!(preview.coverage.omitted, preview.coverage.missing.len());
+    assert!(preview.coverage.omitted > 90);
+    let (priority, optional) = preview.entries.split_at(2);
+    assert!(priority.iter().all(|e| matches!(e.reasons.priority, Some(ContextPriority::Accepted | ContextPriority::ActiveConstraint))));
+    assert!(optional.iter().all(|e| e.kind == "vision"), "spare bytes may only go to optional entries after the rules");
+    assert_eq!(preview.entries.iter().find(|e| e.id == active.id).unwrap().reasons.priority, Some(ContextPriority::ActiveConstraint));
+    assert!(preview.entries.iter().any(|e| e.id == decision.id && e.excerpt));
+    let missing_required = preview.coverage.missing.iter().find(|m| m.id == oversized.id).unwrap();
+    assert!(missing_required.required && !missing_required.stale);
+    let missing_stale = preview.coverage.missing.iter().find(|m| m.id == stale.id).unwrap();
+    assert!(missing_stale.stale && !missing_stale.required);
+    assert_eq!(missing_stale.title, "Stale optical measurements");
+    for hidden in [&proposed.id, &superseded.id] {
+        assert!(!preview.text.contains(hidden));
+        assert!(preview.coverage.missing.iter().all(|m| &m.id != hidden));
+        assert!(preview.entries.iter().all(|e| &e.id != hidden));
+    }
+    assert!(!preview.text.contains("Proposed hidden constraint"));
+    assert!(!preview.text.contains("Superseded hidden decision"));
+    assert!(!preview.text.contains("Foreign required constraint"));
+    assert!(preview.coverage.missing.iter().all(|m| m.title != "Foreign required constraint"));
+    let again = b.context_preview(&p, Some(&task), "auto").unwrap();
+    assert_eq!(again.text, preview.text);
+    assert_eq!(again.coverage, preview.coverage);
+}
+
+#[test]
+fn a_warning_does_not_push_a_fitting_rule_out_of_the_packet() {
+    let (_dir, b, user, p, task) = setup();
+    b.set_context_profile(&user, &p, &task, "research", Some(1024)).unwrap();
+    let rule = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "constraint".into(), status: "accepted".into(), title: "Mechanical clearance".into(),
+        source: "測".repeat(215), body: "Mount inside the frame".into(), ..Default::default()
+    }).unwrap();
+    let preview = b.context_preview(&p, Some(&task), "auto").unwrap();
+    assert_eq!(preview.coverage.required_complete, 1);
+    assert!(!preview.coverage.incomplete && !preview.text.contains("Context warning"));
+    assert_eq!(&preview.text[preview.entries[0].body.clone()], rule.data.body);
+    let revised = KnowledgeDraft { body: "Messung".repeat(100), ..rule.data };
+    b.knowledge_update(&user, &p, &rule.id, rule.revision, revised).unwrap();
+    let clipped = b.context_preview(&p, Some(&task), "auto").unwrap();
+    assert!(clipped.coverage.incomplete && clipped.text.len() <= 1024);
+    let body = &clipped.text[clipped.entries[0].body.clone()];
+    assert!(body.starts_with("Messung") && body.ends_with('…'));
+    assert_eq!(b.knowledge_context(&p, Some(&task), "auto").unwrap(), clipped.text);
+}
+
+#[test]
+fn low_budget_utf8_required_omission_keeps_packet_and_warning_inside_budget() {
+    let (_dir, b, user, p, task) = setup();
+    b.set_context_profile(&user, &p, &task, "reviewer", Some(1024)).unwrap();
+    let blocked = b.knowledge_create(&user, &p, KnowledgeDraft {
+        kind: "decision".into(),
+        title: "測".repeat(180),
+        body: "body".into(),
+        status: "accepted".into(),
+        source: "定".repeat(1000),
+        ..Default::default()
+    }).unwrap();
+    let preview = b.context_preview(&p, Some(&task), "auto").unwrap();
+    assert_eq!(preview.text, b.knowledge_context(&p, Some(&task), "auto").unwrap());
+    assert!(preview.text.len() <= 1024, "{}", preview.text.len());
+    assert!(preview.text.contains("Context warning"));
+    assert!(preview.text.contains("No entries fit this budget."));
+    assert!(preview.entries.is_empty());
+    assert_eq!(preview.coverage.required_total, 1);
+    assert_eq!(preview.coverage.required_omitted, 1);
+    assert_eq!(preview.coverage.omitted, 1);
+    assert!(preview.coverage.incomplete);
+    assert_eq!(preview.coverage.missing.len(), 1);
+    assert_eq!(preview.coverage.missing[0].id, blocked.id);
+    assert_eq!(preview.coverage.missing[0].title, "測".repeat(180));
+    assert!(preview.coverage.missing[0].required);
+}

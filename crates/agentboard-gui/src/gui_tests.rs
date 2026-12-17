@@ -283,6 +283,27 @@ fn narrow_board_starts_on_real_work_and_context_controls_fit_long_task_names() {
 }
 
 #[test]
+fn context_omissions_open_the_original_without_substituting_a_different_entry() {
+    use agentboard_core::knowledge::KnowledgeDraft;
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lab", "", "").unwrap();
+    let task = g.task(&p.id, "Measure drift");
+    g.other.set_context_profile(&user(), &p.id, &task.id, "research", Some(1024)).unwrap();
+    g.other.knowledge_create(&user(), &p.id, KnowledgeDraft {
+        title: "測".repeat(180), source: "算".repeat(250), kind: "constraint".into(), status: "accepted".into(),
+        body: "No mounting points below the frame".into(), task_id: Some(task.id.clone()), ..Default::default()
+    }).unwrap();
+    g.app.open_project(&p.id);
+    g.app.knowledge.preview_context(&p.id, Some(task.id));
+    g.click_label("Knowledge");
+    assert!(g.labels().iter().any(|(s, _)| s.contains("Incomplete requirements")));
+    g.click_label("Omitted  1");
+    assert!(g.labels().iter().any(|(s, _)| s == "Required"));
+    g.click_label("Open full entry");
+    assert!(g.labels().iter().any(|(s, _)| s == "No mounting points below the frame"));
+}
+
+#[test]
 fn agent_history_hides_archived_runs_without_removing_them() {
     let (mut g, pid, _, _) = gui_with_one_ended_run("omp");
     g.other.set_project_archived(&user(), &pid, true).unwrap();

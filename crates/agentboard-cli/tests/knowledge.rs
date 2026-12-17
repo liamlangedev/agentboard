@@ -181,3 +181,48 @@ fn audit_reports_gaps_and_next_steps_for_one_project_without_changing_anything()
     assert_eq!(s.detached(&["knowledge", "audit", "p-0123456789"]).status.code(), Some(3));
     assert_eq!(s.detached(&["knowledge", "overview", p, "--since", "yesterday-ish"]).status.code(), Some(2));
 }
+
+#[test]
+fn context_json_exposes_structured_coverage_without_changing_text() {
+    let s = Scratch::new("knowledge-context-coverage", "");
+    let project = s.create(&["project", "create", "Lab"]);
+    let p = project["id"].as_str().unwrap();
+    let task = s.create(&["task", "create", p, "Measure drift"]);
+    let t = task["id"].as_str().unwrap();
+    owner(&s, &["knowledge", "profile", p, t, "ml", "--budget", "1024"]);
+    let body = "Überprüfung ‒ 測定".repeat(500);
+    let decision = owner(&s, &["knowledge", "create", p, "decision", "Keep sensor sealed", "--status", "accepted", "--body", &body, "--source", "lab"]);
+    let active = owner(&s, &["knowledge", "create", p, "constraint", "Keep lens dry", "--status", "active", "--body", &body, "--source", "lab"]);
+    let long_source = "測".repeat(1000);
+    let optional = owner(&s, &["knowledge", "create", p, "vision", "Optional optical evidence", "--status", "accepted", "--body", &body, "--source", &long_source]);
+    let proposed = owner(&s, &["knowledge", "create", p, "constraint", "Hidden proposal", "--status", "proposed", "--body", "must not leak"]);
+
+    let value = s.json(&["knowledge", "context", p, "--task", t]);
+    let text = value["text"].as_str().unwrap();
+    assert_eq!(text, s.board().knowledge_context(&p, Some(t), "auto").unwrap());
+    assert!(text.len() <= 1024, "{}", text.len());
+    assert!(text.contains("Context warning") && text.contains("Keep sensor sealed"));
+    assert!(!text.contains("Hidden proposal"));
+    assert_eq!(value["role"], "ml");
+    assert_eq!(value["origin"], "saved_profile");
+    assert_eq!(value["budget"], 1024);
+    let coverage = &value["coverage"];
+    assert_eq!(coverage["required_total"], 2);
+    assert_eq!(coverage["required_excerpt"], 2);
+    assert_eq!(coverage["required_omitted"], 0);
+    assert_eq!(coverage["required_complete"], 0);
+    assert_eq!(coverage["incomplete"], true);
+    assert_eq!(coverage["omitted"], 1);
+    let missing = coverage["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0]["id"], optional["id"]);
+    assert_eq!(missing[0]["title"], "Optional optical evidence");
+    assert_eq!(missing[0]["required"], false);
+    assert_eq!(missing[0]["stale"], false);
+    assert!(missing.iter().all(|m| m["id"] != proposed["id"]));
+    assert!(missing.iter().all(|m| m["id"] != decision["id"] && m["id"] != active["id"]));
+
+    let plain = s.detached(&["knowledge", "context", p, "--task", t]);
+    assert!(plain.status.success());
+    assert_eq!(String::from_utf8(plain.stdout).unwrap(), format!("{text}\n"));
+}
