@@ -158,7 +158,7 @@ pub fn standin_omp(path: &Path, agent: &str) {
     make_executable(
         path,
         &format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\n{agent}",
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\n{agent}",
             settings = Value::Object(m)
         ),
     );

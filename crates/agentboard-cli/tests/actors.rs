@@ -176,7 +176,7 @@ fn a_start_by_the_user_launches_one_run_and_only_one_and_stop_is_one_command() {
         for (k, v) in agentboard_core::omp::required_settings() {
             m.insert(k.to_string(), serde_json::json!({"value": v}));
         }
-        let body = format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\nesac\nexec sleep 120\n", serde_json::Value::Object(m));
+        let body = format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\nesac\nexec sleep 120\n", serde_json::Value::Object(m));
         std::fs::create_dir_all(fake_omp.parent().unwrap()).unwrap();
         std::fs::write(&fake_omp, body).unwrap();
         std::fs::set_permissions(&fake_omp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

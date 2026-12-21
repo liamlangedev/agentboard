@@ -92,13 +92,18 @@ pub struct OmpConfig {
     /// Another way to obtain the token (argv; the last line printed is the token), for example a
     /// command of your own secret store. None: `omp token <provider>`.
     pub credential_command: Option<Vec<String>>,
+    /// An omp `models.yml` with custom providers, copied into each run's omp agent directory.
+    /// omp's own login store and ~/.pi/~/.omp directories are not visible in the cage, so the file
+    /// should read the token from the variable named by `credential_env`, for example
+    /// `apiKey: "!printenv A6API_API_KEY"`.
+    pub models_yml: Option<PathBuf>,
     /// Send an initial "start the task" message so omp begins immediately.
     pub autostart: bool,
 }
 
 impl Default for OmpConfig {
     fn default() -> Self {
-        OmpConfig { binary: None, model: None, thinking: None, credential_provider: None, credential_env: None, credential_command: None, autostart: true }
+        OmpConfig { binary: None, model: None, thinking: None, credential_provider: None, credential_env: None, credential_command: None, models_yml: None, autostart: true }
     }
 }
 

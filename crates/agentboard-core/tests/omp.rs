@@ -22,7 +22,7 @@ struct Fixture {
 fn script(settings: &Value, flags: &[&str], token_ok: bool) -> String {
     let flag_lines: String = flags.iter().map(|f| format!("      {f}=<value>  stand-in\n")).collect();
     let token = if token_ok { "echo 'standin-token-0123456789abcdef'; exit 0" } else { "echo 'no login for this provider' >&2; exit 3" };
-    format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nFLAGS\n{flag_lines}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) {token};;\nesac\nexec sleep 300\n")
+    format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\nFLAGS\n{flag_lines}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) {token};;\nesac\nexec sleep 300\n")
 }
 
 fn full_settings() -> Value {
@@ -92,7 +92,7 @@ fn a_good_stand_in_gives_a_clean_preview_with_identity_devices_and_one_credentia
     let id = pv.binary.clone().unwrap();
     assert_eq!(id.path, std::fs::canonicalize(&f.bin).unwrap().display().to_string());
     assert_eq!(id.sha256, omp::sha256_file(&f.bin).unwrap());
-    assert_eq!(id.version, "omp/19.4.11");
+    assert_eq!(id.version, "omp/19.8.6");
     assert_eq!(pv.model.as_deref(), Some("stand/model"));
     assert_eq!(pv.plan.mounts.iter().filter(|m| m.credential).count(), 1);
     assert_eq!(pv.plan.agent.as_ref().unwrap().credential_env.as_deref(), Some("STANDIN_TOKEN"));

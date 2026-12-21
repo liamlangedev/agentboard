@@ -6,7 +6,7 @@
 //! provider login is handed over as one short-lived access token in a read-only file, which a tiny
 //! launcher reads into the environment of the omp process (never into any command line).
 //!
-//! Facts below marked "verified" were checked against omp 19.4.11 (see docs/security.md).
+//! Facts below marked "verified" were checked against omp 19.8.6 (see docs/security.md).
 
 use crate::cage;
 use crate::config::{home, Config};
@@ -31,7 +31,7 @@ pub const ADVISOR_EXT_INSIDE: &str = "/agentboard/ext/agentboard-advisor.ts";
 /// The one login token file (read-only).
 pub const CRED_INSIDE: &str = "/agentboard/cred/token";
 /// The omp release the functional tests were run against.
-pub const TESTED_VERSION: &str = "19.4.11";
+pub const TESTED_VERSION: &str = "19.8.6";
 /// A handed-over login with less life left than this is refreshed first (a session may last hours).
 pub const MIN_TOKEN_LIFE_SECS: i64 = 12 * 3600;
 /// Origin omp's startup update check would ask; pointed at a closed local port in runs (belt and braces:
@@ -48,7 +48,7 @@ pub fn extension_source() -> &'static [u8] {
 pub struct BinaryIdentity {
     pub path: String,
     pub sha256: String,
-    /// First line of `omp --version`, for example `omp/19.4.11`.
+    /// First line of `omp --version`, for example `omp/19.8.6`.
     pub version: String,
 }
 
@@ -106,7 +106,7 @@ pub fn missing_flags(help: &str) -> Vec<String> {
 /// recognised by the omp in use, which is checked with `omp config list --scope global --json`: an
 /// unknown key is silently dropped by omp, and a run whose pin was dropped must not start.
 ///
-/// Why each one (all verified against 19.4.11 with a scripted model provider, no real model call):
+/// Why each one (all verified against 19.8.6 with a scripted model provider, no real model call):
 /// - startup.*: no setup wizard or changelog in the way, no update check (network)
 /// - composer.predictions: omp otherwise sends one extra billed request after every turn (observed)
 /// - recap.enabled, providers.cacheWarming, usage.refreshInterval: more unrequested provider traffic
@@ -151,6 +151,26 @@ pub fn render_config_yml() -> String {
         }
     }
     s
+}
+
+/// The `[omp] models_yml` custom provider file, checked to be a readable non-empty file.
+pub fn verified_models_yml(cfg: &Config) -> AbResult<Option<PathBuf>> {
+    let Some(p) = cfg.omp.models_yml.as_ref().filter(|p| !p.as_os_str().is_empty()) else { return Ok(None) };
+    let meta = std::fs::metadata(p).map_err(|e| AbError::Environment(format!("[omp] models_yml {}: {e}", p.display())))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(AbError::Environment(format!("[omp] models_yml {} is not a non-empty file", p.display())));
+    }
+    Ok(Some(p.clone()))
+}
+
+/// Copy the configured custom provider config into a run's omp agent directory, where omp reads
+/// `models.yml`. The file is copied verbatim; it holds no login, only the token command.
+pub fn install_models_yml(cfg: &Config, agent_dir: &Path) -> AbResult<()> {
+    if let Some(p) = verified_models_yml(cfg)? {
+        let bytes = std::fs::read(&p).map_err(|e| AbError::Environment(format!("[omp] models_yml {}: {e}", p.display())))?;
+        write_atomic(&agent_dir.join("models.yml"), &bytes)?;
+    }
+    Ok(())
 }
 
 /// Check the output of `omp config list --scope global --json` against `required_settings()`.
@@ -746,6 +766,26 @@ mod tests {
         m.insert("recap.enabled".into(), json!({"value": true}));
         assert!(verify_settings(&Value::Object(m).to_string()).unwrap_err().iter().any(|e| e.contains("recap.enabled")));
         assert!(verify_settings("not json").is_err());
+    }
+
+    #[test]
+    fn models_yml_is_checked_and_copied_into_the_agent_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        assert_eq!(verified_models_yml(&cfg).unwrap(), None);
+        let src = d.path().join("providers.yml");
+        std::fs::write(&src, "providers: {}\n").unwrap();
+        cfg.omp.models_yml = Some(src);
+        let agent = d.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        install_models_yml(&cfg, &agent).unwrap();
+        assert_eq!(std::fs::read_to_string(agent.join("models.yml")).unwrap(), "providers: {}\n");
+        let empty = d.path().join("empty.yml");
+        std::fs::write(&empty, "").unwrap();
+        cfg.omp.models_yml = Some(empty);
+        assert!(verified_models_yml(&cfg).is_err());
+        cfg.omp.models_yml = Some(d.path().join("missing.yml"));
+        assert!(verified_models_yml(&cfg).is_err());
     }
 
     #[test]

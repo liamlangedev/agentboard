@@ -46,7 +46,7 @@ impl Fx {
         for (k, v) in omp::required_settings() {
             m.insert(k.to_string(), json!({"value": v}));
         }
-        write_exec(&bin, &format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\nexec sleep 300\n", Value::Object(m)));
+        write_exec(&bin, &format!("#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\nexec sleep 300\n", Value::Object(m)));
         let mut cfg = Config::default();
         cfg.paths.data_dir = Some(dir.path().join("data"));
         cfg.paths.projects_dir = Some(dir.path().join("projects"));
@@ -398,7 +398,7 @@ fn the_advisory_cage_has_a_scratch_directory_as_its_only_writable_place_and_no_d
     let pv2 = f.b.advisory_preview(AdvisoryKind::Orchestrator, &other, None, None, None).unwrap();
     assert!(!pv2.plan.mounts.iter().any(|m| m.inside == repo_row.path));
     // what the owner reads before opening it names the program, model, login and mounts
-    assert_eq!(pv.binary.as_ref().unwrap().version, "omp/19.4.11");
+    assert_eq!(pv.binary.as_ref().unwrap().version, "omp/19.8.6");
     assert_eq!(pv.model.as_deref(), Some("stand/model"));
     assert_eq!(pv.plan.agent.as_ref().and_then(|a| a.credential_provider.as_deref()), Some("standin"));
     assert!(pv.access.starts_with("read-only:"), "{}", pv.access);

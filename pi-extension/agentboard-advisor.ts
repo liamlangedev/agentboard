@@ -1,4 +1,4 @@
-// AgentBoard extension for the ADVISORY roles of omp (oh-my-pi 19.4.11): the orchestrator of a project
+// AgentBoard extension for the ADVISORY roles of omp (oh-my-pi 19.8.6): the orchestrator of a project
 // and Challenge sessions. Loaded only there (`omp -e <this file> --no-extensions ...`).
 //
 // What it does:

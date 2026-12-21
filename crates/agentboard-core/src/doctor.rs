@@ -149,6 +149,11 @@ fn omp_checks(cfg: &Config, v: &mut Vec<Check>) {
         Ok(p) => v.push(c("omp extension", "fail", format!("extension loaded but agentboard_report registered: {}, task tool enabled: {}", p.report_tool, p.task_tool))),
         Err(e) => v.push(c("omp extension", "fail", e)),
     }
+    match omp::verified_models_yml(cfg) {
+        Ok(Some(p)) => v.push(c("omp models.yml", "ok", format!("custom provider config {} is copied into every omp agent directory", p.display()))),
+        Ok(None) => {}
+        Err(e) => v.push(c("omp models.yml", "fail", e.to_string())),
+    }
     match &cfg.omp.model {
         None => v.push(match omp::omp_default_model(cfg) {
             Some(m) => c("omp model", "ok", &format!("no [omp] model set; omp's own default model {m} is used")),

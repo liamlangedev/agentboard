@@ -80,7 +80,7 @@ See [acceptance.md](acceptance.md) for full output. Summary:
 - replacing `bwrap` with a non-isolating fake → preflight failed, the agent not started, task returned to ready;
 - missing `bwrap` → start refused before anything was created.
 
-Tested for omp 19.4.11 without any model call (`cargo test --workspace`; the tests use a stand-in script, and the installed omp with a scripted provider and a fake login):
+Tested for omp 19.8.6 without any model call (`cargo test --workspace`; the tests use a stand-in script, and the installed omp with a scripted provider and a fake login):
 
 - the real omp starts in the cage with only AgentBoard's extension, `agentboard_report` is registered, `task` stays enabled; `~/.omp` and `~/.pi` are invisible, no `agent.db` is visible, and without the handed-over token omp has no credential at all (`omp models` shows none; with the token from the mount it shows the provider's models);
 - a workspace carrying `.omp/extensions/x.ts`, `.omp/hooks/pre/x.ts`, `.mcp.json` and `AGENTS.md` loads none of it (as a control, the same files are all loaded when the restrictions are switched off by hand);

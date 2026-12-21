@@ -1,4 +1,4 @@
-// AgentBoard omp extension (oh-my-pi 19.4.11).
+// AgentBoard omp extension (oh-my-pi 19.8.6).
 //
 // Loaded ONLY in AgentBoard runs of omp (`omp -e <this file> --no-extensions ...`). It has the same
 // contract as the former Pi worker extension (removed at the cutover) and does two things:
@@ -83,7 +83,7 @@ function writeEvent(kind: string, detail: Record<string, unknown> = {}): void {
   }
 }
 
-// `ctx.agent` is always populated in omp 19.4.11: { kind: "main" | "sub", ... }.
+// `ctx.agent` is always populated in omp 19.8.6: { kind: "main" | "sub", ... }.
 function isMain(ctx: unknown): boolean {
   return (ctx as { agent?: { kind?: string } } | undefined)?.agent?.kind === "main";
 }

@@ -4,6 +4,8 @@ All notable user-visible changes are documented here.
 
 ## Unreleased
 
+- Tested with omp **19.8.6** (up from 19.4.11); the functional real-omp tests pass against the installed binary.
+- Custom omp providers: `[omp] models_yml` copies a provider config into each run's omp agent directory; the login still arrives only as the token in the variable named by `credential_env`.
 - Explore evidence chains and contradictions in **Knowledge → Network**. Search, filter, pan and zoom, then open an entry without losing your map.
 - **Overview → Next actions** separates decisions, questions and blockers from ready work. If nothing is ready, it suggests well-defined, unblocked ideas. Opening a task does not start it.
 - **Research** separates planned experiments, work in progress, reported outcomes and suggestions. Expand a decision’s **Evidence trail** to inspect prerequisites, sources and conflicts.

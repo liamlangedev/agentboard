@@ -61,7 +61,7 @@ fn standin_omp(path: &Path, candidates: &[String]) {
     make_executable(
         path,
         &format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo '{TOKEN}'; exit 0;;\nesac\n{agent}",
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo '{TOKEN}'; exit 0;;\nesac\n{agent}",
             settings = settings_json(),
             agent = agent_part(candidates)
         ),
@@ -111,7 +111,7 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     let canonical = std::fs::canonicalize(&omp_bin).unwrap();
     assert_eq!(preview["binary"]["path"], canonical.display().to_string());
     assert_eq!(preview["binary"]["sha256"], sha256(&canonical));
-    assert_eq!(preview["binary"]["version"], "omp/19.4.11");
+    assert_eq!(preview["binary"]["version"], "omp/19.8.6");
     assert_eq!(preview["model"], "stand/model");
     let mounts = preview["plan"]["mounts"].as_array().unwrap();
     let creds: Vec<&Value> = mounts.iter().filter(|m| m["credential"] == true).collect();
@@ -135,7 +135,7 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     // What the owner reads before starting: the harness, the program identity, the login and the devices.
     let preview = s.json(&["run", "preview", &task, "--harness", "omp"]);
     assert_eq!(preview["harness"], "omp");
-    assert_eq!(preview["binary"]["version"], "omp/19.4.11");
+    assert_eq!(preview["binary"]["version"], "omp/19.8.6");
     assert_eq!(preview["binary"]["sha256"], sha256(&canonical));
     assert_eq!(preview["model"], "stand/model");
     assert_eq!(preview["plan"]["agent"]["credential_provider"], "standin");
@@ -285,7 +285,7 @@ fn an_explicitly_uncaged_omp_uses_host_paths_and_is_flagged() {
     make_executable(
         &omp_bin,
         &format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo '{TOKEN}'; exit 0;;\nesac\nOUT=\"${{AGENTBOARD_OUT:?}}\"\nprintf '%s\\n' \"$0\" \"$@\" > \"$OUT/argv.txt\"\n{{ printf 'caged=%s\\nharness=%s\\nagent_dir=%s\\n' \"$AGENTBOARD_CAGED\" \"$AGENTBOARD_HARNESS\" \"$PI_CODING_AGENT_DIR\"; if [ -n \"${{STANDIN_TOKEN:-}}\" ]; then echo login-present; fi; }} > \"$OUT/env-safe.txt\"\necho started > \"$OUT/started\"\nexec sleep 300\n",
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\nUSAGE\nFLAGS\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{settings}\nEOT\nexit 0;;\ntoken) echo '{TOKEN}'; exit 0;;\nesac\nOUT=\"${{AGENTBOARD_OUT:?}}\"\nprintf '%s\\n' \"$0\" \"$@\" > \"$OUT/argv.txt\"\n{{ printf 'caged=%s\\nharness=%s\\nagent_dir=%s\\n' \"$AGENTBOARD_CAGED\" \"$AGENTBOARD_HARNESS\" \"$PI_CODING_AGENT_DIR\"; if [ -n \"${{STANDIN_TOKEN:-}}\" ]; then echo login-present; fi; }} > \"$OUT/env-safe.txt\"\necho started > \"$OUT/started\"\nexec sleep 300\n",
             settings = settings_json(),
         ),
     );

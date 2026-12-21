@@ -30,6 +30,7 @@ thinking = "high"                           # optional: off minimal low medium h
 # credential_provider = "openai-codex"      # default: the provider part of the model; "none" = no login
 # credential_env = "OPENAI_CODEX_OAUTH_TOKEN"  # variable omp reads the token from; known for openai-codex only
 # credential_command = ["my-secret-tool", "get", "omp"]   # default: `omp token <provider>`
+# models_yml = "/home/me/.config/agentboard/models.yml"  # custom omp providers, copied into each run's agent dir; read the token with `!printenv <credential_env>`
 autostart = true                            # send an initial "start the task" message
 
 [cage]
@@ -51,7 +52,7 @@ allow_noninteractive_start = false   # legacy, ignored: only the actor `user` st
 1. `omp login <provider>` once in a normal terminal (your own omp). AgentBoard never reads or copies that login store; for each run it asks `omp token <provider>` on the host and hands the cage one token (see `security.md`).
 2. Put `model` (and, for a provider other than `openai-codex`, `credential_env`) into the `[omp]` section, then run `agentboard doctor`: the omp lines must be `ok` (binary and sha256, flags, settings, extension loads).
 3. Start with `agentboard run start <task>` (`--harness omp` is accepted, anything else is refused) or the Start button. The start dialog (or `run preview`) shows the agent, program, model, login and devices first; "Start" is one click, the CLI command one command.
-4. omp is pinned by hash per run: updating omp changes the sha256 and the next preview shows it; a version other than 19.4.11 is flagged "not tested". Repeat the functional tests (`cargo test --workspace`) after an update. omp's own update check is switched off in runs.
+4. omp is pinned by hash per run: updating omp changes the sha256 and the next preview shows it; a version other than 19.8.6 is flagged "not tested". Repeat the functional tests (`cargo test --workspace`) after an update. omp's own update check is switched off in runs.
 5. Hot-plugged devices appear for runs started afterwards. Serial ports need your user in `dialout` (and cameras in `video`); AgentBoard does not change groups: `sudo usermod -aG dialout $USER`, then log in again.
 
 ## Orchestrator: first use

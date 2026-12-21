@@ -189,6 +189,9 @@ impl Board {
         let mut binary: Option<BinaryIdentity> = None;
         let mut agent: Option<AgentPlan> = None;
         let mut model_shown: Option<String> = None;
+        if let Err(e) = omp::verified_models_yml(&self.cfg) {
+            blockers.push(e.to_string());
+        }
         match omp::identity(&self.cfg) {
             Err(e) => blockers.push(e.to_string()),
             Ok((id, missing)) => {
@@ -650,6 +653,7 @@ impl Board {
         let bin = PathBuf::from(&agent.binary.as_ref().ok_or_else(|| envfail!("omp start without a binary identity"))?.path);
         let agent_dir = run_dir.join("omp-agent");
         write_atomic(&agent_dir.join("config.yml"), omp::render_config_yml().as_bytes())?;
+        omp::install_models_yml(&self.cfg, &agent_dir)?;
         let listing = omp::list_global_settings(&self.cfg, &bin, &agent_dir).map_err(|e| envfail!("{e}"))?;
         if let Err(bad) = omp::verify_settings(&listing) {
             return Err(envfail!("omp does not apply a required restriction, so it was NOT started: {}", bad.join("; ")));

@@ -674,7 +674,7 @@ fn write_standin_omp(path: &std::path::Path) {
         m.insert(k.to_string(), serde_json::json!({"value": v}));
     }
     let body = format!(
-        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\nexit 1\n",
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\ntoken) echo 'standin-token-0123456789abcdef'; exit 0;;\nesac\nexit 1\n",
         serde_json::Value::Object(m)
     );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -705,7 +705,7 @@ fn the_start_dialog_shows_omp_and_the_program_and_has_no_agent_selector() {
     assert_eq!((h, explicit), (Harness::Omp, None));
     assert!(g.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("harness_choice", "pi")))).is_none(), "no agent selector any more");
     let binary = binary.expect("the omp preview names the exact program");
-    assert_eq!(binary.version, "omp/19.4.11");
+    assert_eq!(binary.version, "omp/19.8.6");
     assert_eq!(binary.sha256.len(), 64);
     let Some(Dialog::StartRun { preview: Ok(pv), .. }) = &g.app.dialog else { unreachable!() };
     assert!(pv.blockers.is_empty(), "{:?}", pv.blockers);

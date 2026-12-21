@@ -109,7 +109,7 @@ fn the_orchestrator_is_caged_attaches_once_serves_the_bridge_and_resumes_with_fr
 
     // what the owner reads before opening (the dialog): the program, model, login and what it may touch
     let pv = s.board().advisory_preview(agentboard_core::model::AdvisoryKind::Orchestrator, &project, None, None, None).unwrap();
-    assert_eq!(pv.binary.as_ref().unwrap().version, "omp/19.4.11");
+    assert_eq!(pv.binary.as_ref().unwrap().version, "omp/19.8.6");
     assert_eq!(pv.model.as_deref(), Some("stand/model"));
     assert_eq!(pv.plan.agent.as_ref().and_then(|a| a.credential_provider.as_deref()), Some("standin"));
     assert!(pv.access.starts_with("read-only:") && pv.access.contains(&work.display().to_string()), "the registered folder is named as read-only: {}", pv.access);
@@ -275,7 +275,7 @@ fn several_start_requests_become_one_combined_preview_one_command_and_one_run_ea
     for (n, title) in [(1, "T1 sensor"), (2, "T2 filter"), (3, "T3 model")] {
         assert!(prompt.contains(&format!("Run {n}: {title}")), "run {n} must be listed with its own facts:\n{prompt}");
     }
-    assert!(prompt.matches("omp omp/19.4.11").count() == 3 && prompt.matches("model stand/model").count() == 3, "{prompt}");
+    assert!(prompt.matches("omp omp/19.8.6").count() == 3 && prompt.matches("model stand/model").count() == 3, "{prompt}");
     assert!(prompt.contains("Overlap: ") && prompt.contains("work DIRECTLY in the same folder"), "tasks that share a folder show the overlap warning in the combined preview:\n{prompt}");
     let runs = s.runs();
     assert_eq!(runs.len(), 3, "{runs:?}");

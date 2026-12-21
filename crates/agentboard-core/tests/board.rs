@@ -413,7 +413,7 @@ fn write_standin_omp(path: &std::path::Path) {
         m.insert(k.to_string(), json!({"value": v}));
     }
     let body = format!(
-        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.4.11'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\nesac\nexit 1\n",
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'omp/19.8.6'; exit 0;;\n--help) cat <<'EOT'\n{flags}EOT\nexit 0;;\nconfig) cat <<'EOT'\n{}\nEOT\nexit 0;;\nesac\nexit 1\n",
         serde_json::Value::Object(m)
     );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

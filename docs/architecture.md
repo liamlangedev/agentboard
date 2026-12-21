@@ -76,7 +76,7 @@ Run status (technical): `starting, running, waiting_for_user, exited, failed, in
 
 The agent (omp) calls the `agentboard_report` tool (extension); the extension writes `output/reports/<ts>-<rand>.json` atomically (tmp + rename) and appends lifecycle events to `output/events.jsonl`. The host validates everything: schema, run/task ids, size caps, list limits; files opened with `O_NOFOLLOW` and their real path verified (no symlink tricks); invalid reports are stored as rejected with the reason. Nothing in a report is ever executed.
 
-## omp as a worker (verified against omp 19.4.11)
+## omp as a worker (verified against omp 19.8.6)
 
 omp is the only agent program (Pi was removed at the cutover; `--harness pi` and `[run] harness = "pi"` are refused). The harness is stored on the run (`runs.harness`, migration v4); runs from before the cutover read as `pi` and show as "pi (removed)": they stay fully readable (reports, diffs, candidates, session files, export, backup, reconcile, cage-inspect), nothing can be started from them.
 
@@ -187,7 +187,7 @@ There is no operation for deciding, superseding, starting, approving, marking do
 | rusqlite 0.34 with bundled SQLite | no system SQLite needed, WAL + `VACUUM INTO` available |
 | tmux with a dedicated socket (`-L agentboard`) | sessions survive GUI restarts; you attach from any terminal; never touches your own tmux sessions |
 | omp in its normal interactive TUI (not RPC, not print mode) | you must be able to steer the agent directly; RPC would replace the terminal. Structured state comes from our own extension instead. |
-| omp: `-e` plus `--no-extensions` (not `--trusted-extension`) | the pinned omp 19.4.11 documents `--trusted-extension` but does not list it in `--help`; explicit-only loading with `-e` is what was tested (workspace extensions, hooks, MCP servers and context files stay unloaded) |
+| omp: `-e` plus `--no-extensions` (not `--trusted-extension`) | the pinned omp 19.8.6 does not list `--trusted-extension` in `--help` (19.4.11 did not either); explicit-only loading with `-e` is what was tested (workspace extensions, hooks, MCP servers and context files stay unloaded) |
 | `PI_CODING_AGENT_DIR` = per-run dir (omp reads this name too) | omp loads none of your installed extensions or settings; only the pinned `config.yml` exists there |
 | bubblewrap | available, unprivileged user namespaces work on this machine (Ubuntu ships an AppArmor profile for bwrap); no daemon |
 | git through argv with `core.hooksPath=/dev/null` and `core.fsmonitor=false` on host calls | the agent controls worktree contents; host-side git must not execute anything from them |
