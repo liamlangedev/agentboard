@@ -180,6 +180,8 @@ pub(crate) fn fts_query(query: &str, any: bool) -> Option<String> {
 
 struct Search<'a> {
     project: &'a str,
+    tasks: Option<&'a [String]>,
+    context_only: bool,
     query: &'a str,
     kind: Option<&'a str>,
     status: Option<&'a str>,
@@ -197,21 +199,25 @@ impl Search<'_> {
         if let Some(status) = self.status {
             check_choice("status", status, STATUSES)?;
         }
-        let filter = "n.project_id=?1 AND (?2 IS NULL OR n.kind=?2) AND (?3 IS NULL OR n.status=?3)";
+        // Restrict before ranking and pagination, including an explicitly empty selection.
+        let tasks = self.tasks.map(serde_json::to_string).transpose()?;
+        let filter = "n.project_id=?1 AND (?2 IS NULL OR n.kind=?2) AND (?3 IS NULL OR n.status=?3)
+                      AND (?6 IS NULL OR n.task_id IN (SELECT value FROM json_each(?6)))";
         let page = "LIMIT ?4 OFFSET ?5";
+        let eligibility = if self.context_only { "AND n.status NOT IN ('proposed','superseded')" } else { "" };
         let result = if self.query.trim().is_empty() {
             let mut st = c.prepare_cached(&format!(
-                "SELECT {columns} FROM knowledge_nodes n WHERE {filter} ORDER BY n.seq DESC {page}"
+                "SELECT {columns} FROM knowledge_nodes n WHERE {filter} {eligibility} ORDER BY n.seq DESC {page}"
             ))?;
-            let rows = st.query_map(params![self.project, self.kind, self.status, self.limit, self.offset], map)?;
+            let rows = st.query_map(params![self.project, self.kind, self.status, self.limit, self.offset, tasks], map)?;
             rows.collect::<Result<_, _>>()?
         } else {
             let Some(expr) = fts_query(self.query, false) else { return Ok(Vec::new()) };
             let mut st = c.prepare_cached(&format!(
                 "SELECT {columns} FROM knowledge_fts JOIN knowledge_nodes n ON n.seq=knowledge_fts.rowid
-                 WHERE knowledge_fts MATCH ?6 AND {filter} ORDER BY bm25(knowledge_fts,5,1,2), n.seq DESC {page}"
+                 WHERE knowledge_fts MATCH ?7 AND {filter} {eligibility} ORDER BY bm25(knowledge_fts,5,1,2), n.seq DESC {page}"
             ))?;
-            let rows = st.query_map(params![self.project, self.kind, self.status, self.limit, self.offset, expr], map)?;
+            let rows = st.query_map(params![self.project, self.kind, self.status, self.limit, self.offset, tasks, expr], map)?;
             rows.collect::<Result<_, _>>()?
         };
         Ok(result)
@@ -288,12 +294,19 @@ impl Board {
             return Err(invalid!("knowledge search limit must be between 1 and 200"));
         }
         let offset = i64::try_from(offset).map_err(|_| invalid!("knowledge search offset is too large"))?;
-        Search { project, query, kind, status, limit: limit as i64, offset }.select(&self.conn, "n.*", row_node)
+        Search { project, tasks: None, context_only: false, query, kind, status, limit: limit as i64, offset }.select(&self.conn, "n.*", row_node)
+    }
+
+    /// Search only knowledge directly attributed to the selected tasks. No graph expansion.
+    pub fn task_knowledge(&self, project: &str, tasks: &[String], query: &str, offset: usize, context_only: bool) -> AbResult<Vec<KnowledgeNode>> {
+        let offset = i64::try_from(offset).map_err(|_| invalid!("knowledge search offset is too large"))?;
+        Search { project, tasks: Some(tasks), context_only, query, kind: None, status: None, limit: 13, offset }
+            .select(&self.conn, "n.*", row_node)
     }
 
     /// Compact collection and graph labels without loading every body or source.
     pub fn knowledge_index(&self, project: &str, query: &str) -> AbResult<Vec<KnowledgeSummary>> {
-        Search { project, query, kind: None, status: None, limit: -1, offset: 0 }.select(
+        Search { project, tasks: None, context_only: false, query, kind: None, status: None, limit: -1, offset: 0 }.select(
             &self.conn, "n.id, n.kind, n.title, n.status, n.task_id, n.stale", |r| {
                 Ok(KnowledgeSummary {
                     id: r.get("id")?, kind: r.get("kind")?, title: r.get("title")?,

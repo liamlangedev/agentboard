@@ -154,9 +154,9 @@ struct Overview {
     full: bool,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum TaskView {
+pub enum TaskView {
     #[default]
     Brief,
     Description,
@@ -485,8 +485,30 @@ fn task_brief(b: &Board, t: &Task) -> AbResult<Value> {
             "inputs": clip(&t.inputs, 160), "acceptance_criteria": clip(&t.acceptance_criteria, 360),
             "interface_contract": clip(&t.interface_contract, 240)},
         "latest_report": progress, "recent_knowledge": recent,
-        "more": "Use view=description or inputs for exact text; full for all fields, decisions, runs, reports and notes. Never replace a field from a preview."
+        "more": "Use view=description or inputs for exact text; full for all card fields. Never replace a field from a preview."
     }))
+}
+
+impl TaskView {
+    /// A snapshot of the card itself. CLI and advisory full views add their own run details.
+    pub fn card(self, b: &Board, t: &Task) -> AbResult<Value> {
+        match self {
+            Self::Brief => task_brief(b, t),
+            Self::Description => Ok(json!({"id": t.id, "version": t.version, "description": t.description})),
+            Self::Inputs => Ok(json!({"id": t.id, "version": t.version, "inputs": t.inputs})),
+            Self::Full => Ok(json!({"task": t})),
+        }
+    }
+}
+
+/// Shared, bounded knowledge results for clients that cannot request arbitrary bridge operations.
+pub fn knowledge_previews(rows: &mut [KnowledgeNode], offset: usize) -> Value {
+    preview_page(rows, offset, PAGE_SIZE)
+}
+
+pub fn knowledge_detail(mut node: KnowledgeNode, offset: usize) -> Value {
+    let next = node_window(&mut node, offset);
+    json!({"node": node, "next_offset": next})
 }
 
 fn run_op(b: &Board, project: &str, op: &str, args: &str) -> AbResult<Value> {
@@ -500,11 +522,8 @@ fn run_op(b: &Board, project: &str, op: &str, args: &str) -> AbResult<Value> {
         "task_show" => {
             let a: TaskShow = parse(args)?;
             let t = own_task(b, project, &a.task_id)?;
-            match a.view {
-                TaskView::Brief => return task_brief(b, &t),
-                TaskView::Description => return Ok(json!({"id": t.id, "version": t.version, "description": t.description})),
-                TaskView::Inputs => return Ok(json!({"id": t.id, "version": t.version, "inputs": t.inputs})),
-                TaskView::Full => {}
+            if !matches!(a.view, TaskView::Full) {
+                return a.view.card(b, &t);
             }
             let runs: Vec<Value> = b.list_runs_for_task(&t.id)?.iter().map(|r| {
                 let mut v = run_view(r);

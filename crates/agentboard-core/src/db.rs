@@ -512,6 +512,17 @@ const MIGRATIONS: &[&str] = &[
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
+/// External readers must not create, migrate or reconcile the owner's board.
+pub fn open_read_only(path: &Path) -> AbResult<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    conn.busy_timeout(Duration::from_secs(10))?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(AbError::Environment(format!("expected board schema {SCHEMA_VERSION}, found {version}; open it with a matching AgentBoard first")));
+    }
+    Ok(conn)
+}
+
 pub fn open(path: &Path) -> AbResult<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

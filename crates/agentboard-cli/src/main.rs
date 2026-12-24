@@ -5,6 +5,7 @@
 //! 7 database error · 8 I/O error.
 
 mod knowledge;
+mod mcp;
 mod render;
 
 use agentboard_core::board::{MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
@@ -33,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Serve one project over MCP stdio, read-only unless --allow-proposals is set.
+    Mcp(mcp::Options),
     /// Projects: list, show, create, update, register repos/folders.
     #[command(subcommand)]
     Project(ProjectCmd),
@@ -373,8 +376,12 @@ enum TaskCmd {
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
-    /// Full detail of ONE task (reports summarized, no terminal logs).
-    Show { id: String },
+    /// Read one card. Full preserves the original output, including report and run details.
+    Show {
+        id: String,
+        #[arg(long, default_value = "full", value_parser = ["brief", "description", "inputs", "full"])]
+        view: String,
+    },
     Update {
         id: String,
         #[arg(long)]
@@ -749,6 +756,9 @@ fn real_main(cli: Cli) -> AbResult<()> {
         }
         _ => if is_tty() { "user".into() } else { "script".into() },
     };
+    if let Cmd::Mcp(options) = cli.cmd {
+        return mcp::run(options);
+    }
     let board = Board::open_default()?;
     let ctx = Ctx { board, json: cli.json, actor: Actor { kind, via: "cli".into() } };
     match cli.cmd {
@@ -885,7 +895,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
             emit(&ctx, serde_json::to_value(&ev)?, || render::events(&ev));
             Ok(())
         }
-        Cmd::Runner { .. } | Cmd::AdvisoryRunner { .. } => unreachable!(),
+        Cmd::Runner { .. } | Cmd::AdvisoryRunner { .. } | Cmd::Mcp(_) => unreachable!(),
     }
 }
 
@@ -1028,7 +1038,18 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
                 b.mark_looked(&project)?;
             }
         }
-        TaskCmd::Show { id } => {
+        TaskCmd::Show { id, view } if view != "full" => {
+            let t = b.get_task(&id)?;
+            let selected: agentboard_core::bridge::TaskView = serde_json::from_value(json!(view))?;
+            let card = selected.card(b, &t)?;
+            if ctx.json || view == "brief" {
+                println!("{}", serde_json::to_string_pretty(&card)?);
+            } else {
+                let text = if view == "description" { &t.description } else { &t.inputs };
+                println!("{}", agentboard_core::util::sanitize_display(text));
+            }
+        }
+        TaskCmd::Show { id, .. } => {
             let _ = b.reconcile();
             let t = b.get_task(&id)?;
             let runs = b.list_runs_for_task(&id)?;

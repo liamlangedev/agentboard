@@ -935,6 +935,11 @@ pub(crate) struct AuditArgs {
     since: Option<String>,
 }
 
+/// Read-only, paginated research overview for external agents.
+pub fn audit_page(b: &Board, project: &str, offset: usize, since: Option<String>) -> AbResult<serde_json::Value> {
+    bridge_page(b, project, AuditArgs { offset, since })
+}
+
 /// One bounded page for the orchestrator bridge: issues are paginated, the ranked suggestions, open
 /// decisions, uncertain items and changes come with the first page only.
 pub(crate) fn bridge_page(b: &Board, project: &str, a: AuditArgs) -> AbResult<serde_json::Value> {
@@ -952,7 +957,7 @@ pub(crate) fn bridge_page(b: &Board, project: &str, a: AuditArgs) -> AbResult<se
         "issues_total": audit.issues_total, "duplicate_search_limited": audit.duplicate_search_limited,
         "proposals": audit.proposals, "issues": page, "next_offset": next,
         "experiment_progress": audit.experiment_progress,
-        "note": "Suggestions only; nothing was changed. Propose corrections with board_knowledge_propose; the owner decides.",
+        "note": "Suggestions only; nothing was changed. The owner reviews proposed corrections.",
     });
     if a.offset == 0 {
         let short = |v: &[NodeRef]| -> Vec<NodeRef> {

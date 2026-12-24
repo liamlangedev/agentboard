@@ -2,6 +2,25 @@
 
 Every command accepts `--json` (machine-readable output on stdout, errors as JSON on stderr) and `--actor <name>`.
 
+## External agents over MCP
+
+From the directory where you use Claude Code, register the local binary for this directory only. Get IDs with `agentboard --actor agent project list` and `agentboard --actor agent overview <project>`. Replace the sample IDs first.
+
+```sh
+p=p-abcdefghij
+t=t-abcdefghij
+claude mcp add --transport stdio --scope local agentboard -- agentboard mcp --project "$p" --task "$t"
+claude mcp get agentboard
+```
+
+Use `/mcp` in Claude Code to check the connection. Other MCP clients can start `agentboard` with the same arguments after `--`. Use an absolute binary path if the client's PATH differs. The server speaks newline-delimited JSON-RPC on stdin/stdout, not HTTP. There is no daemon, provider login or agent run. Start over with `claude mcp remove --scope local agentboard` to change the grant.
+
+- `--project <p>` is mandatory. Repeat `--task <t>` to share several cards. Omit it only for **project-wide** access. Unknown or foreign task IDs prevent startup. `list_projects` returns just the configured project. With task restrictions, overview, search and context stay inside the selection. Project-wide audits, ranking and graph edges are unavailable there. This is record filtering, not redaction: shared text may itself mention other work.
+- Default: existing board, read-only. Add `--allow-proposals` to permit `propose_knowledge` (always proposed; a shared task ID is required in card mode) and, only in project mode, `create_task` (backlog only). No owner actions. `--actor` does not grant MCP permissions. Writes are attributed to `orchestrator@mcp`.
+- **The scope limits MCP tools only.** An external client with ordinary access to your shell or files is not confined by this server. Restrict its other permissions separately. Data returned to a client may reach its model provider. Register only the records you intend to share.
+
+See [AGENTS.md](../AGENTS.md) for a suggested tool sequence. MCP `get_task` defaults to `brief`; `full` returns the stored card, not the CLI's additional run and report history.
+
 ## Actors
 
 | actor | how | may |
@@ -15,7 +34,7 @@ Only `user` decides (also recording a decision with `--outcome`), supersedes dec
 
 **Limit:** the actor is a label the caller supplies and all actors run as the same Unix user. A process of yours that runs `agentboard --actor user ...` can do what you can. The checks keep the orchestrator, workers and scripts honest; they are not a boundary against a hostile process running as you (see `security.md`).
 
-What agents created or changed is shown as `[new]` in `task list`, `task show` and `decision list` until you open it (`task show` also names the actor: "new from <actor>", "created by ..."): `task show` as `user` clears the task's marker after printing it (`seen [<project>]` clears everything of a project). Only the owner clears markers; an agent reading the list changes nothing.
+What agents created or changed is shown as `[new]` in `task list`, `task show` and `decision list` until you open it (`task show` also names the actor: "new from <actor>", "created by ..."): `task show` (default or `--view full`) as `user` clears the task's marker after printing it (`seen [<project>]` clears everything of a project). Only the owner clears markers; an agent reading the list changes nothing.
 
 ## Exit codes
 
@@ -54,7 +73,7 @@ decision add <p> <title> [--body --task --outcome] | list <p> [--open]
          link <d> <k> | unlink <d>
 task create <p> <title> [--type --description --goal --inputs --constraints --acceptance
                          --evidence --contract --repo --workdir --depends-on ... --ready]
-     list <p> [--status --limit --offset] | show <t> | history <t>
+     list <p> [--status --limit --offset] | show <t> [--view brief|description|inputs|full] | history <t>
      update <t> [fields... --version] | move <t> <status> [--reason --force --version]
      dep add|remove <t> <depends-on>
 overview <p> [--page --page-size]          # compact; what the orchestrator reads

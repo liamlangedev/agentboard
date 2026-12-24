@@ -583,6 +583,7 @@ SQLite uses WAL and immediate write transactions. Revision checks guard knowledg
 - **[Getting started](docs/getting-started.md)** · Installation, doctor and one complete task lifecycle.
 - **[Architecture](docs/architecture.md)** · Components, data and status models, knowledge, context selection and design decisions.
 - **[CLI reference](docs/cli.md)** · Every command including `knowledge`, JSON output, exit codes and actors.
+- **[External agents](docs/cli.md#external-agents-over-mcp)** · Share selected cards with Claude Code or another MCP client. See [AGENTS.md](AGENTS.md) for the read and proposal workflow.
 - **[Security](docs/security.md)** · Cage design, visibility, knowledge access, threat model and limits.
 - **[Operations](docs/operations.md)** · Data locations, configuration, backup, migrations, crash recovery and tmux.
 - **[Acceptance](docs/acceptance.md)** · Test results, measurements and known gaps.

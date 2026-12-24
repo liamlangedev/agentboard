@@ -4,6 +4,7 @@ All notable user-visible changes are documented here.
 
 ## Unreleased
 
+- Share one project or selected cards with an external MCP client over stdio. Access starts read-only; opt in to proposals. `task show --view` supports `brief`, `description`, `inputs` and `full` (default).
 - The orchestrator can check progress and recent knowledge links before reading a full card, and open the description or inputs separately. Large board overviews start compact.
 - Orchestrator replies favor short text in split terminals. Automatic charts and Mermaid rendering are off in that chat only.
 - Tested with omp **19.8.6** (up from 19.4.11); the functional real-omp tests pass against the installed binary.
