@@ -149,8 +149,27 @@ struct NoArgs {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TaskId {
+struct Overview {
+    #[serde(default)]
+    full: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskView {
+    #[default]
+    Brief,
+    Description,
+    Inputs,
+    Full,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskShow {
     task_id: String,
+    #[serde(default)]
+    view: TaskView,
 }
 
 #[derive(Deserialize)]
@@ -435,16 +454,58 @@ fn knowledge_review(b: &Board, project: &str, offset: usize) -> AbResult<Value> 
     }))
 }
 
+// Read the live card, never a second summary that can drift from it. Keep excerpts
+// separate from writable fields so they cannot be mistaken for replacement text.
+fn task_brief(b: &Board, t: &Task) -> AbResult<Value> {
+    use crate::util::clip;
+    use rusqlite::OptionalExtension;
+
+    let latest = b.conn.query_row(
+        "SELECT * FROM reports WHERE task_id=? AND valid=1 ORDER BY received_at DESC, rowid DESC LIMIT 1",
+        [&t.id], crate::board::row_report,
+    ).optional()?;
+    let progress = latest.and_then(|r| r.body.map(|body| json!({
+        "id": r.id, "source": r.source, "received_at": r.received_at,
+        "summary_preview": clip(&body.summary, 320),
+        "first_open_item": body.open_items.first().map(|s| clip(s, 200)),
+    })));
+    let mut links = b.conn.prepare(
+        "SELECT id, title, status, stale FROM knowledge_nodes WHERE project_id=? AND task_id=?
+         ORDER BY updated_at DESC, seq DESC LIMIT 3",
+    )?;
+    let recent = links.query_map([&t.project_id, &t.id], |r| Ok(json!({
+        "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+        "status": r.get::<_, String>(2)?, "stale": r.get::<_, bool>(3)?,
+    })))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({
+        "view": "brief", "task": {"id": t.id, "version": t.version, "title": t.title,
+            "status": t.status, "type": t.task_type, "dependencies": t.dependencies,
+            "updated_at": t.updated_at, "blocked_reason_preview": clip(&t.blocked_reason, 200)},
+        "preview": {"goal": clip(&t.goal, 320), "description": clip(&t.description, 480),
+            "inputs": clip(&t.inputs, 160), "acceptance_criteria": clip(&t.acceptance_criteria, 360),
+            "interface_contract": clip(&t.interface_contract, 240)},
+        "latest_report": progress, "recent_knowledge": recent,
+        "more": "Use view=description or inputs for exact text; full for all fields, decisions, runs, reports and notes. Never replace a field from a preview."
+    }))
+}
+
 fn run_op(b: &Board, project: &str, op: &str, args: &str) -> AbResult<Value> {
     let who = actor();
     match op {
         "overview" => {
-            let _: NoArgs = parse(args)?;
-            Ok(json!({"text": b.render_project_state(project)?}))
+            let a: Overview = parse(args)?;
+            let text = if a.full { b.render_project_state(project)? } else { b.opening_state(project, None)?.0 };
+            Ok(json!({"text": text}))
         }
         "task_show" => {
-            let a: TaskId = parse(args)?;
+            let a: TaskShow = parse(args)?;
             let t = own_task(b, project, &a.task_id)?;
+            match a.view {
+                TaskView::Brief => return task_brief(b, &t),
+                TaskView::Description => return Ok(json!({"id": t.id, "version": t.version, "description": t.description})),
+                TaskView::Inputs => return Ok(json!({"id": t.id, "version": t.version, "inputs": t.inputs})),
+                TaskView::Full => {}
+            }
             let runs: Vec<Value> = b.list_runs_for_task(&t.id)?.iter().map(|r| {
                 let mut v = run_view(r);
                 v["messages"] = serde_json::to_value(b.list_run_messages(&r.id).unwrap_or_default()).unwrap_or(Value::Null);

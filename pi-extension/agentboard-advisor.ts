@@ -195,8 +195,13 @@ export default function (pi: ExtensionAPI) {
   const ON = () => z.number().int().optional();
 
   if (role === "orchestrator") {
-    op("overview", "The current state of this project as text: project, repositories and folders, decisions, start requests, all tasks with their texts, runs, messages and the latest report of each task. Call it before you rely on older information.", {}, false, (r) => r.text);
-    op("task_show", "One task of this project in full: all fields, its runs with messages, ALL its reports, evidence issues, integration state, decisions, notes (for example Challenge answers).", { task_id: S() }, false);
+    op("overview", "Current board. Large projects return a partial index; full=true includes every task, decision, run, message and latest report. Prefer task_show for one card.", { full: z.boolean().optional() }, false, (r) => r.text);
+    op(
+      "task_show",
+      "Defaults to a brief: status, excerpts, latest report preview and recent knowledge links. Use description or inputs for one complete field, full for all fields, decisions, runs, reports, evidence and notes. Before replacing text, read the exact field and pass its version.",
+      { task_id: S(), view: z.enum(["brief", "description", "inputs", "full"]).optional() },
+      false,
+    );
     op("report_show", "One report of this project in full.", { report_id: S() }, false);
     op("run_show", "One worker run: status, activity, branch, messages sent to it with their delivery state, its reports.", { run_id: S() }, false);
     op("run_diff", "The complete diff of a worker run against its base commit and the list of changed files.", { run_id: S() }, false);

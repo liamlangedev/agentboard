@@ -338,7 +338,9 @@ Talk to the orchestrator to plan work. The core prepares each worker’s workspa
 
 ### What the orchestrator receives
 
-A new session gets a project overview. A resumed session gets changes since the previous opening. With more than 128 events in scope or over 48,000 bytes of board text, AgentBoard sends a compact index. A compact first opening includes up to 30 unfinished tasks. Both compact formats include up to 32 recent events. The orchestrator can retrieve details through `board_overview`, `board_task_show` and `board_history`.
+A new session gets a project overview. A resumed session gets changes since the previous opening. With more than 128 events in scope or over 48,000 bytes of board text, AgentBoard sends a compact index. A compact first opening includes up to 30 unfinished tasks. Both compact formats include up to 32 recent events. `board_overview` uses the same limits; `full=true` requests the full board.
+
+`board_task_show` starts with live excerpts, the latest valid report preview and up to three recent knowledge links with their review status. Use `view=description` or `view=inputs` to read one complete field, or `view=full` for the whole card and its history of runs, reports and notes. These views do not change the stored card or worker brief.
 
 The **48,000-byte orchestrator knowledge budget** is separate from the board text limit. Both new and resumed openings include a fresh knowledge selection.
 

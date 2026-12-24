@@ -117,8 +117,13 @@ fn the_advisor_extension_loads_in_the_real_omp_inside_the_cage_and_registers_the
     assert!(!tools.iter().any(|t| ["decide", "start", "approve", "done", "force", "register"].iter().any(|bad| t.contains(bad))), "{tools:?}");
     assert_eq!(ev.data["role"], "orchestrator");
     assert_eq!(ev.data["task_tool"], true, "omp's own sub-agent tool stays enabled");
-    // the real omp can talk to the host's bridge through the socket from inside this cage
     let adv = b.get_advisory(&id).unwrap();
+    let settings = omp::list_global_settings(&b.cfg, &bin, &Path::new(&adv.dir).join("omp-agent")).unwrap();
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(settings["tui.renderMermaid"]["value"], false);
+    assert_eq!(settings["tui.renderSvg"]["value"], false);
+    assert_eq!(settings["tui.autoGraph"]["value"], "off");
+    // the real omp can talk to the host's bridge through the socket from inside this cage
     let plan: CagePlan = serde_json::from_value(adv.permissions.clone()).unwrap();
     let args = b.advisory_cage_args(&adv, &plan);
     let py = "import json,socket; s=socket.socket(socket.AF_UNIX); s.connect('/agentboard/bridge/b.sock'); s.sendall(b'{\"op\":\"overview\",\"args\":{}}\\n'); buf=b''\nwhile not buf.endswith(b'\\n'): buf+=s.recv(65536)\nprint(json.loads(buf)['result']['text'][:80])";

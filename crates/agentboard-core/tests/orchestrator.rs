@@ -133,7 +133,7 @@ fn the_bridge_does_what_the_orchestrator_may_do_as_its_own_actor() {
     for want in ["Read the sensor", "Which IMU?", "silent speech glasses", "OPEN"] {
         assert!(text.contains(want), "overview lacks {want}:\n{text}");
     }
-    let shown = f.ok("task_show", json!({"task_id": a_id}));
+    let shown = f.ok("task_show", json!({"task_id": a_id, "view": "full"}));
     assert_eq!(shown["task"]["title"], "Read the sensor");
     assert_eq!(shown["decisions"][0]["title"], "Which IMU?");
     assert!(!f.ok("history", json!({"limit": 50})).as_array().unwrap().is_empty());
@@ -142,6 +142,40 @@ fn the_bridge_does_what_the_orchestrator_may_do_as_its_own_actor() {
     let ev = f.b.list_events(Some(&f.project), None, None, 200, 0).unwrap();
     assert!(ev.iter().filter(|e| e.kind == "task.created").all(|e| e.actor == "orchestrator@bridge"));
     assert!(ev.iter().any(|e| e.kind == "decision.opened" && e.actor == "orchestrator@bridge"));
+}
+
+#[test]
+fn long_research_cards_keep_progress_visible_and_exact_fields_retrievable() {
+    let f = Fx::new();
+    let description = format!("Open question: {}END_DESCRIPTION", "測".repeat(17_500));
+    let inputs = format!("Sources: {}END_INPUTS", "ä".repeat(12_400));
+    let t = f.ok("task_create", json!({"title":"Atlas", "goal":"Compare options", "description":description, "inputs":inputs}));
+    let id = t["id"].as_str().unwrap();
+    let link = f.ok("knowledge_propose", json!({"task_id":id,"kind":"finding","title":"Candidate","body":"unreviewed details"}));
+    let report = serde_json::from_value(json!({"report_type":"progress", "summary":"Baseline measured", "open_items":["Check drift"]})).unwrap();
+    f.b.submit_user_report(&user(), id, &report).unwrap();
+    let overview = f.ok("overview", json!({}));
+    assert!(overview["text"].as_str().unwrap().contains("Atlas"));
+    assert!(!overview["text"].as_str().unwrap().contains("END_DESCRIPTION"));
+    assert!(f.ok("overview", json!({"full":true}))["text"].as_str().unwrap().contains("END_INPUTS"));
+    let brief = f.ok("task_show", json!({"task_id":id}));
+    assert_eq!(brief["preview"]["goal"], "Compare options");
+    assert_eq!(brief["latest_report"]["first_open_item"], "Check drift");
+    assert_eq!(brief["recent_knowledge"][0]["id"], link["id"]);
+    assert_eq!(brief["recent_knowledge"][0]["status"], "proposed");
+    assert!(!brief.to_string().contains("unreviewed details"));
+    assert!(brief.to_string().len() < 5_000);
+    let desc = f.ok("task_show", json!({"task_id":id, "view":"description"}));
+    assert_eq!(desc["description"], description);
+    assert!(desc.get("inputs").is_none());
+    let dossier = f.ok("task_show", json!({"task_id":id, "view":"inputs"}));
+    assert_eq!(dossier["inputs"], inputs);
+    assert!(dossier.get("description").is_none());
+    f.ok("task_update", json!({"task_id":id, "version":dossier["version"], "inputs":"New sources"}));
+    let fresh = f.ok("task_show", json!({"task_id":id}));
+    assert_eq!(fresh["preview"]["inputs"], "New sources");
+    assert_eq!(f.ok("task_show", json!({"task_id":id, "view":"full"}))["task"]["description"], description);
+    f.refused("task_show", json!({"task_id":id, "view":"anything"}));
 }
 
 #[test]

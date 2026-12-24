@@ -143,7 +143,7 @@ pub fn render_config_yml() -> String {
         let (g, leaf) = k.split_once('.').expect("settings are two-level keys");
         groups.entry(g).or_default().push((leaf, v));
     }
-    let mut s = String::from("# Written by AgentBoard for this run; omp may rewrite it. Every key is verified at start.\n");
+    let mut s = String::from("# Written by AgentBoard for this run; omp may rewrite it. Required settings are verified at start.\n");
     for (g, leaves) in groups {
         s.push_str(&format!("{g}:\n"));
         for (leaf, v) in leaves {

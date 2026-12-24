@@ -4,6 +4,8 @@ All notable user-visible changes are documented here.
 
 ## Unreleased
 
+- The orchestrator can check progress and recent knowledge links before reading a full card, and open the description or inputs separately. Large board overviews start compact.
+- Orchestrator replies favor short text in split terminals. Automatic charts and Mermaid rendering are off in that chat only.
 - Tested with omp **19.8.6** (up from 19.4.11); the functional real-omp tests pass against the installed binary.
 - Custom omp providers: `[omp] models_yml` copies a provider config into each run's omp agent directory; the login still arrives only as the token in the variable named by `credential_env`.
 - Explore evidence chains and contradictions in **Knowledge → Network**. Search, filter, pan and zoom, then open an entry without losing your map.

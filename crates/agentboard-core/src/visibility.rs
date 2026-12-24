@@ -340,7 +340,7 @@ impl Board {
         if !any {
             s.push_str("none\n\n");
         }
-        s.push_str("The full current state is available through the board_overview tool.\n");
+        s.push_str("The full current state is available through board_overview(full=true).\n");
         Ok((s, newest))
     }
 }

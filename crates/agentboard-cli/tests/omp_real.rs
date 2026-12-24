@@ -127,6 +127,7 @@ fn the_real_omp_starts_in_the_cage_loads_the_extension_and_sees_only_the_handed_
     // omp's own state of this run lives in the run dir; the pinned settings were applied
     let cfg_yml = std::fs::read_to_string(s.run_dir(&run).join("omp-agent/config.yml")).unwrap();
     assert!(cfg_yml.contains("predictions: false") && cfg_yml.contains("enableProjectConfig: false"), "{cfg_yml}");
+    assert!(!cfg_yml.contains("renderMermaid: false"), "split-terminal preferences must not affect workers");
 
     // nothing of the planted repository code ran (project extension, hook, MCP server) or was read as context
     std::thread::sleep(std::time::Duration::from_secs(2));
