@@ -476,7 +476,7 @@ fn a_report_hands_in_blocks_and_a_later_one_refines_them() {
     better["evidence"] = "datasheet".into();
     assert!(send("3.json", json!([better])).0);
     let blocks = f.b.list_blocks(&f.p).unwrap();
-    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks.iter().map(|b| b.part.as_str()).collect::<Vec<_>>(), ["Signal", "Form"], "in the order of the report, also within one millisecond");
     assert_eq!((blocks[0].data.stage.as_str(), blocks[0].created_by.as_str()), ("researched", "worker@r-aaaaaaaaaa"));
     // a later report that names only the block takes nothing away
     assert!(send("3b.json", json!([{"direction":"Wristband","part":"Signal","title":"imu","effort":"5 EUR"}])).0);

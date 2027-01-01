@@ -161,7 +161,7 @@ impl Board {
     /// Current entries, by section, newest first.
     pub fn compass_entries(&self, project: &str) -> AbResult<Vec<CompassEntry>> {
         self.get_project(project)?;
-        let mut st = self.conn.prepare("SELECT * FROM compass_entries WHERE project_id=? AND retired_at IS NULL ORDER BY updated_at DESC, id")?;
+        let mut st = self.conn.prepare("SELECT * FROM compass_entries WHERE project_id=? AND retired_at IS NULL ORDER BY updated_at DESC, rowid DESC")?;
         let mut v = st.query_map([project], row_entry)?.collect::<Result<Vec<_>, _>>()?;
         v.sort_by_key(|e| e.section);
         Ok(v)

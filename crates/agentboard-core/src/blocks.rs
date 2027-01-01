@@ -187,10 +187,11 @@ impl Board {
     pub fn list_blocks(&self, project: &str) -> AbResult<Vec<Block>> {
         self.get_project(project)?;
         let mut st = self.conn.prepare(
+            // rowid is the order they were added in; several blocks of one report share a timestamp
             "SELECT b.* FROM blocks b WHERE project_id=?1 ORDER BY
-             (SELECT min(created_at) FROM blocks d WHERE d.project_id=?1 AND d.direction=b.direction), direction,
-             (SELECT min(created_at) FROM blocks p WHERE p.project_id=?1 AND p.direction=b.direction AND p.part=b.part), part,
-             choice='out', created_at, id")?;
+             (SELECT min(rowid) FROM blocks d WHERE d.project_id=?1 AND d.direction=b.direction),
+             (SELECT min(rowid) FROM blocks p WHERE p.project_id=?1 AND p.direction=b.direction AND p.part=b.part),
+             choice='out', b.rowid")?;
         let v = st.query_map([project], row_block)?.collect::<Result<Vec<_>, _>>()?;
         Ok(v)
     }
