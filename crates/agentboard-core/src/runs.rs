@@ -190,7 +190,7 @@ impl Board {
         let mut agent: Option<AgentPlan> = None;
         let mut model_shown: Option<String> = None;
         if let Err(e) = omp::verified_models_yml(&self.cfg) {
-            blockers.push(e.to_string());
+            blockers.push(e.to_string().trim_start_matches("conflict: ").to_string());
         }
         match omp::identity(&self.cfg) {
             Err(e) => blockers.push(e.to_string()),
@@ -236,6 +236,10 @@ impl Board {
         let task = self.get_task(task_id)?;
         let mut warnings = vec![];
         let mut blockers = vec![];
+        if let Err(e) = task.require_live() {
+            blockers.push(e.to_string());
+        }
+        warnings.extend(self.dropped_dependency_warnings(&task)?);
         if !matches!(task.status, TaskStatus::Ready | TaskStatus::InProgress) {
             blockers.push(format!("task is {}; move it to ready first", task.status));
         }

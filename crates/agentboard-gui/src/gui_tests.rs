@@ -1794,3 +1794,23 @@ fn resume_is_disabled_with_a_reason_for_a_pi_era_run_and_the_task_view_has_it_as
     assert!(g.error().unwrap_or_default().contains("changed since it was shown"), "{:?}", g.error());
     assert_eq!(g.other.list_runs(None, false).unwrap().len(), 1, "a stale preview resumes nothing");
 }
+
+#[test]
+fn a_dropped_card_leaves_the_board_and_is_restored_from_the_dropped_filter() {
+    use crate::app::Dialog;
+    let mut g = Gui::new();
+    let pid = g.other.create_project(&user(), "Lamp", "", "").unwrap().id;
+    let t = g.task(&pid, "Use radar");
+    g.task(&pid, "Use camera");
+    g.app.open_project(&pid);
+    g.settle();
+    g.app.dialog = Some(Dialog::DropTask { task_id: t.id.clone(), title: t.title.clone(), reason: "too expensive".into() });
+    g.click_ok();
+    assert!(g.other.get_task(&t.id).unwrap().dropped.is_some(), "{:?}", g.error());
+    let shows = |g: &mut Gui, text: &str| g.labels().iter().any(|(s, _)| s.contains(text));
+    assert!(!shows(&mut g, "Use radar") && shows(&mut g, "Use camera"));
+    g.click_stored(egui::Id::new(("filter", BoardFilter::Dropped)));
+    assert!(shows(&mut g, "Use radar") && shows(&mut g, "too expensive") && !shows(&mut g, "Use camera"));
+    g.click_label("Restore");
+    assert!(g.other.get_task(&t.id).unwrap().dropped.is_none(), "{:?}", g.error());
+}

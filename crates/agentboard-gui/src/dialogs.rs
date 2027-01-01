@@ -134,6 +134,7 @@ impl App {
             Dialog::ResumeRun { .. } => "Resume this run",
             Dialog::Approve { .. } => "Approve completion (done)",
             Dialog::Block { .. } => "Block task",
+            Dialog::DropTask { .. } => "Drop task",
             Dialog::Override { .. } => "Explicit override",
             Dialog::NewDecision { .. } => "New decision",
             Dialog::Decide { .. } => "Record decision",
@@ -460,6 +461,12 @@ impl App {
                         ui.label("What is this task waiting for?");
                         ui.text_edit_singleline(reason);
                         outcome = buttons(ui, "Block", !reason.trim().is_empty());
+                    }
+                    Dialog::DropTask { title, reason, .. } => {
+                        ui.label(RichText::new(one_line(title)).strong());
+                        ui.label("Agents will not propose it again. It keeps its status and can be restored. Why is it not pursued?");
+                        ui.text_edit_singleline(reason);
+                        outcome = buttons(ui, "Drop", !reason.trim().is_empty());
                     }
                     Dialog::Override { to, reason, .. } => {
                         ui.colored_label(AMBER(), format!("This move to \"{}\" is not a standard transition or skips a precondition. It is allowed only as your explicit decision and is recorded with your reason.", to.label()));

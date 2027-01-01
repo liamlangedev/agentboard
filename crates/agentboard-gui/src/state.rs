@@ -25,6 +25,8 @@ pub struct ProjectData {
     pub folders: Vec<WorkFolder>,
     pub decisions: Vec<Decision>,
     pub cards: Vec<TaskCard>,
+    /// Dropped cards with their reason (`Task::dropped`), newest first.
+    pub dropped: Vec<Task>,
     pub runs: Vec<Run>,
     pub requests: Vec<StartRequest>,
     pub events: Vec<Event>,
@@ -103,6 +105,7 @@ pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<Pr
         folders: b.list_work_folders(id)?,
         decisions: b.list_decisions(id, None)?,
         cards: overview::task_cards(b, id)?,
+        dropped: b.dropped_tasks(id)?,
         runs,
         requests: b.list_start_requests(Some(id), true)?,
         events,

@@ -379,6 +379,24 @@ enum TaskCmd {
         limit: usize,
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Show the dropped cards (with their reason) instead of the live ones.
+        #[arg(long)]
+        dropped: bool,
+    },
+    /// Drop a card that will not be pursued. It leaves the lists and the agents' board text, keeps its
+    /// status and can be restored. Agents need the owner's own words as --quote.
+    Drop {
+        id: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long, default_value = "")]
+        quote: String,
+    },
+    /// Bring a dropped card back in the status it had.
+    Restore {
+        id: String,
+        #[arg(long, default_value = "")]
+        quote: String,
     },
     /// Read one card. Full preserves the original output, including report and run details.
     Show {
@@ -1030,10 +1048,18 @@ fn task(ctx: &Ctx, c: TaskCmd) -> AbResult<()> {
             })?;
             emit(ctx, serde_json::to_value(&t)?, || format!("created task {} [{}] ({}, {})\n", t.title, t.id, t.task_type, t.status));
         }
-        TaskCmd::List { project, status, limit, offset } => {
+        TaskCmd::Drop { id, reason, quote } => {
+            let t = b.drop_task(&ctx.actor, &id, &reason, &quote)?;
+            emit(ctx, serde_json::to_value(&t)?, || format!("dropped task {} [{}]; restore with `agentboard task restore {}`\n", t.title.replace('\n', " "), t.id, t.id));
+        }
+        TaskCmd::Restore { id, quote } => {
+            let t = b.restore_task(&ctx.actor, &id, &quote)?;
+            emit(ctx, serde_json::to_value(&t)?, || format!("restored task {} [{}] as {}\n", t.title.replace('\n', " "), t.id, t.status));
+        }
+        TaskCmd::List { project, status, limit, offset, dropped } => {
             let _ = b.reconcile();
             let st = opt_enum(&status, TaskStatus::parse)?;
-            let all = b.list_tasks(&project, st)?;
+            let all = if dropped { b.dropped_tasks(&project)?.into_iter().filter(|t| st.is_none_or(|s| s == t.status)).collect() } else { b.list_tasks(&project, st)? };
             // the chips are in this output; listing it is the owner looking at the board
             let was_looked = ctx.actor.is_user();
             let total = all.len();

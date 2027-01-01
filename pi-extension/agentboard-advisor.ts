@@ -289,6 +289,7 @@ export default function (pi: ExtensionAPI) {
     op("task_dep", "Add or remove a dependency: action is add or remove.", { task_id: S(), depends_on: S(), action: S() }, true);
     op("task_order", "Move a task inside its lane's queue: front, back, up or down.", { task_id: S(), to: S() }, true);
     op("task_move", "Move a task back to backlog (an idea). Ready, and every other state, is reached through the owner and runs.", { task_id: S(), to: S(), reason: OS(), version: ON() }, true);
+    op("task_drop", "Drop a card the owner does not want to pursue. Needs a reason and the owner's own words as quote; never drop on your own judgment. The owner can restore it.", { task_id: S(), reason: S(), quote: S() }, true);
     op("decision_open", "Open a decision for the owner (a question with context, optionally about one task). You cannot decide it.", { title: S(), body: OS(), task_id: OS() }, true);
     op("run_request", "Ask for a worker run on a READY task. It waits for the owner, who sees one combined preview for several requests and starts them with one click. Options: base (branch or commit), model, harness (omp or pi).", { task_id: S(), note: OS(), base: OS(), model: OS(), harness: OS() }, true);
     op("run_request_cancel", "Withdraw a start request you made that is still waiting.", { request_id: S() }, true);

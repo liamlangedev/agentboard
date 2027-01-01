@@ -126,7 +126,7 @@ impl Server<'_> {
         let filter = if ids.is_empty() { None } else { Some(serde_json::to_string(ids)?) };
         let mut st = self.board.conn.prepare(
             "SELECT id, title, status, substr(goal,1,240), version FROM tasks
-             WHERE project_id=?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))
+             WHERE project_id=?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2))) AND id NOT IN (SELECT task_id FROM dropped_tasks)
              ORDER BY position, created_at, id LIMIT 21 OFFSET ?3",
         )?;
         let mut cards = st.query_map((&self.opts.project, filter, offset as i64), |r| Ok(json!({

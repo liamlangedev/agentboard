@@ -83,6 +83,8 @@ pub enum Dialog {
     /// works while the board still produces exactly these lines (the review stamp is checked too).
     Approve { task_id: String, note: String, ack: bool, issues: Vec<String>, integration: Option<String>, final_id: Option<String>, shown: Vec<String>, stamp: agentboard_core::binding::ReviewStamp },
     Block { task_id: String, reason: String },
+    /// Dropping a card: it leaves the board, keeps its status and can be restored from the "dropped" filter.
+    DropTask { task_id: String, title: String, reason: String },
     Override { task_id: String, to: TaskStatus, reason: String },
     NewDecision { project: String, task: Option<String>, title: String, body: String },
     Decide { id: String, title: String, outcome: String },
@@ -120,6 +122,7 @@ pub enum BoardFilter {
     Missing,
     Blocked,
     Changes,
+    Dropped,
 }
 
 pub struct App {
@@ -194,6 +197,7 @@ pub enum Action {
     OpenTask(String),
     Go(View),
     MoveTask { id: String, to: TaskStatus },
+    RestoreTask(String),
     ReorderTask { id: String, mv: QueueMove },
     OpenTerminal(String),
     /// Open the orchestrator of a project: attach to the live session or show what starting it means.
@@ -638,6 +642,13 @@ impl App {
                     self.refresh();
                 }
             }
+            Action::RestoreTask(id) => {
+                let r = self.board.restore_task(&self.actor(), &id, "");
+                if let Some(t) = self.result(r) {
+                    self.ok(format!("Restored as {}", t.status.label()));
+                    self.refresh();
+                }
+            }
             Action::ReorderTask { id, mv } => {
                 let r = self.board.reorder_task(&self.actor(), &id, mv);
                 if self.result(r).is_some() {
@@ -1052,6 +1063,14 @@ impl App {
             Dialog::Block { task_id, reason } => {
                 let r = self.board.move_task(&actor, &task_id, TaskStatus::Blocked, &MoveOpts { reason: Some(reason), ..Default::default() });
                 if self.result(r).is_some() {
+                    self.refresh();
+                    return true;
+                }
+            }
+            Dialog::DropTask { task_id, reason, .. } => {
+                let r = self.board.drop_task(&actor, &task_id, &reason, "");
+                if self.result(r).is_some() {
+                    self.ok("Dropped. Restore it from the \"dropped\" filter.");
                     self.refresh();
                     return true;
                 }

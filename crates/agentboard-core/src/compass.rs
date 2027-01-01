@@ -294,6 +294,7 @@ impl Board {
         });
         let mut omitted = 0;
         for section in Section::ALL {
+            if section == Section::Next { self.dropped_lines(project, &mut s, MAX_BRIEF - 700)?; }
             let rows: Vec<_> = entries.iter().filter(|e| e.section == section).collect();
             if rows.is_empty() { continue; }
             let head = match section {

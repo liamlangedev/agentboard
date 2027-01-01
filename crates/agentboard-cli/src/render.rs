@@ -85,7 +85,8 @@ pub fn decisions(d: &[Decision]) -> String {
 pub fn tasks(v: &[Task], total: usize, offset: usize) -> String {
     let mut s = String::new();
     for t in v {
-        s.push_str(&format!("{}  {:<12} {:<8} {}{}{}\n", t.id, t.status.as_str(), t.task_type.as_str(), clip(&one_line(&t.title), 70), if t.status == TaskStatus::Blocked { format!("  [blocked: {}]", clip(&one_line(&t.blocked_reason), 50)) } else { String::new() }, chip(t.unseen_from())));
+        let dropped = t.dropped.as_ref().map(|d| format!("  [dropped {}: {}]", d.dropped_at.get(..10).unwrap_or(""), clip(&one_line(&d.reason), 60))).unwrap_or_default();
+        s.push_str(&format!("{}  {:<12} {:<8} {}{}{}{}\n", t.id, t.status.as_str(), t.task_type.as_str(), clip(&one_line(&t.title), 70), if t.status == TaskStatus::Blocked { format!("  [blocked: {}]", clip(&one_line(&t.blocked_reason), 50)) } else { String::new() }, dropped, chip(t.unseen_from())));
     }
     s.push_str(&format!("({} of {} shown, offset {})\n", v.len(), total, offset));
     s
@@ -101,6 +102,9 @@ pub fn task_detail(t: &Task, rs: ReportState, runs: &[Run], reports: &[Report], 
     s.push_str(&format!("type: {}   status: {}   (last status change {}, version {})\n", t.task_type, t.status, ago(&t.status_changed_at), t.version));
     if t.status == TaskStatus::Blocked {
         s.push_str(&format!("blocked: {}\n", one_line(&t.blocked_reason)));
+    }
+    if let Some(d) = &t.dropped {
+        s.push_str(&format!("DROPPED by {} ({}): {}  (restore: `agentboard task restore {}`)\n", d.dropped_by, ago(&d.dropped_at), one_line(&d.reason), t.id));
     }
     if !t.dependencies.is_empty() {
         s.push_str(&format!("depends on: {}\n", t.dependencies.join(", ")));

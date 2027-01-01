@@ -169,7 +169,7 @@ impl Board {
             None => self.list_projects()?.into_iter().map(|p| p.id).collect(),
         };
         for p in projects {
-            out.tasks.extend(self.list_tasks(&p, None)?.into_iter().filter(|t| t.unseen_from().is_some()));
+            out.tasks.extend(self.list_all_tasks(&p)?.into_iter().filter(|t| t.unseen_from().is_some()));
             out.decisions.extend(self.list_decisions(&p, None)?.into_iter().filter(|d| d.unseen_from().is_some()));
         }
         Ok(out)

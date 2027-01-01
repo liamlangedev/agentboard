@@ -162,6 +162,7 @@ fn row_task(r: &Row) -> rusqlite::Result<Task> {
         agent_touched_by: r.get("agent_touched_by")?,
         agent_touched_at: r.get("agent_touched_at")?,
         seen_by_owner_at: r.get("seen_by_owner_at")?,
+        dropped: None,
     })
 }
 
@@ -829,6 +830,7 @@ impl Board {
             .optional()?
             .ok_or_else(|| AbError::NotFound(format!("task {id}")))?;
         t.dependencies = self.deps_of(id)?;
+        t.dropped = self.dropped_info(id)?;
         Ok(t)
     }
 
@@ -838,9 +840,10 @@ impl Board {
         Ok(v)
     }
 
+    /// Live tasks only; dropped ones are listed by `dropped_tasks`.
     pub fn list_tasks(&self, project_id: &str, status: Option<TaskStatus>) -> AbResult<Vec<Task>> {
         let mut st = self.conn.prepare(
-            "SELECT * FROM tasks WHERE project_id=?1 AND (?2 IS NULL OR status=?2) ORDER BY position, created_at",
+            "SELECT * FROM tasks WHERE project_id=?1 AND (?2 IS NULL OR status=?2) AND id NOT IN (SELECT task_id FROM dropped_tasks) ORDER BY position, created_at",
         )?;
         let mut v = st
             .query_map(params![project_id, status.map(|s| s.as_str())], row_task)?
@@ -971,12 +974,12 @@ impl Board {
         self.get_task(task)
     }
 
-    /// Dependencies that are not done yet.
+    /// Dependencies that are not done yet. A dropped dependency never blocks; see `dropped_dependencies`.
     pub fn open_dependencies(&self, task: &Task) -> AbResult<Vec<Task>> {
         let mut out = vec![];
         for d in &task.dependencies {
             let dt = self.get_task(d)?;
-            if dt.status != TaskStatus::Done {
+            if dt.status != TaskStatus::Done && dt.dropped.is_none() {
                 out.push(dt);
             }
         }
@@ -1028,6 +1031,7 @@ impl Board {
     /// `approve_done`.
     pub fn move_task(&self, actor: &Actor, id: &str, to: TaskStatus, opts: &MoveOpts) -> AbResult<MoveOutcome> {
         let t = self.get_task(id)?;
+        t.require_live()?;
         let from = t.status;
         if let Some(v) = opts.expected_version {
             if v != t.version {
@@ -1083,6 +1087,7 @@ impl Board {
         if to == TaskStatus::Blocked && reason.trim().is_empty() {
             return Err(invalid!("blocking a task needs a reason (what is it waiting for?)"));
         }
+        warnings.extend(self.dropped_dependency_warnings(&t)?);
         if to == TaskStatus::InProgress {
             let open = self.open_dependencies(&t)?;
             if !open.is_empty() {
@@ -1309,6 +1314,7 @@ impl Board {
 
     pub fn create_start_request(&self, actor: &Actor, task_id: &str, options: serde_json::Value, note: &str) -> AbResult<StartRequest> {
         let t = self.get_task(task_id)?;
+        t.require_live()?;
         let id = new_id(IdKind::Request);
         with_tx(&self.conn, |c| {
             let pending: i64 = c.query_row("SELECT COUNT(*) FROM start_requests WHERE task_id=? AND status='pending'", [task_id], |r| r.get(0))?;
@@ -1335,7 +1341,7 @@ impl Board {
     pub fn list_start_requests(&self, project_id: Option<&str>, pending_only: bool) -> AbResult<Vec<StartRequest>> {
         let mut st = self.conn.prepare(
             "SELECT s.* FROM start_requests s JOIN tasks t ON t.id=s.task_id
-             WHERE (?1 IS NULL OR t.project_id=?1) AND (?2=0 OR s.status='pending') ORDER BY s.requested_at",
+             WHERE (?1 IS NULL OR t.project_id=?1) AND (?2=0 OR s.status='pending') AND s.task_id NOT IN (SELECT task_id FROM dropped_tasks) ORDER BY s.requested_at",
         )?;
         let v = st
             .query_map(params![project_id, pending_only as i64], row_request)?

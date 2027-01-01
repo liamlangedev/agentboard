@@ -43,10 +43,11 @@ impl Board {
             for (name, value) in [("goal", p.goal), ("description", p.description), ("architecture", p.architecture)] {
                 field(&mut s, name, &crate::util::clip(&value, 1500));
             }
-            let mut st = self.conn.prepare("SELECT id, status, title FROM tasks WHERE project_id=? AND status!='done' ORDER BY status IN ('review','blocked','in_progress') DESC, updated_at DESC,id LIMIT 30")?;
+            let mut st = self.conn.prepare("SELECT id, status, title FROM tasks WHERE project_id=? AND status!='done' AND id NOT IN (SELECT task_id FROM dropped_tasks) ORDER BY status IN ('review','blocked','in_progress') DESC, updated_at DESC,id LIMIT 30")?;
             for row in st.query_map([project], |r| Ok(format!("{} [{}] {}", r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?)))? {
                 field(&mut s, "task", &crate::util::clip(&row?, 130));
             }
+            self.dropped_lines(project, &mut s, 40_000)?;
         }
         let mut events = self.conn.prepare("SELECT id,kind,COALESCE(task_id,''),substr(message,1,120) FROM events WHERE project_id=? AND id>? AND id<=? ORDER BY id DESC LIMIT 32")?;
         for row in events.query_map(rusqlite::params![project,after,newest], |r| Ok(format!("#{} {} {} {}", r.get::<_,i64>(0)?, r.get::<_,String>(1)?, r.get::<_,String>(2)?, r.get::<_,String>(3)?)))? {
@@ -118,6 +119,8 @@ impl Board {
             self.render_task_block(t, &mut s)?;
         }
 
+        self.dropped_lines(project_id, &mut s, usize::MAX)?;
+        s.push('\n');
         let challenges = self.list_advisory(Some(project_id), Some(AdvisoryKind::Challenge))?;
         if !challenges.is_empty() {
             s.push_str("## Challenges\n");
@@ -137,7 +140,7 @@ impl Board {
             field(s, "type", t.task_type.as_str());
             field(s, "version", &t.version.to_string());
             if !t.dependencies.is_empty() {
-                let deps: Vec<String> = t.dependencies.iter().map(|d| match self.get_task(d) { Ok(x) => format!("{d} ({})", x.status), Err(_) => d.clone() }).collect();
+                let deps: Vec<String> = t.dependencies.iter().map(|d| match self.get_task(d) { Ok(x) if x.dropped.is_some() => format!("{d} (dropped, does not block)"), Ok(x) => format!("{d} ({})", x.status), Err(_) => d.clone() }).collect();
                 field(s, "depends on", &deps.join(", "));
             }
             field(s, "repository", t.repository_id.as_deref().unwrap_or(""));

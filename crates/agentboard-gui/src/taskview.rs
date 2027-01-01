@@ -173,6 +173,10 @@ impl App {
                     self.dialog = Some(Dialog::NewChallenge { task_id: t.id.clone(), report_id: None, claim: String::new() });
                     ui.close_menu();
                 }
+                if ui.button(it(I_BAN, "Drop...")).on_hover_text("Not pursued: leaves the board, agents stop proposing it. Can be restored").clicked() {
+                    self.dialog = Some(Dialog::DropTask { task_id: t.id.clone(), title: t.title.clone(), reason: String::new() });
+                    ui.close_menu();
+                }
                 if ui.button(it(I_GAVEL, "Open a decision")).clicked() {
                     self.dialog = Some(Dialog::NewDecision { project: t.project_id.clone(), task: Some(t.id.clone()), title: String::new(), body: String::new() });
                     ui.close_menu();

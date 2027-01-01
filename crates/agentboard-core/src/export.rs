@@ -31,7 +31,7 @@ fn list_artifacts(dir: &Path) -> Vec<Value> {
 
 pub fn export_json(board: &Board, project_id: &str) -> AbResult<Value> {
     let project = board.get_project(project_id)?;
-    let tasks = board.list_tasks(project_id, None)?;
+    let tasks = board.list_all_tasks(project_id)?;
     let mut task_vals = vec![];
     for t in &tasks {
         let runs = board.list_runs_for_task(&t.id)?;
@@ -122,9 +122,12 @@ pub fn export_markdown(board: &Board, project_id: &str) -> AbResult<String> {
         }
     }
     s.push_str("\n## Tasks\n\n");
-    for t in board.list_tasks(project_id, None)? {
+    for t in board.list_all_tasks(project_id)? {
         s.push_str(&format!("### {} `{}`\n\n", t.title, t.id));
         s.push_str(&format!("- type: {} · status: **{}** (since {}){}\n", t.task_type, t.status, t.status_changed_at, if t.blocked_reason.is_empty() { String::new() } else { format!(" · blocked: {}", t.blocked_reason) }));
+        if let Some(d) = &t.dropped {
+            s.push_str(&format!("- **DROPPED** by {} at {}: {}\n", d.dropped_by, d.dropped_at, d.reason.trim()));
+        }
         if !t.dependencies.is_empty() {
             s.push_str(&format!("- depends on: {}\n", t.dependencies.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(", ")));
         }

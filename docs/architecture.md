@@ -133,7 +133,7 @@ The Research tab tracks visits independently of the board. It reads a project’
 | read | `overview`, `task_show`, `report_show`, `run_show`, `run_diff`, `artifact_list`, `artifact_read`, `roots`, `history` |
 | read knowledge | `knowledge_search`, `knowledge_get`, `knowledge_history`, `knowledge_review`, `knowledge_audit`, `knowledge_context` |
 | propose knowledge | `knowledge_propose`, `knowledge_propose_batch` (host-selected orchestrator session only) |
-| edit | `project_update`, `task_create` (always `backlog`), `task_update` (no status), `task_dep`, `task_order`, `task_move` (only back to `backlog`, never forced), `decision_open` (never decided) |
+| edit | `project_update`, `task_create` (always `backlog`), `task_update` (no status), `task_dep`, `task_order`, `task_move` (only back to `backlog`, never forced), `task_drop` (needs the owner's own words as `quote`), `decision_open` (never decided) |
 | ask the owner | `run_request`, `run_request_cancel` (only its own), `challenge_request` |
 | workers | `run_message` |
 | host | `create_project_folder` (a NEW folder below `[paths] projects_dir`, `git init`, empty first commit, registered; existing paths are refused) |
@@ -199,3 +199,7 @@ There is no operation for deciding, superseding, starting, approving, marking do
 - The run status list was not extended; a separate `start_requests` table models "start requested, waiting for approval".
 - The merge itself is manual (git); the board shows diff, merge dry-run and integration state. No merge button in v1.
 - Hardware passthrough exists since the omp step (`cage.devices`); runs started before it carry no device list and show none.
+
+## Dropped tasks
+
+A dropped task is a row in the side table `dropped_tasks(task_id, reason, quote, dropped_by, dropped_at)`, like `archived_projects`: the `tasks.status` constraint stays untouched, the card keeps its status and `restore_task` only deletes the row. `Board::list_tasks` leaves dropped tasks out; `dropped_tasks(project)` lists them (newest first) and `list_all_tasks` returns both (the export uses it). `get_task` fills `Task.dropped`. Moves, starts, start requests and reviews of a dropped task are refused with the restore command (`Task::require_live`); a dropped dependency never blocks, it only adds a warning. Agents learn from it through the list "Dropped (do not propose again)" in the orchestrator's board text and the compass brief. Events: `task.dropped`, `task.restored`. Raw SQL over `tasks` must add `AND id NOT IN (SELECT task_id FROM dropped_tasks)` when it means live cards.
