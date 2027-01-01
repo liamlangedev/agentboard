@@ -55,6 +55,7 @@ impl CommandPalette {
         let selected = task_id.and_then(|id| app.pd.as_ref()?.cards.iter().find(|c| c.task.id == id));
         if let Some(pd) = &app.pd {
             let pid = &pd.project.id;
+            self.add("Compass", ProjectTab(crate::compass::TAB));
             self.add("Board", Layout { list: false });
             self.add("List", Layout { list: true });
             self.add("Knowledge", ProjectTab(crate::knowledge::TAB));
@@ -204,7 +205,10 @@ impl App {
         let mut palette = self.palette.take().unwrap();
         if cancel { return; }
         match palette.choices.swap_remove(modal.inner.unwrap()).command {
-            Command::Run(action) => self.acts.push(action),
+            Command::Run(action) => {
+                if matches!(action, Action::OpenProject(_)) { self.proj_tab = crate::compass::TAB; }
+                self.acts.push(action);
+            }
             Command::Network(project) => {
                 self.knowledge.open_graph(&project);
                 self.proj_tab = crate::knowledge::TAB;

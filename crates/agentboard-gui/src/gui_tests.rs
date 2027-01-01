@@ -1794,3 +1794,63 @@ fn resume_is_disabled_with_a_reason_for_a_pi_era_run_and_the_task_view_has_it_as
     assert!(g.error().unwrap_or_default().contains("changed since it was shown"), "{:?}", g.error());
     assert_eq!(g.other.list_runs(None, false).unwrap().len(), 1, "a stale preview resumes nothing");
 }
+
+#[test]
+fn compass_opens_first_and_adds_and_moves_points_as_the_owner() {
+    use agentboard_core::compass::{EntryDraft, Section};
+    let mut g = Gui::new();
+    g.width = 640.0; // half of a screen
+    let p = g.other.create_project(&user(), "Lamp", "", "A lamp that follows the hand").unwrap();
+    for i in 0..100 {
+        g.other.compass_add(&user(), &p.id, Section::Idea, &EntryDraft { text: format!("Idea number {i}"), ..Default::default() }).unwrap();
+    }
+    g.other.compass_add(&user(), &p.id, Section::Next, &EntryDraft { text: "Order the LED strip".into(), ..Default::default() }).unwrap();
+    g.app.acts.push(Action::Go(View::Projects));
+    g.settle();
+    g.click_label("Lamp");
+    assert_eq!(g.app.proj_tab, crate::compass::TAB, "a project opens on its compass");
+    let shows = |g: &mut Gui, t: &str| g.labels().iter().any(|(s, _)| s == t);
+    assert!(shows(&mut g, "A lamp that follows the hand") && shows(&mut g, "Order the LED strip"));
+
+    // typing in the input line and pressing Enter adds the point under the picked section (default: Ideas)
+    let input = egui::Id::new("compass_input");
+    g.ctx.memory_mut(|m| m.request_focus(input));
+    g.frame(vec![egui::Event::Text("Use a ToF sensor".into())]);
+    g.key(egui::Key::Enter);
+    let added = g.other.compass_entries(&p.id).unwrap().into_iter().find(|e| e.text == "Use a ToF sensor").expect("Enter adds the point");
+    assert_eq!((added.section, added.created_by.as_str()), (Section::Idea, "user@gui"));
+    assert!(added.confirmed_at.is_some(), "the owner needs no quote");
+
+    // moving to Rejected through the menu asks for an optional reason and writes it
+    g.app.apply(Action::Compass(crate::compass::CompassAct::Move { id: added.id.clone(), to: Section::Rejected, reason: "too fragile".into() }));
+    let moved = g.other.compass_get(&added.id).unwrap();
+    assert_eq!((moved.section, moved.reason.as_str()), (Section::Rejected, "too fragile"));
+    assert!(g.error().is_none(), "{:?}", g.error());
+    g.settle();
+    assert!(shows(&mut g, "why: too fragile"));
+}
+
+#[test]
+fn compass_menu_moves_to_rejected_and_flags_show_up() {
+    use agentboard_core::compass::{EntryDraft, Section};
+    let mut g = Gui::new();
+    let p = g.other.create_project(&user(), "Lamp", "", "").unwrap();
+    g.other.compass_add(&user(), &p.id, Section::Rejected, &EntryDraft { text: "Use radar".into(), ..Default::default() }).unwrap();
+    let idea = g.other.compass_add(&user(), &p.id, Section::Idea, &EntryDraft { text: "use radar".into(), ..Default::default() }).unwrap();
+    g.app.proj_tab = crate::compass::TAB;
+    g.app.open_project(&p.id);
+    g.settle();
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s.contains("also rejected")), "the check shows above the lists: {labels:?}");
+    assert!(labels.iter().any(|(s, _)| s.starts_with("No goal yet")));
+    // the menu of the idea: open it, choose Rejected, confirm the reason line
+    let menus: Vec<_> = g.labels().into_iter().filter(|(s, _)| s == "\u{22ef}").collect();
+    let (_, at) = menus.last().expect("each point has a menu").clone();
+    g.click_at(|_| at);
+    // "Move to" lists the other sections; section headers carry the same words, the popup is drawn last
+    g.click_at(|g| g.labels().into_iter().rfind(|(s, _)| s == "Rejected").expect("menu item").1);
+    assert_eq!(g.other.compass_get(&idea.id).unwrap().section, Section::Idea, "Rejected asks for a reason first");
+    g.click_label("Reject");
+    assert_eq!(g.other.compass_get(&idea.id).unwrap().section, Section::Rejected);
+    assert!(g.error().is_none(), "{:?}", g.error());
+}

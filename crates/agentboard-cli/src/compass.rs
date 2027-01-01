@@ -17,6 +17,8 @@ pub(super) enum CompassCmd {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+    /// Cheap staleness check, no model: dates that passed, points rejected and alive, missing files, old decisions.
+    Check { project: String },
     /// All current entries with their quotes and ages.
     Show { project: String },
     /// Add a point. Sections: fixed, rejected, next, open, idea. Agents need --quote for fixed and rejected.
@@ -94,6 +96,14 @@ pub(super) fn run(ctx: &Ctx, c: CompassCmd) -> AbResult<()> {
             };
             let text = b.compass_brief(&id)?;
             emit(ctx, json!({"project_id": id, "text": text}), || text.clone());
+        }
+        CompassCmd::Check { project } => {
+            let flags = b.compass_check(&project)?;
+            emit(ctx, json!({"project_id": project, "flags": flags}), || {
+                if flags.is_empty() { return "Nothing suspicious.\n".into(); }
+                flags.iter().map(|f| format!("- {}\n    {}{}\n", sanitize_display(&f.message), f.command, f.entry_id.as_ref().map_or(String::new(), |e| format!("   [{e}]"))))
+                    .collect()
+            });
         }
         CompassCmd::Show { project } => {
             let p = b.get_project(&project)?;

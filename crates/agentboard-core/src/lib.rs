@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod challenge;
 pub mod chat;
 pub mod compass;
+pub mod compass_check;
 pub mod cage;
 pub mod config;
 pub mod context;

@@ -473,7 +473,7 @@ impl Graph {
     }
 }
 
-fn tokens(text: &str) -> BTreeSet<String> {
+pub(crate) fn tokens(text: &str) -> BTreeSet<String> {
     const STOP: &[&str] = &[
         "the", "for", "with", "and", "are", "was", "were", "is", "be", "to", "of", "in", "on", "at", "by", "an", "or",
         "it", "its", "as", "from", "that", "this", "does", "do", "can", "we", "our", "how", "what", "which", "whether",
@@ -487,14 +487,14 @@ fn tokens(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+pub(crate) fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
     let shared = a.intersection(b).count();
     let union = a.len() + b.len() - shared;
     if union == 0 { 0.0 } else { shared as f64 / union as f64 }
 }
 
 // A changed quantity or a negation can invert the claim despite a nearly identical title.
-fn significant_difference(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+pub(crate) fn significant_difference(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
     a.symmetric_difference(b).any(|s| s.chars().any(|c| c.is_numeric())
         || matches!(s.as_str(), "no" | "not" | "never" | "without" | "nicht" | "kein" | "keine" | "ohne"))
 }
