@@ -45,6 +45,7 @@ impl App {
         }
         let (st, acts, data) = (&mut self.blocks, &mut self.acts, &pd.blocks);
         egui::ScrollArea::vertical().id_salt(("blocks", &pd.project.id)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - 10.0); // the scroll bar floats over the content
             ui.spacing_mut().item_spacing.y = 5.0;
             add_line(ui, st, acts);
             let out = data.blocks.iter().filter(|b| b.choice == "out").count();

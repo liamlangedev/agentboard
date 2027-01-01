@@ -54,6 +54,17 @@ Only `user` decides (also recording a decision with `--outcome`), supersedes dec
 
 What agents created or changed is shown as `[new]` in `task list`, `task show` and `decision list` until you open it (`task show` also names the actor: "new from <actor>", "created by ..."): `task show` (default or `--view full`) as `user` clears the task's marker after printing it (`seen [<project>]` clears everything of a project). Only the owner clears markers; an agent reading the list changes nothing.
 
+**Blocks.** For open-ended work agents collect options instead of building the first literal solution. A block is one option for one part of a direction:
+
+```bash
+agentboard block add "$p" "Wristband" "Signal" "Motion sensor" --gives "hand motion" --needs "radio link" --effort "5 EUR"
+agentboard block update <id> --stage researched --evidence "datasheet"   # idea, researched, tried, works; evidence from researched on
+agentboard block pick <id> | out <id> | reset <id>                       # the owner; an agent needs --quote
+agentboard block list "$p"                                               # also says what the picked blocks still need
+```
+
+`gives` and `needs` are comma-separated words; the same word connects two blocks. Agents may keep at most six live options per part. MCP (`list_blocks`, `record_block`), the orchestrator (`board_block_list`, `board_block_add`) and the `blocks` field of worker reports write the same blocks; none of them can pick.
+
 **Dropping cards.** `task drop <id> --reason "..." [--quote "<owner's words>"]` takes a card off the board without deleting it; `task restore <id> [--quote ..]` brings it back in the status it had; `task list <project> --dropped` shows the dropped ones with their reason. You (`user`) can always do it, any other actor needs `--quote` with your own words. It is refused while the task has an active run, and a dropped card cannot be moved, started, requested or reviewed until it is restored. Dropped cards disappear from `task list`, the overview and the needs-you list, stay in exports (marked `dropped`), and are named with their reason in the orchestrator's board text and the compass brief ("Dropped (do not propose again)", newest 15). A task that depends on a dropped card is not blocked: `task move` and the start preview warn "dependency ... was dropped".
 
 ## Exit codes

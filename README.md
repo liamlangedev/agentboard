@@ -65,6 +65,14 @@ The desktop app and CLI share a local SQLite database. Workspaces, artifacts and
 
 <br>
 
+### Keep the goal in every session
+
+The **Compass** is one page per project: the goal, what is settled, what was rejected and what comes next. Every connected agent reads it at the start and again after its context was compacted, so a rejected idea does not come back. Settling or rejecting a point needs your own words as a quote when an agent records it. A local check points out passed dates, missing files and old points without asking a model.
+
+**Blocks** are for open-ended work. Instead of one finished solution you get a direction split into parts with several options each. You take what you like, and the page shows what the set still needs.
+
+Connect a program once: `agentboard connect claude`, `agentboard connect omp` or `agentboard connect agents-md` ([details](docs/cli.md#connect-an-agent-program)).
+
 ## 🧬 Knowledge base
 
 Open **Knowledge → Network** to explore the project on a full-width map. Related entries sit close together. Select a card to trace its evidence, use **Links** for the exact relationships or double-click to open the entry. Drag to pan, scroll to zoom and use **Fit** to return to the overview. Search for a title and press Enter to cycle through matches, or filter by area, kind, status and task.
