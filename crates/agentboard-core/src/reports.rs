@@ -9,6 +9,7 @@
 //!   as rejected with a visible reason instead of being dropped silently;
 //! - nothing in a report is ever executed.
 
+use crate::blocks::{validate_drafts, BlockDraft};
 use crate::board::{log_event, Board};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
@@ -94,7 +95,7 @@ pub fn validate_body(b: &ReportBody) -> AbResult<()> {
 
 /// Parse + validate an agent report file's JSON for a given run/task.
 pub fn parse_agent_report(raw: &[u8], run: &Run) -> Result<ReportBody, String> {
-    parse_with_knowledge(raw, run).map(|(body, _)| body)
+    parse_with_knowledge(raw, run).map(|(body, ..)| body)
 }
 
 // Preserve duplicate-key errors on the wire, including inside items. Do not round-trip
@@ -108,6 +109,8 @@ struct AgentReport {
     task_id: String,
     #[serde(default, deserialize_with = "present")]
     knowledge: Option<Vec<KnowledgeItem>>,
+    #[serde(default, deserialize_with = "present")]
+    blocks: Option<Vec<BlockDraft>>,
     #[serde(flatten)]
     body: ReportBody,
 }
@@ -116,11 +119,13 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Resul
     T::deserialize(d).map(Some)
 }
 
-fn parse_with_knowledge(raw: &[u8], run: &Run) -> Result<(ReportBody, Vec<KnowledgeItem>), String> {
+type Parsed = (ReportBody, Vec<KnowledgeItem>, Vec<BlockDraft>);
+
+fn parse_with_knowledge(raw: &[u8], run: &Run) -> Result<Parsed, String> {
     if raw.len() as u64 > MAX_REPORT_BYTES {
         return Err(format!("file too large ({} bytes > {MAX_REPORT_BYTES})", raw.len()));
     }
-    let AgentReport { schema, schema_version, run_id, task_id, knowledge, mut body } =
+    let AgentReport { schema, schema_version, run_id, task_id, knowledge, blocks, mut body } =
         serde_json::from_slice(raw).map_err(|e| format!("report schema mismatch: {e}"))?;
     let version = match schema.as_str() {
         SCHEMA_V1 => 1,
@@ -143,9 +148,14 @@ fn parse_with_knowledge(raw: &[u8], run: &Run) -> Result<(ReportBody, Vec<Knowle
     if version < 2 && knowledge.is_some() {
         return Err("knowledge needs report schema v2 (agentboard.report.v2)".into());
     }
+    if version < 2 && blocks.is_some() {
+        return Err("blocks need report schema v2 (agentboard.report.v2)".into());
+    }
+    let blocks = blocks.unwrap_or_default();
+    validate_drafts(&blocks).map_err(|e| e.to_string())?;
     let items = knowledge.unwrap_or_default();
     validate_items(&items)?;
-    Ok((body, items))
+    Ok((body, items, blocks))
 }
 
 /// Open a file inside `expected_dir` without following symlinks, and verify
@@ -249,15 +259,15 @@ impl Board {
                     // Validate references against the transaction snapshot. Database failures
                     // must be retryable, not recorded as bad agent input.
                     let parsed = match parsed {
-                        Ok((body, items)) => match check_targets(c, &run.project_id, &items) {
-                            Ok(()) => Ok((body, items)),
+                        Ok((body, items, blocks)) => match check_targets(c, &run.project_id, &items) {
+                            Ok(()) => Ok((body, items, blocks)),
                             Err(e @ AbError::NotFound(_)) => Err(e.to_string()),
                             Err(e) => return Err(e),
                         },
                         Err(e) => Err(e),
                     };
                     let (valid, reason, rtype, body) = match &parsed {
-                        Ok((b, _)) => (true, None, Some(b.report_type.as_str()), Some(serde_json::to_string(b)?)),
+                        Ok((b, ..)) => (true, None, Some(b.report_type.as_str()), Some(serde_json::to_string(b)?)),
                         Err(e) => (false, Some(e), None, None),
                     };
                     let n = c.execute(
@@ -266,15 +276,16 @@ impl Board {
                     )?;
                     if n == 1 {
                         let (kind, msg) = match &parsed {
-                            Ok((b, _)) => ("report.received", format!("{}: {}", b.report_type, crate::util::clip(&b.summary, 200))),
+                            Ok((b, ..)) => ("report.received", format!("{}: {}", b.report_type, crate::util::clip(&b.summary, 200))),
                             Err(e) => ("report.rejected", format!("{name}: {e}")),
                         };
                         log_event(c, "agent", Some(&run.project_id), Some(&run.task_id), Some(&run.id), kind, &msg, json!({"report_id": id, "file": name}))?;
                         c.execute("UPDATE runs SET last_event_at=? WHERE id=?", params![now(), run.id])?;
-                        if let Ok((report, knowledge)) = &parsed {
+                        if let Ok((report, knowledge, blocks)) = &parsed {
                             // Same transaction as the unique report file: proposals only, keyed per run,
                             // so re-ingestion cannot duplicate them. The owner reviews every claim.
                             self.extract_report_in_tx(run, &id, report, knowledge)?;
+                            self.blocks_from_report_in_tx(&Actor { kind: "worker".into(), via: run.id.clone() }, &run.project_id, &run.task_id, blocks)?;
                         }
                     }
                     Ok((n == 1).then_some(valid))

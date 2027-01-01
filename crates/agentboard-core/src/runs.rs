@@ -10,6 +10,7 @@
 
 use crate::board::{log_event, require_user, row_run, Board};
 use crate::cage::{self, CagePlan, GitMounts, PlanInput};
+use crate::compass::{Reader, GOAL_SHOWN};
 use crate::config::Config;
 use crate::omp::{self, AgentPlan, BinaryIdentity};
 use crate::db::with_tx;
@@ -669,8 +670,9 @@ impl Board {
 
     fn render_brief(&self, task: &Task, run_id: &str, pv: &StartPreview) -> AbResult<String> {
         let project = self.get_project(&task.project_id)?;
-        let mut s = String::new();
-        s.push_str("# AgentBoard task brief\n\n");
+        // first, so that what the owner settled and rejected frames everything below
+        let mut s = self.compass_brief_for(&project.id, Reader::Worker)?;
+        s.push_str("\n# AgentBoard task brief\n\n");
         s.push_str(&format!("You are working on ONE task of the project \"{}\" on the user's task board. The user watches this terminal and may talk to you at any time.\n\n", project.name));
         s.push_str(&format!("- task_id: {}\n- run_id: {}\n- type: {}\n- title: {}\n", task.id, run_id, task.task_type, task.title));
         s.push_str(&format!("- workspace (writable): {}\n", pv.workdir));
@@ -689,7 +691,9 @@ impl Board {
                 s.push_str(&format!("## {t}\n{}\n\n", v.trim()));
             }
         };
-        sec("Project goal", &project.goal);
+        if project.goal.trim().chars().count() > GOAL_SHOWN {
+            sec("Project goal in full", &project.goal); // the compass above shows only its beginning
+        }
         sec("Architecture", &project.architecture);
         sec("Task description", &task.description);
         sec("Goal of this task", &task.goal);

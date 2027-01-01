@@ -1,7 +1,7 @@
 //! Block commands: options per part of a direction, and what the owner picked.
 
 use crate::{emit, Ctx};
-use agentboard_core::blocks::{Block, BlockData};
+use agentboard_core::blocks::{Block, BlockData, BlockDraft};
 use agentboard_core::util::{clip, sanitize_display};
 use agentboard_core::AbResult;
 use clap::{Args, Subcommand};
@@ -87,8 +87,10 @@ pub(super) fn run(ctx: &Ctx, c: BlockCmd) -> AbResult<()> {
             });
         }
         BlockCmd::Show { id } => done(b.get_block(&id)?),
-        BlockCmd::Add { project, direction, part, title, f } =>
-            done(b.add_block(&ctx.actor, &project, &direction, &part, apply(BlockData { title, ..Default::default() }, f))?),
+        BlockCmd::Add { project, direction, part, title, f } => {
+            let d = apply(BlockData { title, ..Default::default() }, f);
+            done(b.add_block(&ctx.actor, &project, BlockDraft { direction, part, title: d.title, what: d.what, gives: d.gives, needs: d.needs, effort: d.effort, evidence: d.evidence, location: d.location, stage: d.stage })?)
+        }
         BlockCmd::Update { id, title, f } => {
             let mut d = b.get_block(&id)?.data;
             if let Some(t) = title { d.title = t; }

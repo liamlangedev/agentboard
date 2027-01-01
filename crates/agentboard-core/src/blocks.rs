@@ -5,14 +5,14 @@
 //! is plain text in comma-separated words, so a missing connection is found without a model.
 
 use crate::board::{check_text, log_event, Board};
-use crate::compass::{require_quote, MAX_ENTRY, MAX_QUOTE};
+use crate::compass::{require_quote, Reader, MAX_ENTRY, MAX_QUOTE};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
 use crate::ids::{check_id, new_id, IdKind};
 use crate::model::Actor;
 use crate::util::{clip, now, one_line};
 use crate::{conflict, invalid};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -52,6 +52,52 @@ pub struct BlockData {
     /// Folder or branch once something was built.
     pub location: String,
     pub stage: String,
+}
+
+/// A block as an agent hands it in (MCP, orchestrator bridge, worker report). No choice field: picking is the owner's.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockDraft {
+    pub direction: String,
+    pub part: String,
+    pub title: String,
+    #[serde(default)]
+    pub what: String,
+    #[serde(default)]
+    pub gives: String,
+    #[serde(default)]
+    pub needs: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub evidence: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub stage: String,
+}
+
+impl BlockDraft {
+    fn split(self) -> AbResult<(String, String, BlockData)> {
+        let (direction, part) = (one_line(self.direction.trim()), one_line(self.part.trim()));
+        if direction.is_empty() || part.is_empty() {
+            return Err(invalid!("a block needs a direction (what the owner wants) and a part (the place it fits in)"));
+        }
+        check_text("direction", &direction, MAX_ENTRY)?;
+        check_text("part", &part, MAX_ENTRY)?;
+        let mut d = BlockData { title: self.title, what: self.what, gives: self.gives, needs: self.needs, effort: self.effort, evidence: self.evidence, location: self.location, stage: self.stage };
+        check(&mut d)?;
+        Ok((direction, part, d))
+    }
+}
+
+pub const MAX_BLOCKS_PER_REPORT: usize = 24;
+
+pub(crate) fn validate_drafts(v: &[BlockDraft]) -> AbResult<()> {
+    if v.len() > MAX_BLOCKS_PER_REPORT {
+        return Err(invalid!("blocks: more than {MAX_BLOCKS_PER_REPORT} entries"));
+    }
+    v.iter().enumerate().try_for_each(|(i, d)| d.clone().split().map(|_| ()).map_err(|e| invalid!("block {}: {e}", i + 1)))
 }
 
 /// Result of putting the picked blocks of a direction together.
@@ -100,6 +146,29 @@ fn check(d: &mut BlockData) -> AbResult<()> {
     Ok(())
 }
 
+fn same_block(c: &Connection, project: &str, direction: &str, part: &str, title: &str) -> AbResult<Option<String>> {
+    Ok(c.query_row("SELECT id FROM blocks WHERE project_id=? AND direction=? AND part=? AND title=? COLLATE NOCASE", [project, direction, part, title], |r| r.get(0)).optional()?)
+}
+
+fn insert_block(c: &Connection, actor: &Actor, project: &str, direction: &str, part: &str, d: &BlockData) -> AbResult<String> {
+    let live: usize = c.query_row("SELECT count(*) FROM blocks WHERE project_id=? AND direction=? AND part=? AND choice!='out'", [project, direction, part], |r| r.get(0))?;
+    if live >= MAX_OPTIONS && !actor.is_user() {
+        return Err(conflict!("{part} already has {live} options. Improve one of them, or open another part"));
+    }
+    let (id, ts) = (new_id(IdKind::Block), now());
+    c.execute(
+        "INSERT INTO blocks (id,project_id,direction,part,title,what,gives,needs,effort,evidence,location,stage,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![id, project, direction, part, d.title, d.what, d.gives, d.needs, d.effort, d.evidence, d.location, d.stage, actor.label(), ts, ts])?;
+    log_event(c, &actor.label(), Some(project), None, None, "block.added", &format!("{part}: {}", d.title), json!({"block_id": id, "direction": direction}))?;
+    Ok(id)
+}
+
+fn write_block(c: &Connection, actor: &Actor, project: &str, id: &str, d: &BlockData) -> AbResult<()> {
+    c.execute("UPDATE blocks SET title=?,what=?,gives=?,needs=?,effort=?,evidence=?,location=?,stage=?,updated_at=? WHERE id=?",
+        params![d.title, d.what, d.gives, d.needs, d.effort, d.evidence, d.location, d.stage, now(), id])?;
+    log_event(c, &actor.label(), Some(project), None, None, "block.updated", &d.title, json!({"block_id": id, "stage": d.stage}))
+}
+
 impl Board {
     pub fn get_block(&self, id: &str) -> AbResult<Block> {
         check_id(IdKind::Block, id)?;
@@ -119,41 +188,43 @@ impl Board {
         Ok(v)
     }
 
-    pub fn add_block(&self, actor: &Actor, project: &str, direction: &str, part: &str, mut d: BlockData) -> AbResult<Block> {
+    pub fn add_block(&self, actor: &Actor, project: &str, draft: BlockDraft) -> AbResult<Block> {
         self.get_project(project)?;
-        let (direction, part) = (one_line(direction.trim()), one_line(part.trim()));
-        if direction.is_empty() || part.is_empty() {
-            return Err(invalid!("a block needs a direction (what the owner wants) and a part (the place it fits in)"));
-        }
-        check_text("direction", &direction, MAX_ENTRY)?;
-        check_text("part", &part, MAX_ENTRY)?;
-        check(&mut d)?;
-        let (id, ts) = (new_id(IdKind::Block), now());
-        with_tx(&self.conn, |c| {
-            let (live, same): (usize, usize) = c.query_row(
-                "SELECT COALESCE(sum(choice!='out'),0), COALESCE(sum(title=?4 COLLATE NOCASE),0) FROM blocks WHERE project_id=?1 AND direction=?2 AND part=?3",
-                params![project, direction, part, d.title], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            if same > 0 {
-                return Err(conflict!("'{}' is already an option for {part}", d.title));
+        let (direction, part, d) = draft.split()?;
+        let id = with_tx(&self.conn, |c| {
+            if let Some(same) = same_block(c, project, &direction, &part, &d.title)? {
+                return Err(conflict!("'{}' is already an option for {part} ({same}); update it instead", d.title));
             }
-            if live >= MAX_OPTIONS && !actor.is_user() {
-                return Err(conflict!("{part} already has {live} options. Improve one of them, or open another part"));
-            }
-            c.execute(
-                "INSERT INTO blocks (id,project_id,direction,part,title,what,gives,needs,effort,evidence,location,stage,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                params![id, project, direction, part, d.title, d.what, d.gives, d.needs, d.effort, d.evidence, d.location, d.stage, actor.label(), ts, ts])?;
-            log_event(c, &actor.label(), Some(project), None, None, "block.added", &format!("{part}: {}", d.title), json!({"block_id": id, "direction": direction}))
+            insert_block(c, actor, project, &direction, &part, &d)
         })?;
         self.get_block(&id)
+    }
+
+    /// Blocks of a worker report, inside the transaction that stores it. A later report of the same
+    /// work refines a block instead of adding it twice. A full part is noted, it does not reject the report.
+    pub(crate) fn blocks_from_report_in_tx(&self, actor: &Actor, project: &str, task: &str, drafts: &[BlockDraft]) -> AbResult<()> {
+        for draft in drafts {
+            let (direction, part, d) = draft.clone().split()?;
+            let result = match same_block(&self.conn, project, &direction, &part, &d.title)? {
+                Some(id) => write_block(&self.conn, actor, project, &id, &d),
+                None => insert_block(&self.conn, actor, project, &direction, &part, &d).map(|_| ()),
+            };
+            match result {
+                Err(AbError::Conflict(why)) => log_event(&self.conn, &actor.label(), Some(project), Some(task), None, "block.skipped", &format!("{}: {why}", d.title), json!({}))?,
+                other => other?,
+            }
+        }
+        Ok(())
     }
 
     pub fn update_block(&self, actor: &Actor, id: &str, mut d: BlockData) -> AbResult<Block> {
         let old = self.get_block(id)?;
         check(&mut d)?;
         with_tx(&self.conn, |c| {
-            c.execute("UPDATE blocks SET title=?,what=?,gives=?,needs=?,effort=?,evidence=?,location=?,stage=?,updated_at=? WHERE id=?",
-                params![d.title, d.what, d.gives, d.needs, d.effort, d.evidence, d.location, d.stage, now(), id])?;
-            log_event(c, &actor.label(), Some(&old.project_id), None, None, "block.updated", &d.title, json!({"block_id": id, "stage": d.stage}))
+            if same_block(c, &old.project_id, &old.direction, &old.part, &d.title)?.is_some_and(|x| x != id) {
+                return Err(conflict!("another option for {} is already called '{}'", old.part, d.title));
+            }
+            write_block(c, actor, &old.project_id, id, &d)
         })?;
         self.get_block(id)
     }
@@ -197,8 +268,15 @@ impl Board {
     }
 
     /// Lines for the compass brief: the working rule for open-ended tasks and what the owner picked.
-    pub(crate) fn blocks_brief(&self, project: &str) -> AbResult<String> {
-        let mut s = String::from("\n## Open-ended work\nAn example the owner names is a direction, not an order for exactly that. When asked to just move things forward: split the direction into parts, collect 2-4 real options per part (also unexpected ones, also combinations) and record each as a block. Go wide and cheap first. Go deep only on picked blocks or a card. A built block runs on its own, says what it gives and needs, and can be swapped. Stop and report when the parts are covered; do not turn one option into a finished product.\n");
+    pub(crate) fn blocks_brief(&self, project: &str, reader: Reader) -> AbResult<String> {
+        let record = match reader {
+            Reader::Cli => format!("`agentboard --actor agent block add {project} \"<direction>\" \"<part>\" \"<option>\" --what .. --gives .. --needs ..`"),
+            Reader::Mcp { write: true } => "record_block".into(),
+            Reader::Mcp { write: false } => "a list in your answer (this connection is read-only)".into(),
+            Reader::Orchestrator => "board_block_add".into(),
+            Reader::Worker => "`blocks` in agentboard_report".into(),
+        };
+        let mut s = format!("\n## Open-ended work\nAn example the owner names is a direction, not an order for exactly that. When asked to just move things forward: split the direction into parts, collect 2-4 real options per part (also unexpected ones, also combinations) and record each as a block with {record}. Go wide and cheap first. Go deep only on picked blocks or where the card asks for it. A built block runs on its own, says what it gives and needs, and can be swapped. Stop and report when the parts are covered; do not turn one option into a finished product.\n");
         for k in self.block_kits(project)?.iter().take(4) {
             let picked = k.picked.iter().map(|b| format!("{}: {}", b.part, b.data.title)).collect::<Vec<_>>().join("; ");
             let open = if k.open_parts.is_empty() { String::new() } else { format!(" | no pick yet: {}", k.open_parts.join(", ")) };

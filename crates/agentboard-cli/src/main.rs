@@ -6,6 +6,8 @@
 
 mod blocks;
 mod compass;
+mod connect;
+mod hook;
 mod knowledge;
 mod mcp;
 mod render;
@@ -36,8 +38,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Serve one project over MCP stdio, read-only unless --allow-proposals is set.
+    /// Serve one project over MCP stdio, read-only unless --allow-proposals is set. Without --project it
+    /// is the project of the folder the server starts in.
     Mcp(mcp::Options),
+    /// Give every session of an agent program the compass brief (your command). Shows the change; --yes makes it.
+    Connect(connect::Options),
+    /// Called by agent programs, see `connect`. Prints the brief of the current folder's project or nothing.
+    #[command(subcommand)]
+    Hook(hook::HookCmd),
     /// Projects: list, show, create, update, register repos/folders.
     #[command(subcommand)]
     Project(ProjectCmd),
@@ -755,6 +763,10 @@ fn real_main(cli: Cli) -> AbResult<()> {
     if let Cmd::AdvisoryRunner { id } = &cli.cmd {
         std::process::exit(agentboard_core::advisory::run_advisory_runner(id));
     }
+    if let Cmd::Hook(c) = cli.cmd {
+        hook::run(c);
+        return Ok(());
+    }
     let kind = match cli.actor.as_deref() {
         Some(a) if !a.is_empty() => {
             if !a.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') || a.len() > 20 {
@@ -766,6 +778,9 @@ fn real_main(cli: Cli) -> AbResult<()> {
     };
     if let Cmd::Mcp(options) = cli.cmd {
         return mcp::run(options);
+    }
+    if let Cmd::Connect(options) = cli.cmd {
+        return connect::run(options, &Actor { kind, via: "cli".into() }, cli.json);
     }
     let board = Board::open_default()?;
     let ctx = Ctx { board, json: cli.json, actor: Actor { kind, via: "cli".into() } };
@@ -905,7 +920,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
             emit(&ctx, serde_json::to_value(&ev)?, || render::events(&ev));
             Ok(())
         }
-        Cmd::Runner { .. } | Cmd::AdvisoryRunner { .. } | Cmd::Mcp(_) => unreachable!(),
+        Cmd::Runner { .. } | Cmd::AdvisoryRunner { .. } | Cmd::Mcp(_) | Cmd::Connect(_) | Cmd::Hook(_) => unreachable!(),
     }
 }
 

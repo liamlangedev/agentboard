@@ -102,6 +102,9 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     b.knowledge_create(&agentboard_core::model::Actor::user("test"), &project, agentboard_core::knowledge::KnowledgeDraft {
         kind: "vision".into(), status: "accepted".into(), title: "Shared project background".into(), ..Default::default()
     }).unwrap();
+    b.compass_add(&agentboard_core::model::Actor::user("test"), &project, agentboard_core::compass::Section::Rejected, &agentboard_core::compass::EntryDraft {
+        text: "Radar".into(), reason: "too expensive".into(), ..Default::default()
+    }).unwrap();
     // omp is the default and the only agent program.
     let default_preview: Value = serde_json::from_slice(&s.detached(&["--json", "--actor", "script", "run", "preview", &task]).stdout).unwrap();
     assert_eq!(default_preview["harness"], "omp");
@@ -149,6 +152,9 @@ fn an_omp_start_is_caged_identified_and_keeps_the_login_off_the_command_line() {
     assert_eq!(runs[0]["harness"], "omp", "the run row says which agent it is");
     assert_eq!(runs[0]["caged"], true);
     assert!(s.tmux(&["ls"]).stdout.starts_with(format!("ab-{run}").as_bytes()) || String::from_utf8_lossy(&s.tmux(&["ls"]).stdout).contains(&run), "tmux session missing");
+    let brief = std::fs::read_to_string(s.run_dir(&run).join("input/brief.md")).unwrap();
+    assert!(brief.starts_with("# Compass") && brief.contains("Radar (why: too expensive)"), "{brief}");
+    assert!(!brief.contains("agentboard --actor") && !brief.contains("Mode:"), "the cage has no CLI and the card decides: {brief}");
     let out_dir = s.run_dir(&run).join("output");
     assert!(s.wait_file(&out_dir.join("diag-done"), 30), "the stand-in never ran inside the cage; status {}", s.run_status(&run));
     assert!(matches!(s.run_status(&run).as_str(), "running" | "waiting_for_user"));

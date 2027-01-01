@@ -2,24 +2,42 @@
 
 Every command accepts `--json` (machine-readable output on stdout, errors as JSON on stderr) and `--actor <name>`.
 
-## External agents over MCP
+## Connect an agent program
 
-From the directory where you use Claude Code, register the local binary for this directory only. Get IDs with `agentboard --actor agent project list` and `agentboard --actor agent overview <project>`. Replace the sample IDs first.
+An agent that is only told "look at AgentBoard" gets no guidance. `connect` gives every session of a program the **compass brief**: goal, settled, rejected and next points of the project in the current folder. Without `--yes` it only shows what it would change; `--remove` takes it out again. Only you (`user`) can run it.
 
 ```sh
-p=p-abcdefghij
-t=t-abcdefghij
-claude mcp add --transport stdio --scope local agentboard -- agentboard mcp --project "$p" --task "$t"
-claude mcp get agentboard
+agentboard connect claude --yes       # Claude Code
+agentboard connect omp --yes          # your own omp sessions
+agentboard connect agents-md --yes    # any other program: a block in ./AGENTS.md (or --path <folder>)
 ```
 
-Use `/mcp` in Claude Code to check the connection. Other MCP clients can start `agentboard` with the same arguments after `--`. Use an absolute binary path if the client's PATH differs. The server speaks newline-delimited JSON-RPC on stdin/stdout, not HTTP. There is no daemon, provider login or agent run. Start over with `claude mcp remove --scope local agentboard` to change the grant.
+| program | what changes | when the agent gets the brief |
+|---|---|---|
+| `claude` | a `SessionStart` hook in `~/.claude/settings.json` (other settings stay as they are, a dated backup is kept next to the file) and, through `claude mcp add --scope user`, the MCP server `agentboard` | new, resumed, cleared and compacted sessions |
+| `omp` | `~/.omp/agent/extensions/agentboard-brief.ts` | with every prompt, as part of the system prompt, so it survives compaction |
+| `agents-md` | a marked block with static text; it asks the agent to run `compass brief` itself | when the agent follows the instruction |
 
-- `--project <p>` is mandatory. Repeat `--task <t>` to share several cards. Omit it only for **project-wide** access. Unknown or foreign task IDs prevent startup. `list_projects` returns just the configured project. With task restrictions, overview, search and context stay inside the selection. Project-wide audits, ranking and graph edges are unavailable there. This is record filtering, not redaction: shared text may itself mention other work.
-- Default: existing board, read-only. Add `--allow-proposals` to permit `propose_knowledge` (always proposed; a shared task ID is required in card mode) and, only in project mode, `create_task` (backlog only). No owner actions. `--actor` does not grant MCP permissions. Writes are attributed to `orchestrator@mcp`.
-- **The scope limits MCP tools only.** An external client with ordinary access to your shell or files is not confined by this server. Restrict its other permissions separately. Data returned to a client may reach its model provider. Register only the records you intend to share.
+The project is found from the folder, so it needs one: `agentboard project add-folder <p> <path>` or `add-repo`. `connect` lists projects without a folder. If a folder belongs to several projects, the agent gets their IDs instead of a brief.
 
-See [AGENTS.md](../AGENTS.md) for a suggested tool sequence. MCP `get_task` defaults to `brief`; `full` returns the stored card, not the CLI's additional run and report history.
+The adapters call `agentboard hook session-start [--format claude|text]`. It reads the board read-only and never disturbs a session: without a matching project, a board or a matching database version it prints nothing and exits 0. Sessions that AgentBoard starts itself (workers, orchestrator) get the brief at the top of their first message or task brief, without `connect`.
+
+[AGENTS.md](../AGENTS.md) describes how an agent should work with the board.
+
+## External agents over MCP
+
+`agentboard mcp` speaks newline-delimited JSON-RPC on stdin/stdout. There is no daemon, provider login or agent run. `connect claude` registers it for every folder; other MCP clients can start the same command. To share one project, or only some cards, register it for one directory:
+
+```sh
+claude mcp add --transport stdio --scope local agentboard -- agentboard mcp --project p-abcdefghij --task t-abcdefghij
+```
+
+- **Project.** Without `--project` it is the project of the folder in which the server starts. With no match or several, the server still runs and each tool answers with the reason. `--project <p>` pins one project in every folder. Start a new session after you register a folder.
+- **Cards.** Repeat `--task <t>` (needs `--project`) to share only these cards and their directly linked knowledge. Unknown or foreign IDs prevent startup. Project-wide audits, ranking, graph edges and the goal are unavailable then, and `get_compass` returns only points whose `--ref` is a shared card. This is record filtering, not redaction: shared text may itself mention other work.
+- **Writing.** Read-only by default. `--allow-proposals` permits `propose_knowledge` (always proposed; needs a shared task ID in card mode) and, only without card limits, `record_compass` (`fixed` and `rejected` need your words as `quote`) and `create_task` (backlog only). No owner actions; `--actor` grants nothing here. Writes are attributed to `orchestrator@mcp`.
+- **The scope limits MCP tools only.** A client with ordinary access to your shell or files is not confined by this server. Data returned to a client may reach its model provider.
+
+MCP `get_task` defaults to `brief`; `full` returns the stored card, not the CLI's additional run and report history.
 
 ## Actors
 
@@ -58,6 +76,13 @@ project list | show <p> | create <name> [--description --goal]
         update <p> [--name --description --goal --architecture --version]
         add-repo <p> <path> [--label --base]       # read-only registration; the owner's command
         add-folder <p> <path> [--label]            # the owner's command
+compass brief [<p>] [--path <folder>] | show <p>
+        add <p> fixed|rejected|next|open|idea <text> [--reason --quote --ref]
+        move <e> <section> [--reason --quote] | confirm <e> [--quote] | remove <e> [--reason --quote]
+        mode <p> [explore|build] [--quote]
+connect claude|omp|agents-md [--path <folder>] [--remove] [--yes]
+hook session-start [--format claude|text]          # called by agent programs
+mcp [--project <p> [--task <t> ...]] [--allow-proposals]
 knowledge create <p> <kind> <title> [--body --status --source --task]
           list <p> [--kind --status --limit --offset] | search <p> <query> [same filters]
           show <p> <k> | history <p> <k> | review <p>

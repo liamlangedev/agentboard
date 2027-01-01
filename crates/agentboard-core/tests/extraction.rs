@@ -455,3 +455,34 @@ fn the_session_socket_records_the_host_session_and_workers_cannot_batch() {
     assert_ne!(latest[0].node_id, rows[0].node_id);
     assert_eq!(latest[0].advisory_id.as_deref(), Some(next));
 }
+
+#[test]
+fn a_report_hands_in_blocks_and_a_later_one_refines_them() {
+    let f = Fx::new(TaskType::Research);
+    let run = f.run("r-aaaaaaaaaa");
+    let send = |file: &str, blocks: Value| {
+        let mut r = f.report(&run, "progress", None);
+        r["blocks"] = blocks;
+        f.write(&run, file, &r);
+        f.ingest(&run);
+        f.verdict(&run, file)
+    };
+    let imu = json!({"direction":"Wristband","part":"Signal","title":"IMU","gives":"hand motion"});
+    assert!(send("1.json", json!([imu, {"direction":"Wristband","part":"Form","title":"Ring"}])).0);
+    let mut better = imu.clone();
+    better["stage"] = "researched".into();
+    let (valid, why) = send("2.json", json!([better]));
+    assert!(!valid && why.unwrap().contains("needs evidence"));
+    better["evidence"] = "datasheet".into();
+    assert!(send("3.json", json!([better])).0);
+    let blocks = f.b.list_blocks(&f.p).unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!((blocks[0].data.stage.as_str(), blocks[0].created_by.as_str()), ("researched", "worker@r-aaaaaaaaaa"));
+    // the seventh option is noted, the report itself still counts
+    assert!(send("4.json", (0..6).map(|i| json!({"direction":"Wristband","part":"Signal","title":format!("Sensor {i}")})).collect()).0);
+    assert_eq!(f.b.list_blocks(&f.p).unwrap().len(), 7);
+    assert!(f.b.list_events(Some(&f.p), None, None, 50, 0).unwrap().iter().any(|e| e.kind == "block.skipped"));
+    let mut choosing = imu;
+    choosing["choice"] = "picked".into();
+    assert!(!send("5.json", json!([choosing])).0, "only the owner picks");
+}

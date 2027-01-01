@@ -313,6 +313,19 @@ export default function (pi: ExtensionAPI) {
     });
   });
 
+  const BlockSchema = z.object({
+    direction: z.string().describe("What the owner wants, in their words, e.g. wristband"),
+    part: z.string().describe("The place this option fits in, e.g. signal, form, feedback, processing"),
+    title: z.string().describe("The option, e.g. motion sensor (IMU)"),
+    what: z.string().optional(),
+    gives: z.string().optional().describe("What it offers to other blocks, comma separated"),
+    needs: z.string().optional().describe("What it takes from other blocks, comma separated, in the same words as their gives"),
+    effort: z.string().optional().describe("Cost, parts or time"),
+    evidence: z.string().optional().describe("Source, measurement or test; required from stage researched on"),
+    location: z.string().optional().describe("Folder or branch, once something was built"),
+    stage: z.enum(["idea", "researched", "tried", "works"]).optional(),
+  }).strict().refine((b) => (b.stage ?? "idea") === "idea" || Boolean(b.evidence?.trim()), { message: "A stage beyond idea needs evidence" });
+
   const ReportSchema = z.object({
     // omp injects this string into calls before validation. It is not report content.
     i: z.string().optional(),
@@ -340,6 +353,14 @@ export default function (pi: ExtensionAPI) {
         "What this work established, as separate typed items (at most 24): findings and observations with their evidence, " +
           "hypotheses kept apart from observations, failed approaches, open questions, risks, sources. " +
           "Each becomes an unverified proposal for the owner; invalid items reject the whole report.",
+      ),
+    blocks: z
+      .array(BlockSchema)
+      .max(24)
+      .optional()
+      .describe(
+        "For open-ended work: the options you found for each part of the direction, 2-4 per part, at most 6. " +
+          "The owner picks and combines them. The same direction, part and title again updates the block.",
       ),
   }).strict();
 

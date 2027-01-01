@@ -1,9 +1,9 @@
-use agentboard_core::blocks::{BlockData, MAX_OPTIONS};
+use agentboard_core::blocks::{BlockData, BlockDraft, MAX_OPTIONS};
 use agentboard_core::model::Actor;
 use agentboard_core::{AbError, Board, Config};
 
-fn option(title: &str, gives: &str, needs: &str) -> BlockData {
-    BlockData { title: title.into(), gives: gives.into(), needs: needs.into(), ..Default::default() }
+fn option(title: &str, gives: &str, needs: &str) -> BlockDraft {
+    BlockDraft { title: title.into(), gives: gives.into(), needs: needs.into(), ..Default::default() }
 }
 
 #[test]
@@ -14,7 +14,7 @@ fn a_direction_becomes_swappable_parts_and_the_owner_combines_them() {
     let b = Board::open(cfg).unwrap();
     let (me, agent) = (Actor::user("test"), Actor { kind: "agent".into(), via: "cli".into() });
     let p = b.create_project(&me, "Gestures", "", "").unwrap().id;
-    let add = |part: &str, d: BlockData| b.add_block(&agent, &p, "Wristband", part, d);
+    let add = |part: &str, d: BlockDraft| b.add_block(&agent, &p, BlockDraft { direction: "Wristband".into(), part: part.into(), ..d });
 
     let imu = add("Signal", option("IMU", "hand motion", "")).unwrap();
     let emg = add("Signal", option("EMG", "muscle signal", "")).unwrap();

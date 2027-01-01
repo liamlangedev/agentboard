@@ -81,7 +81,8 @@ fn dispatch(server: &super::Server<'_>, phase: &mut Phase, mut message: Value) -
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "agentboard", "version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name": "agentboard", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "The owner's project board. Call get_compass before you propose or change anything, and again after your context was compacted: it says what is settled and what was rejected."
             })
         }
         _ if !matches!(phase, Phase::Ready) => {

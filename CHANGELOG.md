@@ -4,6 +4,8 @@ All notable user-visible changes are documented here.
 
 ## Unreleased
 
+- `agentboard connect claude|omp|agents-md` gives every session of an agent program the project's compass: goal, settled and rejected points, also after context compaction. Workers and orchestrators get it at the top of their brief.
+- `agentboard mcp` no longer needs `--project`: it uses the project of the folder it starts in. New tools `get_compass` and, with `--allow-proposals`, `record_compass`.
 - Share one project or selected cards with an external MCP client over stdio. Access starts read-only; opt in to proposals. `task show --view` supports `brief`, `description`, `inputs` and `full` (default).
 - The orchestrator can check progress and recent knowledge links before reading a full card, and open the description or inputs separately. Large board overviews start compact.
 - Orchestrator replies favor short text in split terminals. Automatic charts and Mermaid rendering are off in that chat only.
