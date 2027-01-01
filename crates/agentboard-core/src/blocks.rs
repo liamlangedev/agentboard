@@ -127,6 +127,13 @@ fn words(s: &str) -> BTreeSet<String> {
     s.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect()
 }
 
+impl Block {
+    /// Does it give `need`? Same comparison as the kits.
+    pub fn offers(&self, need: &str) -> bool {
+        words(&self.data.gives).contains(&need.trim().to_lowercase())
+    }
+}
+
 fn check(d: &mut BlockData) -> AbResult<()> {
     d.title = one_line(d.title.trim());
     if d.title.is_empty() {

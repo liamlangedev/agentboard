@@ -36,6 +36,7 @@ pub struct ProjectData {
     /// Token totals (and the estimate, when prices are configured) of this project's runs, from their session logs.
     pub usage: agentboard_core::usage::ProjectUsage,
     pub compass: crate::compass::CompassData,
+    pub blocks: crate::blocks::BlocksData,
 }
 
 pub struct TaskData {
@@ -100,6 +101,7 @@ pub fn load_project(b: &Board, id: &str, feed_after: Option<i64>) -> AbResult<Pr
     Ok(ProjectData {
         usage,
         compass: crate::compass::CompassData::load(b, id),
+        blocks: crate::blocks::BlocksData::load(b, id),
         project: b.get_project(id)?,
         repos: b.list_repositories(id)?,
         folders: b.list_work_folders(id)?,

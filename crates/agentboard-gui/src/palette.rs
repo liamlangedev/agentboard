@@ -56,6 +56,7 @@ impl CommandPalette {
         if let Some(pd) = &app.pd {
             let pid = &pd.project.id;
             self.add("Compass", ProjectTab(crate::compass::TAB));
+            self.add("Blocks", ProjectTab(crate::blocks::TAB));
             self.add("Board", Layout { list: false });
             self.add("List", Layout { list: true });
             self.add("Knowledge", ProjectTab(crate::knowledge::TAB));

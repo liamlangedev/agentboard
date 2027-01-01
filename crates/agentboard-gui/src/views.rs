@@ -336,9 +336,9 @@ impl App {
         // Name, id, goal, repos and architecture live in the Overview tab (name also in the top bar).
         let narrow = width_class(ui.ctx()) == Width::Narrow;
         ui.horizontal_wrapped(|ui| {
-            if narrow { ui.spacing_mut().item_spacing.x = 9.0; }
+            if narrow { ui.spacing_mut().item_spacing.x = if ui.available_width() < 440.0 { 5.0 } else { 9.0 }; }
             for (i, label) in [
-                (crate::compass::TAB, "Compass".into()),
+                (crate::compass::TAB, "Compass".into()), (crate::blocks::TAB, "Blocks".into()),
                 (0u8, if narrow { "Board".into() } else { it(I_BOARD, "Board") }),
                 (2, "List".into()), (1, if narrow { "Overview".into() } else { it(I_EYE, "Overview") }),
                 (crate::knowledge::TAB, "Knowledge".into()), (crate::research::TAB, "Research".into()),
@@ -373,6 +373,11 @@ impl App {
         ui.add_space(5.0);
         if self.proj_tab == crate::compass::TAB {
             self.view_compass(ui, &pd);
+            self.pd = Some(pd);
+            return;
+        }
+        if self.proj_tab == crate::blocks::TAB {
+            self.view_blocks(ui, &pd);
             self.pd = Some(pd);
             return;
         }

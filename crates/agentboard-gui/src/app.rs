@@ -162,9 +162,10 @@ pub struct App {
     pub board_lane: TaskStatus,
     pub board_filter: BoardFilter,
     pub agent_metrics: AgentMetrics,
-    /// Project sub-view: 0 = board/list, 1 = overview, knowledge::TAB, research::TAB or compass::TAB.
+    /// Project sub-view: 0 = board/list, 1 = overview, knowledge::TAB, research::TAB, compass::TAB or blocks::TAB.
     pub proj_tab: u8,
     pub(crate) compass: crate::compass::CompassUi,
+    pub(crate) blocks: crate::blocks::BlocksUi,
     pub(crate) knowledge: crate::knowledge::Workspace,
     pub(crate) research: crate::research::Dashboard,
     /// Page per lane in the current board filter.
@@ -232,6 +233,7 @@ pub enum Action {
     /// Keep a proposal as an idea / dismiss it: plain owner actions, one click.
     ProposalDecision { report_id: String, index: usize, keep: bool },
     Compass(crate::compass::CompassAct),
+    Block(crate::blocks::BlockAct),
 }
 
 fn kind_of(e: &AbError) -> &'static str {
@@ -327,6 +329,7 @@ impl App {
             agent_metrics: AgentMetrics::default(),
             proj_tab: 0,
             compass: Default::default(),
+            blocks: Default::default(),
             knowledge: Default::default(),
             research: Default::default(),
             lane_page: Default::default(),
@@ -626,6 +629,7 @@ impl App {
             }
             Action::OpenProject(id) => self.open_project(&id),
             Action::Compass(act) => self.apply_compass(act),
+            Action::Block(act) => self.apply_block(act),
             Action::OpenTask(id) => self.open_task(&id),
             Action::Go(v) => {
                 if v == View::Settings && self.doctor.is_none() {

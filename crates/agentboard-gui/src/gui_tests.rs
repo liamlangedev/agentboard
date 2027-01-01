@@ -1854,3 +1854,35 @@ fn compass_menu_moves_to_rejected_and_flags_show_up() {
     assert_eq!(g.other.compass_get(&idea.id).unwrap().section, Section::Rejected);
     assert!(g.error().is_none(), "{:?}", g.error());
 }
+
+#[test]
+fn blocks_are_taken_ruled_out_and_say_what_is_missing() {
+    use agentboard_core::blocks::BlockDraft;
+    let mut g = Gui::new();
+    g.width = 640.0;
+    let p = g.other.create_project(&user(), "Band", "", "Control a robot by hand").unwrap();
+    let add = |g: &Gui, part: &str, title: &str, gives: &str, needs: &str| g.other.add_block(&user(), &p.id, BlockDraft { direction: "Wristband".into(), part: part.into(), title: title.into(), gives: gives.into(), needs: needs.into(), ..Default::default() }).unwrap().id;
+    let imu = add(&g, "Signal", "Motion sensor", "hand motion", "Radio link");
+    add(&g, "Link", "ESP32", "radio link", "");
+    g.app.proj_tab = crate::blocks::TAB;
+    g.app.open_project(&p.id);
+    g.settle();
+    // the last card on the page is the sensor: parts keep the order they were added in or sort by name
+    let take = g.labels().into_iter().filter(|(s, _)| s == "Take").map(|(_, r)| r).collect::<Vec<_>>();
+    assert_eq!(take.len(), 2);
+    let title = g.labels().into_iter().find(|(s, _)| s == "Motion sensor").unwrap().1;
+    let below = *take.iter().filter(|r| r.min.y > title.min.y).min_by(|a, b| a.min.y.total_cmp(&b.min.y)).unwrap();
+    g.click_at(|_| below);
+    assert_eq!(g.other.get_block(&imu).unwrap().choice, "picked");
+    g.settle();
+    let labels = g.labels();
+    assert!(labels.iter().any(|(s, _)| s == "Your set: Motion sensor"), "{labels:?}");
+    assert!(labels.iter().any(|(s, _)| s.contains("needs radio link: available from ESP32")), "{labels:?}");
+    g.click_label("Rule out");
+    g.settle();
+    assert!(g.labels().iter().any(|(s, _)| s.contains("no block gives it yet")));
+    g.click_label("Show 1 ruled out");
+    g.click_label("Bring back");
+    assert!(g.other.list_blocks(&p.id).unwrap().iter().all(|b| b.choice != "out"));
+    assert!(g.error().is_none(), "{:?}", g.error());
+}
