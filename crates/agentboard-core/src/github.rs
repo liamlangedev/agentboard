@@ -1,8 +1,8 @@
 //! A private GitHub copy of the work is the default, not a favour the owner has to ask for.
 //!
-//! Everything here runs `gh` and `git` as argv (no shell). Automatic actions only ever push plain
-//! `ab/...` run branches (never force, never delete, hooks off) to a remote `gh` confirms is private, and
-//! never break the local action: a failure is recorded as event `github.failed` and shows once in
+//! Everything here runs `gh` and `git` as argv (no shell). Automatic actions only ever push
+//! `ab/...` run branches and the main branch of repositories AgentBoard published itself (never force, never
+//! delete, hooks off), only to a remote `gh` confirms is private, and never break the local action: a failure is recorded as event `github.failed` and shows once in
 //! "needs you" until a later push worked. No network call happens inside a database transaction.
 //! `AGENTBOARD_GITHUB=off` switches all of it off and wins over `[github]` in the configuration.
 
@@ -132,6 +132,12 @@ fn origin_url(repo: &Path) -> Option<String> {
     git_text(repo, &["remote", "get-url", "origin"]).filter(|s| !s.is_empty())
 }
 
+/// Where a push really goes: `pushurl` and `pushInsteadOf` can differ from the address that is fetched.
+/// None when there are several, because only one could be checked.
+fn push_url(repo: &Path) -> Option<String> {
+    git_text(repo, &["remote", "get-url", "--push", "--all", "origin"]).filter(|s| !s.is_empty() && s.lines().count() == 1)
+}
+
 /// The remote without credentials that may be embedded in it.
 fn show_url(url: &str) -> String {
     match (url.find("://"), url.rfind('@')) {
@@ -141,7 +147,7 @@ fn show_url(url: &str) -> String {
 }
 
 fn local_branches(repo: &Path) -> Vec<String> {
-    git_text(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).map(|s| s.lines().map(str::to_owned).collect()).unwrap_or_default()
+    git_text(repo, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]).map(|s| s.lines().map(str::to_owned).collect()).unwrap_or_default()
 }
 
 fn count(repo: &Path, args: &[&str]) -> usize {
@@ -210,14 +216,18 @@ fn git_stdin(repo: &Path, args: &[&str], input: String) -> AbResult<Vec<u8>> {
     });
     let out = child.wait_with_output().map_err(|e| envfail!("git {} failed: {e}", args[0]))?;
     let _ = w.join();
+    if !out.status.success() {
+        return Err(envfail!("git {} failed; nothing was checked", args[0]));
+    }
     Ok(out.stdout)
 }
 
 /// Cheap local check of the commits `revs` selects (for example `["main", "--not", "--remotes=origin"]`):
 /// files that are secrets by name or content, and blobs above 50 MB. Only new and changed files count.
 pub fn scan_commits(repo: &Path, revs: &[&str]) -> AbResult<Vec<Finding>> {
-    let mut args = vec!["-c", "core.quotepath=false", "log", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=AM", "--format=%x01%H"];
+    let mut args = vec!["-c", "core.quotepath=false", "log", "--raw", "-m", "--no-abbrev", "--no-renames", "--diff-filter=AM", "--format=%x01%H"];
     args.extend_from_slice(revs);
+    args.push("--"); // a file named like the branch is not an ambiguity
     let o = git_out(repo, &args)?;
     if !o.status.success() {
         return Err(envfail!("git log failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
@@ -243,7 +253,7 @@ pub fn scan_commits(repo: &Path, revs: &[&str]) -> AbResult<Vec<Finding>> {
     for l in String::from_utf8_lossy(&sizes).lines() {
         let f: Vec<&str> = l.split(' ').collect();
         if f.len() != 3 || f[1] != "blob" {
-            continue;
+            return Err(envfail!("git could not read {l}; nothing was pushed"));
         }
         let size: u64 = f[2].parse().unwrap_or(0);
         let (commit, path) = &blobs[f[0]];
@@ -296,7 +306,7 @@ fn refuse_findings(found: &[Finding]) -> AbResult<()> {
 pub enum Mode {
     /// The owner's command: all local branches that are ahead of or missing on origin.
     Explicit,
-    /// After a run or a new folder: only `ab/...` branches, and only to a remote confirmed private.
+    /// After a run: only the named branches, and only to a remote confirmed private.
     Auto,
 }
 
@@ -346,19 +356,21 @@ fn push_one(repo: &Path, b: &str, upstream: bool) -> AbResult<()> {
 }
 
 /// Push local branches that are ahead of or missing on origin: plain pushes, never forced, never deleting.
-pub fn push_branches(gh: &Github, repo_path: &Path, mode: Mode, only: Option<&str>) -> AbResult<PushOutcome> {
+pub fn push_branches(gh: &Github, repo_path: &Path, mode: Mode, only: &[&str]) -> AbResult<PushOutcome> {
     gh.require_on()?;
     if mode == Mode::Auto && !gh.auto_push {
         return Err(conflict!("automatic pushing is off ([github] auto_push = false)"));
     }
-    let url = origin_url(repo_path).ok_or_else(|| conflict!("this repository has no origin; publish it first with `agentboard github publish <repo-id>`"))?;
-    if mode == Mode::Auto && !gh.is_private(&url, false)? {
+    if origin_url(repo_path).is_none() {
+        return Err(conflict!("this repository has no origin; publish it first with `agentboard github publish <repo-id>`"));
+    }
+    if mode == Mode::Auto && !gh.is_private(&push_url(repo_path).ok_or_else(|| conflict!("origin pushes to several addresses; only `agentboard github push <repo-id>` does that"))?, false)? {
         return Err(conflict!("the remote is not confirmed private; only `agentboard github push <repo-id>` pushes there"));
     }
     let mut out = PushOutcome::default();
     let mut todo = vec![];
     for b in local_branches(repo_path) {
-        if mode == Mode::Auto && !(b.starts_with("ab/") && only.is_none_or(|o| o == b)) {
+        if mode == Mode::Auto && !only.contains(&b.as_str()) {
             continue;
         }
         match branch_needs_push(repo_path, &b) {
@@ -370,7 +382,9 @@ pub fn push_branches(gh: &Github, repo_path: &Path, mode: Mode, only: Option<&st
     if todo.is_empty() {
         return Ok(out);
     }
-    let mut revs: Vec<&str> = todo.iter().map(String::as_str).collect();
+    // full names: a tag of the same name would win otherwise
+    let refs: Vec<String> = todo.iter().map(|b| format!("refs/heads/{b}")).collect();
+    let mut revs: Vec<&str> = refs.iter().map(String::as_str).collect();
     revs.extend(["--not", "--remotes=origin"]);
     refuse_findings(&scan_commits(repo_path, &revs)?)?;
     gh.logged_in()?;
@@ -389,7 +403,7 @@ fn repo_name(folder: &str) -> String {
     n.trim_matches(|c| c == '-' || c == '.').to_string()
 }
 
-fn publish_inner(gh: &Github, repo: &Repository, name: Option<&str>) -> AbResult<()> {
+fn publish_inner(gh: &Github, repo: &Repository, name: Option<&str>) -> AbResult<String> {
     gh.require_on()?;
     match gh.visibility.as_str() {
         "private" => {}
@@ -400,13 +414,13 @@ fn publish_inner(gh: &Github, repo: &Repository, name: Option<&str>) -> AbResult
     if origin_url(path).is_some() {
         return Err(conflict!("{} already has an origin; AgentBoard never replaces or reuses an existing remote. Use `agentboard github push {}` instead", repo.path, repo.id));
     }
-    let branch = git::current_branch(path).ok_or_else(|| invalid!("{} is on a detached HEAD; check out the default branch first", repo.path))?;
+    let branch = git_text(path, &["symbolic-ref", "--quiet", "HEAD"]).and_then(|r| r.strip_prefix("refs/heads/").map(str::to_owned)).ok_or_else(|| invalid!("{} is on a detached HEAD; check out the default branch first", repo.path))?;
     let folder = path.file_name().and_then(|s| s.to_str()).unwrap_or("repo");
     let name = name.map(str::to_owned).unwrap_or_else(|| repo_name(folder));
     if name.is_empty() || name.len() > 100 || name.starts_with('-') {
         return Err(invalid!("'{name}' is not a usable repository name"));
     }
-    refuse_findings(&scan_commits(path, &[&branch])?)?;
+    refuse_findings(&scan_commits(path, &[&format!("refs/heads/{branch}")])?)?;
     gh.logged_in()?;
     let o = gh.gh(&["repo", "create", &name, "--private", "--source", &repo.path, "--remote", "origin"])?;
     if !o.status.success() {
@@ -417,13 +431,13 @@ fn publish_inner(gh: &Github, repo: &Repository, name: Option<&str>) -> AbResult
             envfail!("gh could not create the repository: {}", crate::util::clip(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("unknown error").trim(), 200))
         });
     }
-    let url = origin_url(path).ok_or_else(|| envfail!("gh reported success but {} has no origin; check `git remote -v`", repo.path))?;
+    let url = push_url(path).ok_or_else(|| envfail!("gh reported success but {} has no single origin; check `git remote -v`", repo.path))?;
     if !gh.is_private(&url, true)? {
         return Err(envfail!("the created repository is not private; AgentBoard did not push. Check {} on github.com", show_url(&url)));
     }
     push_one(path, &branch, true)?;
     invalidate(path);
-    Ok(())
+    Ok(branch)
 }
 
 fn record(board: &Board, repo: &Repository, actor: &str, kind: &str, msg: &str, extra: serde_json::Value) {
@@ -438,9 +452,9 @@ fn record(board: &Board, repo: &Repository, actor: &str, kind: &str, msg: &str, 
 pub fn publish_repository(gh: &Github, board: &Board, actor: &Actor, repo_id: &str, name: Option<&str>) -> AbResult<()> {
     require_user(actor, "publishing a repository to GitHub")?;
     let repo = board.get_repository(repo_id)?;
-    publish_inner(gh, &repo, name)?;
+    let branch = publish_inner(gh, &repo, name)?;
     let url = origin_url(Path::new(&repo.path)).map(|u| show_url(&u)).unwrap_or_default();
-    record(board, &repo, &actor.label(), "github.published", &format!("published {} as a private repository", repo.path), json!({"url": url}));
+    record(board, &repo, &actor.label(), "github.published", &format!("published {} as a private repository", repo.path), json!({"url": url, "branch": branch}));
     Ok(())
 }
 
@@ -461,7 +475,7 @@ pub fn auto_publish_new_folder(gh: &Github, board: &Board, repo_id: &str) -> AbR
         return Ok(());
     }
     match publish_inner(gh, &repo, None) {
-        Ok(()) => record(board, &repo, "github", "github.published", &format!("published {} as a private repository", repo.path), json!({})),
+        Ok(branch) => record(board, &repo, "github", "github.published", &format!("published {} as a private repository", repo.path), json!({"branch": branch})),
         Err(e) => failed(board, &repo, &e),
     }
     Ok(())
@@ -493,6 +507,14 @@ pub fn auto_after_run(gh: &Github, board: &Board, run: &Run) {
     auto_push_run_branch(gh, board, rid, branch, base);
 }
 
+/// The branch AgentBoard published itself. It keeps following; the default branch of any other repository
+/// is only pushed by the owner's command.
+fn published_branch(board: &Board, rid: &str) -> Option<String> {
+    board.conn.query_row(
+        "SELECT json_extract(data,'$.branch') FROM events WHERE kind='github.published' AND json_extract(data,'$.repository_id')=? ORDER BY id DESC LIMIT 1",
+        [rid], |r| r.get::<_, Option<String>>(0)).ok().flatten()
+}
+
 pub fn auto_push_run_branch(gh: &Github, board: &Board, rid: &str, branch: &str, base: &str) {
     if !gh.enabled() || !gh.auto_push {
         return;
@@ -502,7 +524,9 @@ pub fn auto_push_run_branch(gh: &Github, board: &Board, rid: &str, branch: &str,
     if origin_url(path).is_none() || count(path, &["rev-list", "--count", &format!("{base}..refs/heads/{branch}")]) == 0 {
         return;
     }
-    match push_branches(gh, path, Mode::Auto, Some(branch)) {
+    let own = published_branch(board, rid);
+    let only: Vec<&str> = [branch].into_iter().filter(|b| b.starts_with("ab/")).chain(own.as_deref()).collect();
+    match push_branches(gh, path, Mode::Auto, &only) {
         Ok(o) if !o.pushed.is_empty() => record(board, &repo, "github", "github.pushed", &format!("pushed {}", o.pushed.join(", ")), json!({"branches": o.pushed})),
         Ok(_) => {}
         Err(e) => failed(board, &repo, &e),
@@ -513,7 +537,7 @@ pub fn auto_push_run_branch(gh: &Github, board: &Board, rid: &str, branch: &str,
 pub fn push_repository(gh: &Github, board: &Board, actor: &Actor, repo_id: &str) -> AbResult<PushOutcome> {
     require_user(actor, "pushing to GitHub")?;
     let repo = board.get_repository(repo_id)?;
-    let o = push_branches(gh, Path::new(&repo.path), Mode::Explicit, None)?;
+    let o = push_branches(gh, Path::new(&repo.path), Mode::Explicit, &[])?;
     if !o.pushed.is_empty() {
         record(board, &repo, &actor.label(), "github.pushed", &format!("pushed {}", o.pushed.join(", ")), json!({"branches": o.pushed}));
     }

@@ -100,7 +100,7 @@ If the result is acceptable:
 agentboard review approve t-xxxxxxxxxx
 ```
 
-Only the owner can approve completion. AgentBoard leaves merge decisions with you; it only pushes private `ab/...` copies on its own (docs/operations.md, GitHub).
+Only the owner can approve completion. AgentBoard leaves merge decisions with you; on its own it only pushes to private repositories (docs/operations.md, GitHub).
 
 ## Use the GUI for the same flow
 

@@ -123,6 +123,10 @@ fn a_secret_in_a_commit_stops_the_push_and_names_file_and_commit_but_not_the_sec
     let e = github::publish_repository(&f.gh, &f.b, &Actor::user("t"), &id, None).unwrap_err().to_string();
     assert!(e.contains("config.txt") && e.contains(".env") && e.contains("nothing was pushed"), "{e}");
     assert!(!e.contains("a1B2c3D4"));
+    // a tag or a file named like the branch must not hide it from the check
+    git(&p, &["tag", "main", "main~2"]);
+    std::fs::write(p.join("main"), "").unwrap();
+    assert!(github::publish_repository(&f.gh, &f.b, &Actor::user("t"), &id, None).unwrap_err().to_string().contains("config.txt"));
     assert!(!f.log().contains("repo create"), "no repository is created before the check passes");
     let (_, p2) = f.repo("big");
     std::fs::File::create(p2.join("blob.bin")).unwrap().set_len(51 * 1024 * 1024).unwrap();
@@ -144,7 +148,7 @@ fn automatic_pushes_only_send_run_branches_to_a_confirmed_private_remote_and_nev
     f.commit(&p, "m.txt", "main work");
     github::auto_push_run_branch(&f.gh, &f.b, &id, "ab/run_1/task_1", &base);
     git(&bare, &["rev-parse", "ab/run_1/task_1"]);
-    assert_ne!(git(&bare, &["rev-parse", "main"]), git(&p, &["rev-parse", "main"]), "the default branch of a registered repo is not pushed automatically");
+    assert_eq!(git(&bare, &["rev-parse", "main"]), git(&p, &["rev-parse", "main"]), "AgentBoard published it, so main follows");
     assert_eq!(f.events("github.pushed"), 1);
     // the owner's command sends main too, but a diverged branch is skipped and the remote stays as it was
     let other = f.d.path().join("clone");
@@ -155,9 +159,10 @@ fn automatic_pushes_only_send_run_branches_to_a_confirmed_private_remote_and_nev
     git(&p, &["fetch", "-q", "origin"]);
     git(&p, &["checkout", "-q", "ab/run_1/task_1"]);
     f.commit(&p, "w2.txt", "more");
+    git(&p, &["branch", "later", "main"]);
     let theirs = git(&bare, &["rev-parse", "ab/run_1/task_1"]);
-    let o = github::push_branches(&f.gh, &p, Mode::Explicit, None).unwrap();
-    assert!(o.pushed.contains(&"main".to_string()) && !o.pushed.iter().any(|b| b.starts_with("ab/")), "{o:?}");
+    let o = github::push_branches(&f.gh, &p, Mode::Explicit, &[]).unwrap();
+    assert!(o.pushed.contains(&"later".to_string()) && !o.pushed.iter().any(|b| b.starts_with("ab/")), "{o:?}");
     assert_eq!(o.skipped.len(), 1, "{o:?}");
     assert_eq!(git(&bare, &["rev-parse", "ab/run_1/task_1"]), theirs);
     // a remote that gh does not call private gets no automatic push
@@ -171,7 +176,24 @@ fn automatic_pushes_only_send_run_branches_to_a_confirmed_private_remote_and_nev
     f.commit(&p3, "w.txt", "work");
     github::auto_push_run_branch(&f.gh, &f.b, &id3, "ab/run_9/task_9", &base3);
     assert!(git(&bare3, &["branch", "--list"]).is_empty());
-    assert_eq!(f.events("github.failed"), 1);
+    // a private remote somebody else set up gets the run branch only, never main
+    std::fs::remove_file(f.remotes().join("public")).unwrap();
+    let (id4, p4) = f.repo("fourth");
+    let bare4 = f.remotes().join("fourth.git");
+    git(&f.remotes(), &["init", "-q", "--bare", "fourth.git"]);
+    git(&p4, &["remote", "add", "origin", bare4.to_str().unwrap()]);
+    let base4 = git(&p4, &["rev-parse", "main"]);
+    git(&p4, &["checkout", "-q", "-b", "ab/run_8/task_8"]);
+    f.commit(&p4, "w.txt", "work");
+    // ... and nothing at all while a second push address is configured that nobody checked
+    git(&p4, &["remote", "set-url", "--add", "--push", "origin", bare4.to_str().unwrap()]);
+    git(&p4, &["remote", "set-url", "--add", "--push", "origin", bare3.to_str().unwrap()]);
+    github::auto_push_run_branch(&f.gh, &f.b, &id4, "ab/run_8/task_8", &base4);
+    assert!(git(&bare4, &["branch", "--list"]).is_empty());
+    git(&p4, &["config", "--unset-all", "remote.origin.pushurl"]);
+    github::auto_push_run_branch(&f.gh, &f.b, &id4, "ab/run_8/task_8", &base4);
+    assert_eq!(git(&bare4, &["branch", "--list", "--format=%(refname:short)"]), "ab/run_8/task_8");
+    assert_eq!(f.events("github.failed"), 2);
 }
 
 #[test]
