@@ -2,6 +2,7 @@
 //! the same core rules.
 
 mod app;
+mod compass;
 mod dialogs;
 #[cfg(test)]
 mod gui_tests;
@@ -87,7 +88,7 @@ impl App {
 
 impl App {
     /// Developer/test aid: `AGENTBOARD_GUI_SHOT=/path.png` makes the app render itself into a PNG
-    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|network:<id>|context:<id>|research:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
+    /// (only this window is captured) and exit. `AGENTBOARD_GUI_VIEW=projects|compass:<id>|board:<id>|list:<id>|palette|overview:<id>|knowledge:<id>|network:<id>|context:<id>|research:<id>|agents|settings|task:<id>|start:<task>|approve:<task>|resume:<run>|chat:<run>|transcript:<run>`
     /// selects what is shown first.
     fn screenshot_hook(&mut self, ctx: &egui::Context) {
         let shot_path = std::env::var("AGENTBOARD_GUI_SHOT").ok();
@@ -138,6 +139,10 @@ impl App {
                     s if s.starts_with("research:") => {
                         self.proj_tab = research::TAB;
                         self.acts.push(Action::OpenProject(s[9..].to_string()));
+                    }
+                    s if s.starts_with("compass:") => {
+                        self.proj_tab = compass::TAB;
+                        self.acts.push(Action::OpenProject(s[8..].to_string()));
                     }
                     s if s.starts_with("overview:") => {
                         self.proj_tab = 1;

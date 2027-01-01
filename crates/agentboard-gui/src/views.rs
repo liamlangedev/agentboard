@@ -311,6 +311,7 @@ impl App {
                         ui.painter().rect_filled(resp.response.rect, egui::CornerRadius::ZERO, Color32::from_white_alpha(10));
                     }
                     if r.clicked() {
+                        self.proj_tab = crate::compass::TAB;
                         self.acts.push(Action::OpenProject(id.clone()));
                     }
                 }
@@ -337,6 +338,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if narrow { ui.spacing_mut().item_spacing.x = 9.0; }
             for (i, label) in [
+                (crate::compass::TAB, "Compass".into()),
                 (0u8, if narrow { "Board".into() } else { it(I_BOARD, "Board") }),
                 (2, "List".into()), (1, if narrow { "Overview".into() } else { it(I_EYE, "Overview") }),
                 (crate::knowledge::TAB, "Knowledge".into()), (crate::research::TAB, "Research".into()),
@@ -369,6 +371,11 @@ impl App {
             });
         });
         ui.add_space(5.0);
+        if self.proj_tab == crate::compass::TAB {
+            self.view_compass(ui, &pd);
+            self.pd = Some(pd);
+            return;
+        }
         if self.proj_tab == crate::research::TAB {
             self.view_research(ui, &pd);
             self.pd = Some(pd);

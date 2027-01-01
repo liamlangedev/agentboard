@@ -195,6 +195,14 @@ There is no operation for deciding, superseding, starting, approving, marking do
 | `git merge-tree --write-tree` for conflict checks | read-only dry run, does not touch any checkout |
 | GUI colors/font from `~/.config/alacritty/alacritty.toml` | board and agent terminals look alike; falls back to Gruvbox dark |
 
+## Compass check and Compass page
+
+`compass_check(project)` (`agentboard-core/src/compass_check.rs`) is the cheap staleness check. It is deterministic, local and read only: no model, no writes, a few milliseconds on hundreds of entries. It returns at most 10 flags, most important first: a point that is both rejected and next/idea/fixed (equal or nearly equal text, negations excluded), an empty goal, a reference that is gone, changed after the last confirmation or whose task or decision is settled, a date that has passed, a goal older than a newer fixed point, a decision open for more than 14 days, and next points untouched for 7 days or fixed points unconfirmed for 30 days (collected into one flag when there are more than three). A date counts only if it lay ahead of the text when the text was written, so history ("decided on 2026-02-01") and version numbers (`v1.12.26`) stay quiet, and `rejected` points may keep old dates. The brief ends with at most three flags, under "Check with the owner when it fits (do not interrupt for this)".
+
+A second stage with a cheap model is not built. Each flag carries `message`, `command`, the compass entry and an `evidence` string, so `agentboard --json compass check <project>` can be passed as it is to a small model that only has to say "real" or "noise" per flag.
+
+The GUI shows the Compass as the first tab of a project and opens on it: goal (edited in place), mode, the flags as a slim line, then Fixed, Rejected, Next, Open and Ideas as plain lists. Writes go through `Action::Compass` as the owner (`user@gui`, no quote needed). The check runs when the project data is loaded, not per frame.
+
 ## Deviations from the specification
 
 - The run status list was not extended; a separate `start_requests` table models "start requested, waiting for approval".

@@ -242,3 +242,12 @@ With `--json`, `create` and `update` return a node, `show` returns `{node, edges
 
 
 IDs: `p-` project, `k-` knowledge node, `t-` task, `r-` run, `d-` decision, `g-` repository, `q-` start request, `b-` report, `m-` message, `o-` orchestrator/Challenge session, `n-` note, `c-` candidate, each followed by 10 base32 characters. Titles are never used as identifiers.
+
+### Compass check
+
+```sh
+agentboard compass check "$p"          # suspicious points, most important first, one suggested command each
+agentboard --json compass check "$p"   # {project_id, flags:[{entry_id, about, kind, message, command, evidence}]}
+```
+
+Local and fast, no model and no writes. Kinds: `rejected_again`, `goal_empty`, `reference_gone`, `reference_changed`, `reference_done`, `past_date`, `goal_older`, `decision_old`, `next_stale`, `fixed_stale`. At most 10 flags. The brief (`compass brief`) ends with at most three of them. Dates are read as `2026-12-31`, `31.12.2026`, `31.12.26` and `31.12.` (two-digit month); a date counts only when it was still ahead when the text was written.
