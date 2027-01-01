@@ -4,6 +4,7 @@
 //! not allowed in current state · 5 approval required · 6 environment problem ·
 //! 7 database error · 8 I/O error.
 
+mod blocks;
 mod compass;
 mod knowledge;
 mod mcp;
@@ -43,6 +44,9 @@ enum Cmd {
     /// The compass: goal, settled, rejected and next points of a project, on one page for every agent.
     #[command(subcommand)]
     Compass(compass::CompassCmd),
+    /// Blocks: a direction split into parts with several options each, to pick and combine.
+    #[command(subcommand)]
+    Block(blocks::BlockCmd),
     /// Project knowledge: evidence, proposals, links and agent context.
     #[command(subcommand)]
     Knowledge(knowledge::KnowledgeCmd),
@@ -768,6 +772,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
     match cli.cmd {
         Cmd::Project(c) => project(&ctx, c),
         Cmd::Compass(c) => compass::run(&ctx, c),
+        Cmd::Block(c) => blocks::run(&ctx, c),
         Cmd::Knowledge(c) => knowledge::run(&ctx, c),
         Cmd::Decision(c) => decision(&ctx, c),
         Cmd::Task(c) => task(&ctx, c),

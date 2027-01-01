@@ -3,6 +3,7 @@
 
 pub mod advisory;
 pub mod batchpreview;
+pub mod blocks;
 pub mod board;
 pub mod binding;
 pub mod boardstate;
