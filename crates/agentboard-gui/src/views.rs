@@ -417,6 +417,7 @@ impl App {
             BoardFilter::Missing => c.report_state == ReportState::Missing,
             BoardFilter::Blocked => blocked_card(c),
             BoardFilter::Changes => related.contains(c.task.id.as_str()),
+            BoardFilter::Dropped => false,
         };
         let matches = |c: &TaskCard| {
             if !visible(c) { return false; }
@@ -425,6 +426,11 @@ impl App {
             t.id.contains(&query) || t.task_type.as_str().contains(&query) || t.title.to_lowercase().contains(&query)
                 || t.description.to_lowercase().contains(&query)
         };
+        if filter == BoardFilter::Dropped {
+            self.dropped_panel(ui, &pd, &query);
+            self.pd = Some(pd);
+            return;
+        }
         let needs_you = |c: &TaskCard| -> u8 {
             match c.run.as_ref().map(|r| r.status) {
                 Some(RunStatus::WaitingForUser) => 3,
@@ -864,6 +870,7 @@ impl App {
             (Missing, pd.cards.iter().filter(|c| c.report_state == ReportState::Missing).count(), "No report", RED(), "Run ended without a final report"),
             (Blocked, pd.cards.iter().filter(|c| blocked_card(c)).count(), "blocked", if hard_block { RED() } else { ORANGE() }, "Blocked or waiting on unfinished dependencies"),
             (Changes, pd.changes.len(), if pd.changes.len() == 1 { "change" } else { "changes" }, BLUE(), "Events since you last looked and the affected tasks"),
+            (Dropped, pd.dropped.len(), "dropped", GRAY(), "Cards that will not be pursued; restore them here"),
         ];
         let mut next = self.board_filter;
         ui.horizontal_wrapped(|ui| {
@@ -896,6 +903,26 @@ impl App {
             self.board_filter = next;
             self.reset_selection();
         }
+    }
+
+    /// Dropped cards with their reason and a way back. They are not part of the lanes.
+    fn dropped_panel(&mut self, ui: &mut egui::Ui, pd: &ProjectData, query: &str) {
+        caption(ui, "Dropped cards (agents do not propose these again)");
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for t in pd.dropped.iter().filter(|t| query.is_empty() || t.title.to_lowercase().contains(query) || t.id.contains(query)) {
+                let Some(d) = &t.dropped else { continue };
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Restore").on_hover_text(format!("Back to {}", t.status.label())).clicked() {
+                        self.acts.push(Action::RestoreTask(t.id.clone()));
+                    }
+                    ui.label(RichText::new(one_line(&t.title)).color(CREAM()));
+                    ui.label(dim(format!("{} by {} on {}: {}", t.status.label(), d.dropped_by, d.dropped_at.get(..10).unwrap_or(""), one_line(&d.reason))));
+                });
+            }
+            if pd.dropped.is_empty() {
+                ui.label(dim("Nothing dropped."));
+            }
+        });
     }
 
     pub(crate) fn board_details(&mut self, ui: &mut egui::Ui, pd: &ProjectData) {

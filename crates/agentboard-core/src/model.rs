@@ -300,6 +300,18 @@ pub struct Task {
     pub agent_touched_at: Option<String>,
     #[serde(default)]
     pub seen_by_owner_at: Option<String>,
+    /// Set while the task is dropped (see `dropped.rs`). The stored status is untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<DroppedInfo>,
+}
+
+/// Why and by whom a task was dropped.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DroppedInfo {
+    pub reason: String,
+    pub quote: String,
+    pub dropped_by: String,
+    pub dropped_at: String,
 }
 
 impl Task {

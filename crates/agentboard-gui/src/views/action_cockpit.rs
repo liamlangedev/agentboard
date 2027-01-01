@@ -248,6 +248,7 @@ mod tests {
             agent_touched_by: None,
             agent_touched_at: None,
             seen_by_owner_at: None,
+            dropped: None,
         }
     }
 

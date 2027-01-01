@@ -19,6 +19,7 @@ pub mod context;
 pub mod db;
 pub mod devices;
 pub mod doctor;
+pub mod dropped;
 pub mod error;
 pub mod export;
 pub mod extraction;

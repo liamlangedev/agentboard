@@ -49,7 +49,7 @@ pub const OPERATIONS: &[&str] = &[
     "compass_show", "compass_add", "compass_move", "block_list", "block_add",
     "overview", "task_show", "report_show", "run_show", "run_diff", "artifact_list", "artifact_read", "roots", "history",
     "knowledge_search", "knowledge_get", "knowledge_history", "knowledge_propose", "knowledge_propose_batch", "knowledge_review", "knowledge_context",
-    "knowledge_audit", "project_update", "task_create", "task_update", "task_dep", "task_order", "task_move", "decision_open",
+    "knowledge_audit", "project_update", "task_create", "task_update", "task_dep", "task_order", "task_move", "task_drop", "decision_open",
     "run_request", "run_request_cancel", "run_message", "challenge_request", "create_project_folder",
 ];
 
@@ -357,6 +357,15 @@ struct TaskMove {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TaskDrop {
+    task_id: String,
+    reason: String,
+    /// The owner's own words; without them an agent cannot drop a card.
+    quote: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DecisionOpen {
     title: String,
     body: Option<String>,
@@ -506,7 +515,7 @@ fn task_brief(b: &Board, t: &Task) -> AbResult<Value> {
     Ok(json!({
         "view": "brief", "task": {"id": t.id, "version": t.version, "title": t.title,
             "status": t.status, "type": t.task_type, "dependencies": t.dependencies,
-            "updated_at": t.updated_at, "blocked_reason_preview": clip(&t.blocked_reason, 200)},
+            "updated_at": t.updated_at, "blocked_reason_preview": clip(&t.blocked_reason, 200), "dropped": t.dropped},
         "preview": {"goal": clip(&t.goal, 320), "description": clip(&t.description, 480),
             "inputs": clip(&t.inputs, 160), "acceptance_criteria": clip(&t.acceptance_criteria, 360),
             "interface_contract": clip(&t.interface_contract, 240)},
@@ -784,6 +793,11 @@ fn run_op(b: &Board, project: &str, op: &str, args: &str) -> AbResult<Value> {
             }
             let o = b.move_task(&who, &a.task_id, to, &MoveOpts { reason: a.reason, force: false, expected_version: a.version })?;
             Ok(serde_json::to_value(o)?)
+        }
+        "task_drop" => {
+            let a: TaskDrop = parse(args)?;
+            own_task(b, project, &a.task_id)?;
+            Ok(serde_json::to_value(b.drop_task(&who, &a.task_id, &a.reason, &a.quote)?)?)
         }
         "decision_open" => {
             let a: DecisionOpen = parse(args)?;

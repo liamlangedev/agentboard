@@ -172,6 +172,10 @@ impl App {
                 ui.ctx().copy_text(t.title.clone());
                 ui.close_menu();
             }
+            if ui.button("Drop...").clicked() {
+                self.dialog = Some(crate::app::Dialog::DropTask { task_id: t.id.clone(), title: t.title.clone(), reason: String::new() });
+                ui.close_menu();
+            }
         });
         let hit = response | title;
         if hit.double_clicked() {
