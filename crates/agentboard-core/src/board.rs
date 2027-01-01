@@ -540,6 +540,7 @@ impl Board {
         git::init_with_empty_commit(&real)?;
         let r = self.add_repository_gated(actor, project_id, &real.display().to_string(), label, None, RegistrationGate::HostCreatedFolder)?;
         with_tx(&self.conn, |c| log_event(c, &actor.label(), Some(project_id), None, None, "folder.created", &real.display().to_string(), json!({"repository_id": r.id})))?;
+        crate::github::spawn_publish_new_folder(self, &r);
         Ok(r)
     }
 

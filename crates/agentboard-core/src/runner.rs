@@ -252,6 +252,10 @@ fn runner_inner(run_id: &str) -> AbResult<i32> {
     })?;
     // what the work looked like when the run ended: the candidate a review is bound to
     board.seal_run_candidate(run_id, "run_end");
+    // a private GitHub copy of the run's commits; never fails the run (see github.rs)
+    if let Ok(r) = board.get_run(run_id) {
+        crate::github::auto_after_run(&crate::github::Github::from_config(&board.cfg), &board, &r);
+    }
     if auto_closed {
         // nobody is looking: remove the session instead of leaving a dead window behind
         let _ = tmux::kill_session(&board.cfg, &run.tmux_session);

@@ -21,6 +21,7 @@ pub mod error;
 pub mod export;
 pub mod extraction;
 pub mod git;
+pub mod github;
 pub mod ids;
 pub mod knowledge;
 pub mod maintenance;

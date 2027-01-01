@@ -106,6 +106,10 @@ AgentBoard used to ask for a confirmation (a GUI click or a typed answer on the 
 
 Work folders are agent-written. The candidate capture reads them without following symlinks (the opened descriptor is checked against the tree), records a link out of the tree as rejected and never copies contents. Proposals are text from the agent: they become backlog tasks only through the owner's `proposal keep`; agent actors are refused.
 
+## GitHub (what is sent where)
+
+`gh` and `git push` run on the host, never in a cage, as argv without a shell, with `GIT_TERMINAL_PROMPT=0` and git hooks disabled (as for every host-side git call). What leaves the computer: the git objects of the pushed commits (to your own private GitHub repository) and the repository name (the folder name). `gh auth status`, `gh repo create` and `gh repo view` talk to GitHub with the login `gh` already has; AgentBoard reads, stores and prints no token (`doctor` reports only "logged in" or not). Pushes are plain: no force, no deletion; automatic pushes go only to a remote `gh` confirms is private, and only `ab/...` branches. A public repository is never created automatically (`visibility = "public"` is refused). A local scan for secrets and 50 MB blobs runs before every push; it is a cheap net, not a guarantee, so keep credentials out of repositories anyway. Switch everything off with `AGENTBOARD_GITHUB=off` (wins over the config) or `[github] enabled = false`; then no `gh` or `git push` is ever started. This repository's `.cargo/config.toml` sets the switch for all cargo runs.
+
 ## Usage display (step 6)
 
 Read only. The one external act is running the host's `omp usage --json`, which makes omp contact the provider with the login omp already has in `~/.omp`; AgentBoard passes no credential, reads no credential file, and discards account emails and ids from the output (they are not stored, logged or shown). It is never run inside a cage. Session journals are read from the run directory only. No new privileged action.
