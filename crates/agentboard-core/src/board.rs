@@ -364,6 +364,8 @@ impl Board {
                 "INSERT INTO projects (id,name,description,goal,architecture,created_at,updated_at) VALUES (?,?,?,?,'',?,?)",
                 params![id, name, description, goal, ts, ts],
             )?;
+            // a new project starts by finding out what it is about; the owner switches to build
+            c.execute("INSERT INTO project_modes(project_id,mode,updated_at) VALUES(?,'explore',?)", params![id, ts])?;
             log_event(c, &actor.label(), Some(&id), None, None, "project.created", name, json!({}))
         })?;
         self.get_project(&id)

@@ -4,6 +4,7 @@
 //! not allowed in current state · 5 approval required · 6 environment problem ·
 //! 7 database error · 8 I/O error.
 
+mod compass;
 mod knowledge;
 mod mcp;
 mod render;
@@ -39,6 +40,9 @@ enum Cmd {
     /// Projects: list, show, create, update, register repos/folders.
     #[command(subcommand)]
     Project(ProjectCmd),
+    /// The compass: goal, settled, rejected and next points of a project, on one page for every agent.
+    #[command(subcommand)]
+    Compass(compass::CompassCmd),
     /// Project knowledge: evidence, proposals, links and agent context.
     #[command(subcommand)]
     Knowledge(knowledge::KnowledgeCmd),
@@ -763,6 +767,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
     let ctx = Ctx { board, json: cli.json, actor: Actor { kind, via: "cli".into() } };
     match cli.cmd {
         Cmd::Project(c) => project(&ctx, c),
+        Cmd::Compass(c) => compass::run(&ctx, c),
         Cmd::Knowledge(c) => knowledge::run(&ctx, c),
         Cmd::Decision(c) => decision(&ctx, c),
         Cmd::Task(c) => task(&ctx, c),

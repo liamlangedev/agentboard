@@ -508,6 +508,8 @@ const MIGRATIONS: &[&str] = &[
     SELECT d.id, k.id FROM requests d JOIN technical k USING(project_id, task_id, title)
     JOIN tasks t ON t.id=d.task_id AND t.project_id=d.project_id;
     "#,
+    // v17: the compass (goal, settled, rejected, next), the project mode and dropped tasks.
+    include_str!("compass.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
