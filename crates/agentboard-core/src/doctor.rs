@@ -78,6 +78,8 @@ pub fn run_checks(cfg: &Config) -> Vec<Check> {
         Some(s) => v.push(c("TIOCSTI", "warn", format!("legacy_tiocsti={s}: a caged process could inject keystrokes into your terminal; consider `sysctl dev.tty.legacy_tiocsti=0` (not changed by AgentBoard)"))),
         None => v.push(c("TIOCSTI", "warn", "sysctl not readable; terminal injection protection unknown")),
     }
+    let (st, detail) = crate::github::doctor_check(cfg);
+    v.push(c("github", st, detail));
     omp_checks(cfg, &mut v);
     device_check(cfg, &mut v);
     let term = cfg.terminal.command.first().cloned().unwrap_or_default();

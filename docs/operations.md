@@ -111,6 +111,26 @@ Pressing Escape in omp stops the current turn; the card goes from "working" to "
 - Preview first: `agentboard run resume <run> --preview` (GUI: the Resume dialog) shows the run it continues, the workspace and whether it exists, the model, the mounts and the login.
 - Real-omp check for the owner: see the end of the step 10 report. In short: `agentboard run resume <run> --preview`, then `agentboard run resume <run>`, attach with `agentboard run terminal <new run>`; omp shows the old conversation and waits.
 
+## GitHub (on by default)
+
+```toml
+[github]
+enabled = true          # AGENTBOARD_GITHUB=off in the environment wins over this
+visibility = "private"  # the only value created automatically; "public" is refused
+auto_push = true        # push ab/... run branches and new project folders automatically
+binary = "gh"
+```
+
+What happens by default, with `gh` installed and logged in (`gh auth login`, once):
+- A project folder the orchestrator creates (`create_project_folder`) gets a **private** GitHub repository named like the folder. A detached `agentboard github auto` process does the network work, so neither the GUI nor the orchestrator waits for it.
+- When a worker run ends with commits on its `ab/...` branch, that branch is pushed, but only if `origin` exists and `gh repo view` confirms it is private (answer cached for a minute).
+- Repositories you registered with `project add-repo` are **never published automatically**. `agentboard project show`, `github status` and one low-priority "needs you" line per project say `no GitHub copy` or `N commits only on this computer`, with the command to fix it. The count uses local refs only.
+- In a repository AgentBoard published (new folder or `github publish`), the main branch follows at the end of each run. The default branch of any other repository is never pushed automatically. GitHub counts commits in the contribution graph only once they are on the default branch, so `ab/...` branches do not show there until you merge them. `agentboard github push <repo-id>` pushes at once.
+- Before the first and every later push a local check looks at the commits to be pushed: private keys, common token formats (GitHub, GitLab, AWS, Slack, Anthropic, Google, Stripe, npm), `.env` files, SSH key files, and blobs above 50 MB. A hit stops the push and names file and commit, never the secret.
+- A failure (offline, `gh` missing, not logged in, secret found) never breaks the local action. It is recorded as event `github.failed`, shows once in "needs you", and disappears after a later push worked. There is no retry loop.
+
+The worker brief still says workers do not merge or push: the push is done by the host after the run, never by the agent in the cage.
+
 ## Backup and restore
 
 - `agentboard backup [--dest FILE]` writes a consistent copy (`VACUUM INTO`) of the database only to `<data>/backups/` and never overwrites. It does not include run directories or session logs: copy those yourself if needed.

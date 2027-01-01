@@ -231,6 +231,14 @@ With `--json`, `create` and `update` return a node, `show` returns `{node, edges
 - `needs-you [project]` lists, in this order: start requests and requested Challenges; a blocking worker question (with `working` / `idle` / `ended`); open decisions; tasks in review with a final; failed or unknown runs; messages with `delivery unknown`; last, one line per project `new from agents: N tasks, M decisions` for what agents created or changed and you have not opened (it never blocks anything). Proposals never appear.
 - `proposal keep <report> <n>` makes at most one backlog task per (report, proposal number), linked to the source task and report; `dismiss` records the decision. Numbers count from 1. Both are owner actions: one command, no prompt; an agent actor is refused. Repeating them fails.
 
+### GitHub (private copy by default)
+
+- `github status [project]`: per repository, from local refs only (no network): `no GitHub copy`, `N commits only on this computer`, or `everything is on the remote`, plus the last GitHub problem and the command that fixes it. `project show` prints the same block.
+- `github publish <repo-id> [--name <n>]` (owner only): creates a **private** GitHub repository named like the folder, adds `origin`, pushes the current branch. Refused when `origin` exists, when the name is taken on GitHub (the error suggests `--name <name>-2`), and when the commits to push contain a secret or a blob over 50 MB.
+- `github push <repo-id>` (owner only): pushes every local branch that is ahead of or missing on `origin`, including the default branch. Plain pushes: never forced, never deleting, git hooks off, with a timeout. A diverged branch is skipped and reported.
+- `doctor` reports whether `gh` is installed and logged in (`gh auth status`; no token is ever printed).
+- `needs-you` adds `GitHub problem` (a failed push or publish, until a later one worked) and one low-priority `No GitHub copy` line per project.
+
 ### What changed since you looked
 
 `changes [project]` prints the raw events (id, time, kind, task or run, message as logged) grouped by project, actor and category. Categories include tasks, decisions, knowledge, reports, runs, messages, requests and sessions. Without `--since` it shows what happened after the last time *you* looked at the project. Listing tasks, reading the board `overview` or running `changes` as `user` moves that marker. An agent asking does not move it. `--since` takes an RFC 3339 time, a UTC date or a non-negative age (`30m`, `2h`, `3d`) and moves nothing. No summary is written.

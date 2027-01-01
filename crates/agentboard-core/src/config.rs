@@ -18,6 +18,7 @@ pub struct Config {
     pub run: RunConfig,
     pub cage: CageConfig,
     pub permissions: PermissionsConfig,
+    pub github: GithubConfig,
     /// `[prices.<model>]`: per million tokens, for the optional cost estimate. No built-in table.
     pub prices: std::collections::BTreeMap<String, ModelPrice>,
     /// Loaded from this file (not serialized).
@@ -153,6 +154,26 @@ pub struct PermissionsConfig {
     pub allow_noninteractive_start: bool,
 }
 
+/// `[github]`: a private GitHub copy of every project folder is the default. `AGENTBOARD_GITHUB=off`
+/// in the environment switches all of it off and wins over this section.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GithubConfig {
+    pub enabled: bool,
+    /// Only "private" is created automatically; "public" is refused (see docs/security.md).
+    pub visibility: String,
+    /// Push `ab/...` run branches (and new project folders) to a private GitHub repository.
+    pub auto_push: bool,
+    /// The GitHub CLI.
+    pub binary: String,
+}
+
+impl Default for GithubConfig {
+    fn default() -> Self {
+        GithubConfig { enabled: true, visibility: "private".into(), auto_push: true, binary: "gh".into() }
+    }
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -239,6 +260,7 @@ impl Default for Config {
             run: RunConfig::default(),
             cage: CageConfig::default(),
             permissions: PermissionsConfig::default(),
+            github: GithubConfig::default(),
             prices: Default::default(),
             source: None,
             legacy_keys: vec![],

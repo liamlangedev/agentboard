@@ -422,7 +422,7 @@ Bubblewrap gives the worker a private home directory, an allowlisted environment
 - **Read-only:** `/usr`, selected `/etc` files for DNS and TLS, the pinned `/opt/omp/omp` binary, the brief in `/agentboard/in`, and the Git common directory apart from writable mounts. Check the binary’s SHA-256 in the preview. The host mounts one provider access token and removes the token file at the end of the run.
 - **Hidden by default:** your home contents (including SSH and GPG keys, `~/.config` and `~/.omp`), unrelated projects and runs, `board.sqlite3`, the X11 socket, `/run/user`, `/sys`, `/dev/input`, `/dev/dri` and the host’s `/dev/pts` and `/dev/shm`.
 - **Isolation:** bubblewrap uses `--unshare-all`, `--clearenv` and `--die-with-parent`. Check the network and device exceptions below.
-- **Review:** watch or stop the session in tmux, inspect branch commits and check the structured report against the evidence. AgentBoard does not merge or push for you.
+- **Review:** watch or stop the session in tmux, inspect branch commits and check the structured report against the evidence. AgentBoard never merges for you. It keeps a private GitHub copy of new project folders and of worker branches (`ab/...`) by default; it never force-pushes, pushes `main` on its own only in repositories it created itself, and you can switch it off with `AGENTBOARD_GITHUB=off`. See docs/operations.md.
 
 </details>
 
@@ -506,7 +506,7 @@ agentboard review show t-xxxxxxxxxx
 agentboard review approve t-xxxxxxxxxx
 ```
 
-The registered checkout stays in place. Code work happens in the task worktree. Completion approval records your decision in AgentBoard. Merge and push remain explicit git operations outside AgentBoard.
+The registered checkout stays in place. Code work happens in the task worktree. Completion approval records your decision in AgentBoard. Merging stays an explicit git operation outside AgentBoard. Pushing is automatic only to private repositories: `ab/...` run branches, and the main branch where AgentBoard created the repository (see docs/operations.md, GitHub). Everything else is pushed by `agentboard github push`.
 
 Or run **`agentboard-gui`**. GUI and CLI use the same core library and the same database, so you can create a task in one and continue in the other.
 

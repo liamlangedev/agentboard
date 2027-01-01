@@ -125,6 +125,9 @@ enum Cmd {
     Reconcile,
     /// Check the environment (git, tmux, bwrap, omp, terminal, ...). Read-only.
     Doctor,
+    /// The private GitHub copy of your projects (switch off: AGENTBOARD_GITHUB=off).
+    #[command(subcommand)]
+    Github(GithubCmd),
     /// Export a project as JSON and Markdown.
     Export {
         project: String,
@@ -261,6 +264,24 @@ enum ChallengesCmd {
         #[arg(long)]
         full: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum GithubCmd {
+    /// Where each repository exists (local refs only, no network).
+    Status { project: Option<String> },
+    /// Create a PRIVATE GitHub repository named like the folder, add origin, push the current branch (user only).
+    Publish {
+        repo_id: String,
+        /// Another repository name, when the folder name is taken on GitHub.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Push every local branch that is ahead of or missing on origin: plain pushes, never forced (user only).
+    Push { repo_id: String },
+    /// Used by AgentBoard itself after it created a project folder.
+    #[command(hide = true)]
+    Auto { repo_id: String },
 }
 
 #[derive(Subcommand)]
@@ -858,6 +879,7 @@ fn real_main(cli: Cli) -> AbResult<()> {
             emit(&ctx, json!({"changes": ch}), || if ch.is_empty() { "no changes\n".into() } else { ch.join("\n") + "\n" });
             Ok(())
         }
+        Cmd::Github(c) => github(&ctx, c),
         Cmd::Doctor => {
             let mut checks = agentboard_core::doctor::run_checks(&ctx.board.cfg);
             for name in ["evidence", "recipe-runs", "recipes"] {
@@ -938,6 +960,34 @@ impl Ctx {
     }
 }
 
+fn github(ctx: &Ctx, c: GithubCmd) -> AbResult<()> {
+    use agentboard_core::github as g;
+    let b = &ctx.board;
+    let gh = g::Github::from_config(&b.cfg);
+    match c {
+        GithubCmd::Status { project } => {
+            let st = g::status(b, project.as_deref(), false)?;
+            emit(ctx, json!({"enabled": gh.enabled(), "repositories": st}), || {
+                let mut s = if gh.enabled() { String::new() } else { "GitHub is switched off (AGENTBOARD_GITHUB=off or [github] enabled = false)\n".to_string() };
+                for r in &st {
+                    s.push_str(&format!("{}{}\n", r.line(), r.fix().map(|f| format!("  -> {f}")).unwrap_or_default()));
+                }
+                s
+            });
+        }
+        GithubCmd::Publish { repo_id, name } => {
+            g::publish_repository(&gh, b, &ctx.actor, &repo_id, name.as_deref())?;
+            emit(ctx, json!({"repository": repo_id, "published": true}), || format!("{repo_id}: private GitHub repository created and pushed\n"));
+        }
+        GithubCmd::Push { repo_id } => {
+            let o = g::push_repository(&gh, b, &ctx.actor, &repo_id)?;
+            emit(ctx, &o, || format!("pushed: {}\n{}", if o.pushed.is_empty() { "nothing (already up to date)".into() } else { o.pushed.join(", ") }, o.skipped.iter().map(|s| format!("skipped {s}\n")).collect::<String>()));
+        }
+        GithubCmd::Auto { repo_id } => g::auto_publish_new_folder(&gh, b, &repo_id)?,
+    }
+    Ok(())
+}
+
 fn project(ctx: &Ctx, c: ProjectCmd) -> AbResult<()> {
     let b = &ctx.board;
     match c {
@@ -962,7 +1012,18 @@ fn project(ctx: &Ctx, c: ProjectCmd) -> AbResult<()> {
             let repos = b.list_repositories(&id)?;
             let folders = b.list_work_folders(&id)?;
             let decisions = b.list_decisions(&id, None)?;
-            emit(ctx, json!({"project": p, "repositories": repos, "work_folders": folders, "decisions": decisions}), || render::project(&p, &repos, &folders, &decisions));
+            let gh = agentboard_core::github::status(b, Some(&id), false).unwrap_or_default();
+            let gh_on = agentboard_core::github::Github::from_config(&b.cfg).enabled();
+            emit(ctx, json!({"project": p, "repositories": repos, "work_folders": folders, "decisions": decisions, "github": gh}), || {
+                let mut s = render::project(&p, &repos, &folders, &decisions);
+                if gh_on && !gh.is_empty() {
+                    s.push_str("\nGitHub:\n");
+                    for r in &gh {
+                        s.push_str(&format!("  {}{}\n", r.line(), r.fix().map(|f| format!("  -> {f}")).unwrap_or_default()));
+                    }
+                }
+                s
+            });
         }
         ProjectCmd::Create { name, description, goal } => {
             let p = b.create_project(&ctx.actor, &name, &description, &goal)?;

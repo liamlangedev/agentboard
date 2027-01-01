@@ -11,7 +11,9 @@
 //! 4. tasks in review with a final report
 //! 5. failed or `unknown` runs
 //! 6. messages to a worker whose delivery is unknown
+//!    (also priority 5: a GitHub push or publish that failed, until a later one worked)
 //! 7. what agents created or changed that you have not opened yet (one line per project, never blocks anything)
+//! 8. repositories without a complete GitHub copy (`github_copy`, one line per project, lowest priority)
 
 use crate::board::Board;
 use crate::error::AbResult;
@@ -48,6 +50,8 @@ impl NeedsItem {
             "run_problem" => "Run problem",
             "message" => "Message not confirmed",
             "agent_new" => "New from agents",
+            "github_failed" => "GitHub problem",
+            "github_copy" => "No GitHub copy",
             _ => "Needs you",
         }
     }
@@ -142,6 +146,7 @@ pub fn needs_you(board: &Board, project_id: Option<&str>) -> AbResult<Vec<NeedsI
             let since = unseen.tasks.iter().filter_map(|t| t.agent_touched_at.clone()).chain(unseen.decisions.iter().filter_map(|d| d.agent_touched_at.clone())).min().unwrap_or_default();
             items.push(NeedsItem { priority: 7, category: "agent_new".into(), project_id: pid.clone(), task_id: None, ref_id: pid.clone(), title: format!("new from agents: {} tasks, {} decisions", unseen.tasks.len(), unseen.decisions.len()), detail: lines.join("; "), run_state: None, since });
         }
+        items.extend(crate::github::needs_items(board, pid));
     }
     items.sort_by(|a, b| (a.priority, &a.since, &a.ref_id).cmp(&(b.priority, &b.since, &b.ref_id)));
     Ok(items)
