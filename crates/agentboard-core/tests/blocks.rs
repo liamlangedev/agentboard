@@ -36,6 +36,11 @@ fn a_direction_becomes_swappable_parts_and_the_owner_combines_them() {
 
     let brief = b.compass_brief(&p).unwrap();
     assert!(brief.contains("Signal: IMU; Signal: EMG; Processing: Small network | no pick yet: Feedback"), "{brief}");
+    b.compass_add(&me, &p, agentboard_core::compass::Section::Rejected, &agentboard_core::compass::EntryDraft { text: "Radar".into(), reason: "too expensive".into(), ..Default::default() }).unwrap();
+    let j = agentboard_core::export::export_json(&b, &p).unwrap();
+    assert_eq!((j["blocks"].as_array().unwrap().len(), j["compass"]["entries"][0]["text"].as_str()), (b.list_blocks(&p).unwrap().len(), Some("Radar")));
+    let md = agentboard_core::export::export_markdown(&b, &p).unwrap();
+    assert!(md.contains("why: too expensive") && md.contains("Wristband / Signal: **IMU**"), "{md}");
     for i in 0..MAX_OPTIONS { add("Form", option(&format!("Form {i}"), "", "")).unwrap(); }
     assert!(matches!(add("Form", option("one more", "", "")), Err(AbError::Conflict(_))));
 }

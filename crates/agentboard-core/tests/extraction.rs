@@ -478,6 +478,10 @@ fn a_report_hands_in_blocks_and_a_later_one_refines_them() {
     let blocks = f.b.list_blocks(&f.p).unwrap();
     assert_eq!(blocks.len(), 2);
     assert_eq!((blocks[0].data.stage.as_str(), blocks[0].created_by.as_str()), ("researched", "worker@r-aaaaaaaaaa"));
+    // a later report that names only the block takes nothing away
+    assert!(send("3b.json", json!([{"direction":"Wristband","part":"Signal","title":"imu","effort":"5 EUR"}])).0);
+    let kept = f.b.get_block(&blocks[0].id).unwrap().data;
+    assert_eq!((kept.gives.as_str(), kept.stage.as_str(), kept.evidence.as_str(), kept.effort.as_str()), ("hand motion", "researched", "datasheet", "5 EUR"));
     // the seventh option is noted, the report itself still counts
     assert!(send("4.json", (0..6).map(|i| json!({"direction":"Wristband","part":"Signal","title":format!("Sensor {i}")})).collect()).0);
     assert_eq!(f.b.list_blocks(&f.p).unwrap().len(), 7);

@@ -211,9 +211,17 @@ impl Board {
     /// work refines a block instead of adding it twice. A full part is noted, it does not reject the report.
     pub(crate) fn blocks_from_report_in_tx(&self, actor: &Actor, project: &str, task: &str, drafts: &[BlockDraft]) -> AbResult<()> {
         for draft in drafts {
-            let (direction, part, d) = draft.clone().split()?;
+            let (direction, part, mut d) = draft.clone().split()?;
             let result = match same_block(&self.conn, project, &direction, &part, &d.title)? {
-                Some(id) => write_block(&self.conn, actor, project, &id, &d),
+                Some(id) => {
+                    // what the later report leaves out stays as it was
+                    let old = self.get_block(&id)?.data;
+                    for (new, old) in [(&mut d.what, old.what), (&mut d.gives, old.gives), (&mut d.needs, old.needs), (&mut d.effort, old.effort), (&mut d.evidence, old.evidence), (&mut d.location, old.location)] {
+                        if new.trim().is_empty() { *new = old; }
+                    }
+                    if draft.stage.is_empty() { d.stage = old.stage; }
+                    write_block(&self.conn, actor, project, &id, &d)
+                }
                 None => insert_block(&self.conn, actor, project, &direction, &part, &d).map(|_| ()),
             };
             match result {

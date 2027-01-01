@@ -24,6 +24,8 @@ agentboard --actor agent compass move <entry> fixed --quote "<their words>"
 
 Over MCP: `record_compass`. Your own suggestions go to `idea`, without a quote. Never invent or paraphrase a quote, and never act as `user`.
 
+When the owner names an example and asks you to move things forward, it is a direction, not an order for exactly that. Split it into parts, collect 2-4 options per part and record each as a block (`agentboard --actor agent block add ...`, over MCP `record_block`). The owner picks and combines.
+
 ## 3. Work on a card
 
 ```sh

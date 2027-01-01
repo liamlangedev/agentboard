@@ -4,6 +4,10 @@ All notable user-visible changes are documented here.
 
 ## Unreleased
 
+- **Compass**: one page per project with the goal, settled, rejected, next and open points. It is the first project page. Agents record settled and rejected points only with your own words as a quote. Modes `explore` (collect, no finished concepts) and `build`. `compass check` points out old or contradicting points locally, without a model.
+- **Blocks**: a direction split into parts with several options each. You take, rule out and combine; the page shows what the set still needs. CLI, MCP, orchestrator and worker reports can add blocks.
+- **Dropped cards**: `task drop` takes a card off the board with a reason; agents are told not to propose it again. `task restore` brings it back.
+- **Private GitHub copy by default**: new project folders get a private repository and run branches are pushed to private remotes after a local secret check. Needs `gh`. Switch off with `AGENTBOARD_GITHUB=off` or `[github] enabled = false`. Repositories you registered are never published automatically.
 - `agentboard connect claude|omp|agents-md` gives every session of an agent program the project's compass: goal, settled and rejected points, also after context compaction. Workers and orchestrators get it at the top of their brief.
 - `agentboard mcp` no longer needs `--project`: it uses the project of the folder it starts in. New tools `get_compass` and, with `--allow-proposals`, `record_compass`.
 - Share one project or selected cards with an external MCP client over stdio. Access starts read-only; opt in to proposals. `task show --view` supports `brief`, `description`, `inputs` and `full` (default).

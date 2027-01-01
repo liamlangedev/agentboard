@@ -7,7 +7,7 @@
 use crate::board::Board;
 use crate::error::{AbError, AbResult};
 use crate::model::*;
-use crate::util::now;
+use crate::util::{now, one_line};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -71,6 +71,8 @@ pub fn export_json(board: &Board, project_id: &str) -> AbResult<Value> {
         "project": project,
         "repositories": repos.iter().map(|r| json!({"id": r.id, "label": r.label, "default_base": r.default_base, "location": path_ref(&r.path)})).collect::<Vec<_>>(),
         "work_folders": folders.iter().map(|f| json!({"label": f.label, "location": path_ref(&f.path)})).collect::<Vec<_>>(),
+        "compass": {"mode": board.project_mode(project_id)?, "entries": board.compass_entries(project_id)?},
+        "blocks": board.list_blocks(project_id)?,
         "decisions": board.list_decisions(project_id, None)?,
         "advisory_sessions": board.list_advisory(Some(project_id), None)?.iter().map(|a| json!({"id": a.id, "kind": a.kind, "status": a.status, "task_id": a.task_id, "report_id": a.report_id, "claim": a.claim, "requested_by": a.requested_by, "model": a.model, "created_at": a.created_at, "ended_at": a.ended_at})).collect::<Vec<_>>(),
         "tasks": task_vals,
@@ -105,6 +107,27 @@ pub fn export_markdown(board: &Board, project_id: &str) -> AbResult<String> {
     }
     for f in j["work_folders"].as_array().into_iter().flatten() {
         s.push_str(&format!("- folder {} — `{}`{}\n", f["label"].as_str().unwrap_or(""), f["location"]["path"].as_str().unwrap_or(""), if f["location"]["exists"] == json!(false) { " **(MISSING)**" } else { "" }));
+    }
+    let entries = board.compass_entries(project_id)?;
+    if !entries.is_empty() {
+        s.push_str("\n## Compass\n\n");
+        for e in &entries {
+            s.push_str(&format!("- **{}** {} `{}`", e.section.label(), one_line(&e.text), e.id));
+            if !e.reason.is_empty() { s.push_str(&format!(" — why: {}", one_line(&e.reason))); }
+            if !e.quote.is_empty() { s.push_str(&format!(" — owner: \"{}\"", one_line(&e.quote))); }
+            s.push('\n');
+        }
+    }
+    let blocks = board.list_blocks(project_id)?;
+    if !blocks.is_empty() {
+        s.push_str("\n## Blocks\n\n");
+        for b in &blocks {
+            let d = &b.data;
+            s.push_str(&format!("- {} / {}: **{}** [{}{}] `{}` {}\n", b.direction, b.part, d.title, d.stage, if b.choice.is_empty() { String::new() } else { format!(", {}", b.choice) }, b.id, one_line(&d.what)));
+            for (name, v) in [("gives", &d.gives), ("needs", &d.needs), ("effort", &d.effort), ("evidence", &d.evidence), ("where", &d.location)] {
+                if !v.trim().is_empty() { s.push_str(&format!("  - {name}: {}\n", one_line(v))); }
+            }
+        }
     }
     s.push_str("\n## Decisions\n\n");
     let decisions = board.list_decisions(project_id, None)?;
