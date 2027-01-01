@@ -16,6 +16,7 @@
 //! socket with a two-operation allowlist; neither the role nor the session id comes from a request.
 
 use crate::board::{log_event, Board, MoveOpts, NewTask, ProjectUpdate, TaskUpdate};
+use crate::compass::{EntryDraft, Section};
 use crate::error::{AbError, AbResult};
 use crate::knowledge::{KnowledgeDraft, KnowledgeNode};
 use crate::model::*;
@@ -45,6 +46,7 @@ pub fn actor() -> Actor {
 
 /// Operations of the orchestrator (the extension registers one tool `board_<op>` for each).
 pub const OPERATIONS: &[&str] = &[
+    "compass_show", "compass_add", "compass_move",
     "overview", "task_show", "report_show", "run_show", "run_diff", "artifact_list", "artifact_read", "roots", "history",
     "knowledge_search", "knowledge_get", "knowledge_history", "knowledge_propose", "knowledge_propose_batch", "knowledge_review", "knowledge_context",
     "knowledge_audit", "project_update", "task_create", "task_update", "task_dep", "task_order", "task_move", "decision_open",
@@ -162,6 +164,30 @@ pub enum TaskView {
     Description,
     Inputs,
     Full,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompassAdd {
+    section: Section,
+    text: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    quote: String,
+    #[serde(default)]
+    reference: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompassMove {
+    id: String,
+    section: Section,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    quote: String,
 }
 
 #[derive(Deserialize)]
@@ -514,6 +540,21 @@ pub fn knowledge_detail(mut node: KnowledgeNode, offset: usize) -> Value {
 fn run_op(b: &Board, project: &str, op: &str, args: &str) -> AbResult<Value> {
     let who = actor();
     match op {
+        "compass_show" => {
+            let _: NoArgs = parse(args)?;
+            Ok(json!({"goal": b.get_project(project)?.goal, "mode": b.project_mode(project)?, "entries": b.compass_entries(project)?}))
+        }
+        "compass_add" => {
+            let a: CompassAdd = parse(args)?;
+            Ok(serde_json::to_value(b.compass_add(&who, project, a.section, &EntryDraft { text: a.text, reason: a.reason, quote: a.quote, reference: a.reference })?)?)
+        }
+        "compass_move" => {
+            let a: CompassMove = parse(args)?;
+            if b.compass_get(&a.id)?.project_id != project {
+                return Err(AbError::NotFound(format!("compass entry {} in this project", a.id)));
+            }
+            Ok(serde_json::to_value(b.compass_move(&who, &a.id, a.section, &a.reason, &a.quote)?)?)
+        }
         "overview" => {
             let a: Overview = parse(args)?;
             let text = if a.full { b.render_project_state(project)? } else { b.opening_state(project, None)?.0 };

@@ -195,6 +195,15 @@ export default function (pi: ExtensionAPI) {
   const ON = () => z.number().int().optional();
 
   if (role === "orchestrator") {
+    const section = z.enum(["fixed", "rejected", "next", "open", "idea"]);
+    op("compass_show", "The compass: goal, mode and every settled, rejected, next, open and idea entry with the owner's quotes. Read it before proposing a direction and after your context was compacted.", {}, false);
+    op(
+      "compass_add",
+      "Put one short point on the compass. fixed and rejected speak for the owner and need quote: the owner's exact words, never your paraphrase. Your own suggestions go to idea. reference: a task id, decision id or file path it depends on.",
+      { section, text: S(), reason: OS(), quote: OS(), reference: OS() },
+      true,
+    );
+    op("compass_move", "Move a compass entry to another section. Into or out of fixed and rejected only with quote: the owner's exact words.", { id: S(), section, reason: OS(), quote: OS() }, true);
     op("overview", "Current board. Large projects return a partial index; full=true includes every task, decision, run, message and latest report. Prefer task_show for one card.", { full: z.boolean().optional() }, false, (r) => r.text);
     op(
       "task_show",

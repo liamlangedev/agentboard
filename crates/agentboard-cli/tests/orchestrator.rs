@@ -199,6 +199,7 @@ fn the_orchestrator_is_caged_attaches_once_serves_the_bridge_and_resumes_with_fr
     let argv2 = read("argv.txt");
     assert!(argv2.lines().any(|l| l == "--continue"), "the session is continued: {argv2}");
     let opening2 = read("opening-seen.md");
+    assert!(opening2.starts_with("# Compass"), "a resumed session gets the compass too: {opening2}");
     assert!(opening2.contains("Added while you were away") && opening2.contains("From the orchestrator"), "{opening2}");
     assert!(opening2.contains("only the changes since you were last opened") && opening2.contains("board_overview"), "{opening2}");
     assert!(opening2.contains("task.created") && opening2.contains("full text"), "the raw events and the full text of what changed: {opening2}");
@@ -242,6 +243,8 @@ fn a_new_project_shell_gets_its_orchestrator_with_the_interview_prompt() {
     let seen = d.join("data/orchestrators").join(id).join("output/opening-seen.md");
     assert!(s.wait_file(&seen, 40), "opening message not seen");
     let text = std::fs::read_to_string(seen).unwrap();
+    assert!(text.starts_with("# Compass") && text.contains("board_compass_add") && !text.contains("agentboard --actor"), "{text}");
+    assert!(text.contains("Mode: explore") && !text.contains("propose a concept"), "explore does not push towards cards: {text}");
     assert!(text.contains("NEW project") && text.contains("project interview") && text.contains("Nothing is registered yet"), "{text}");
 }
 

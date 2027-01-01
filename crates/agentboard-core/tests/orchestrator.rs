@@ -309,6 +309,22 @@ fn the_bridge_never_leaves_its_project() {
 }
 
 #[test]
+fn the_compass_over_the_bridge_needs_the_owners_words_and_stays_in_the_project() {
+    let f = Fx::new();
+    let idea = f.ok("compass_add", json!({"section": "idea", "text": "Use radar"}));
+    f.refused("compass_add", json!({"section": "fixed", "text": "Radar it is"}));
+    f.refused("compass_move", json!({"id": idea["id"], "section": "rejected"}));
+    f.refused("compass_add", json!({"section": "idea", "text": "x", "actor": "user"}));
+    f.ok("compass_move", json!({"id": idea["id"], "section": "rejected", "quote": "no radar"}));
+    let shown = f.ok("compass_show", json!({}));
+    assert_eq!((&shown["entries"][0]["section"], &shown["entries"][0]["quote"], &shown["mode"]), (&json!("rejected"), &json!("no radar"), &json!("explore")));
+    let (other, _) = f.other_project();
+    let theirs = f.b.compass_add(&user(), &other, agentboard_core::compass::Section::Next, &agentboard_core::compass::EntryDraft { text: "secret plan".into(), ..Default::default() }).unwrap();
+    let e = f.refused("compass_move", json!({"id": theirs.id, "section": "open"}));
+    assert!(e.contains("in this project"), "{e}");
+}
+
+#[test]
 fn no_operation_name_of_the_bridge_is_one_of_the_owners() {
     for op in bridge::OPERATIONS {
         assert!(!["decide", "start", "approve", "done", "force", "register"].iter().any(|bad| op.contains(bad)), "{op}");

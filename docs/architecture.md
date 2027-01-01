@@ -130,6 +130,7 @@ The Research tab tracks visits independently of the board. It reads a project’
 
 | group | operations |
 |---|---|
+| compass | `compass_show`, `compass_add`, `compass_move` (`fixed` and `rejected` only with the owner's words as `quote`) |
 | read | `overview`, `task_show`, `report_show`, `run_show`, `run_diff`, `artifact_list`, `artifact_read`, `roots`, `history` |
 | read knowledge | `knowledge_search`, `knowledge_get`, `knowledge_history`, `knowledge_review`, `knowledge_audit`, `knowledge_context` |
 | propose knowledge | `knowledge_propose`, `knowledge_propose_batch` (host-selected orchestrator session only) |

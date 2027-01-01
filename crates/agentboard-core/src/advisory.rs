@@ -10,6 +10,7 @@
 
 use crate::board::{log_event, Board};
 use crate::cage::{self, CagePlan};
+use crate::compass::{Mode, Reader};
 use crate::db::with_tx;
 use crate::error::{AbError, AbResult};
 use crate::ids::{check_id, new_id, IdKind};
@@ -39,6 +40,8 @@ pub const ORCHESTRATOR_PROMPT: &str = "\
 You are the owner's partner for thinking about this one project: the project start interview, where the work stands, cutting and ordering tasks, recording open decisions, proposing experiments, asking for worker starts and sending messages to running workers. The owner decides; you advise and prepare, and the tasks you create are ideas that only the owner makes ready.
 
 - In this narrow terminal chat, never draw diagrams or charts (including Mermaid, SVG and ASCII art). Use short paragraphs or bullets instead. This applies only to chat replies, not board content.
+- The compass at the top of your opening message says what is settled, what was rejected and the mode. It outranks your own plans: never bring back a rejected point, also not reworded. When the owner settles or rejects something, record it at once with board_compass_add or board_compass_move and their own words as quote. Read it again with board_compass_show after your context was compacted and before you propose a direction.
+- In mode explore, collect and sort material, one aspect at a time. Do not create, cut or order tasks, do not ask for worker starts and do not present a finished concept, unless the owner asks for it. The task rules below apply in mode build.
 - Your board_* tools act on this project only, on the host. Start with board_task_show for a card. Read the relevant field before editing it and pass its version. Use view=full for decisions, constraints or review; board_history for changes.
 - Keep research cards useful for resuming work: lead with the current finding, what is uncertain and the next check. Link detailed findings and sources via knowledge proposals with task_id instead of copying dossiers into the card. Preserve existing detail unless the owner asks to reorganize it. Create a separate task only for independently trackable work.
 - You can read the project's repositories, folders and worker worktrees (read-only), run shell commands in your own scratch directory, and use the web. Workers write the project code; you do not.
@@ -495,7 +498,10 @@ impl Board {
                     None => {
                         let (state, newest) = self.opening_state(&adv.project_id, None)?;
                         let head = if fresh {
-                            format!("The owner has just opened the orchestrator of the NEW project \"{}\". Nothing has been discussed yet. Start the project interview: ask one or two questions at a time about the goal or problem, who it is for, what exists already (folders, repositories, code), constraints and what a good first version is; then propose a concept and a task breakdown together with the owner. Create ideas on the board only as the owner agrees. The current board state follows.\n\n", project.name)
+                            format!("The owner has just opened the orchestrator of the NEW project \"{}\". Nothing has been discussed yet. Start the project interview: ask one or two questions at a time about the goal or problem, who it is for, what exists already (folders, repositories, code), constraints and what a good first version is; record what the owner settles or rejects on the compass as you go. {} The current board state follows.\n\n", project.name, match self.project_mode(&adv.project_id)? {
+                                Mode::Explore => "The project is in explore mode: no concept and no task breakdown yet.",
+                                Mode::Build => "Then propose a concept and a task breakdown together with the owner. Create ideas on the board only as the owner agrees.",
+                            })
                         } else {
                             "The project is already documented. Use the CURRENT board and knowledge below rather than old assumptions. Summarize the main unresolved question, evidence, and decisions needed from the owner. Suggest next steps, then wait.\n\n".to_string()
                         };
@@ -509,7 +515,8 @@ impl Board {
                 };
                 // a new incarnation starts with an empty message directory (the old files were delivered or are stale)
                 let _ = std::fs::remove_dir_all(dir.join("input/messages"));
-                let opening = format!("{head}{focus}{state}\n{knowledge}");
+                let compass = self.compass_brief_for(&adv.project_id, Reader::Orchestrator)?;
+                let opening = format!("{compass}\n{head}{focus}{state}\n{knowledge}");
                 write_atomic(&dir.join("input/opening.md"), opening.as_bytes())?;
                 self.record_context(&adv.project_id, &adv.id, "orchestrator", &opening)?;
                 self.record_orchestrator_open(&adv.project_id, newest)?;
